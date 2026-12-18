@@ -1,0 +1,7 @@
+{
+  "name": "Invisible Typing",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Others don't see \"... is typing\" when you type. You can still read and send messages as usual.",
+  "api": "0.1"
+}

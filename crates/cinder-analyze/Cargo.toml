@@ -1,0 +1,20 @@
+[package]
+name = "cinder-analyze"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Offline analysis of the Phoenix exe: sections, strings, xrefs, and the function containing an address. This is how we author locators."
+
+[[bin]]
+name = "cinder-analyze"
+path = "src/main.rs"
+
+[dependencies]
+cinder-locator.workspace = true
+memmap2.workspace = true
+clap.workspace = true
+anyhow.workspace = true
+iced-x86.workspace = true

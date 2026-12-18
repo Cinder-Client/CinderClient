@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cinder-locator",
+    "crates/cinder-analyze",
+    "crates/cinder-launcher",
+    "crates/cinder-core",
+    "crates/cinder-plugin-api",
+]
+# Example plugins build for WebAssembly, on their own.
+exclude = ["plugins"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"   # naked functions / naked_asm!, c"" literals, is_none_or
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/cinder-mod/cinder"
+authors = ["The Cinder contributors"]
+
+[workspace.dependencies]
+cinder-locator = { path = "crates/cinder-locator" }
+anyhow = "1"
+thiserror = "2"
+iced-x86 = { version = "1.21", default-features = false, features = ["std", "decoder", "instr_info", "nasm"] }
+memmap2 = "0.9"
+clap = { version = "4", features = ["derive"] }
+log = "0.4"
+windows-sys = "0.59"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"       # circuit breaker relies on catch_unwind; never abort the host
+strip = false          # keep symbols in our own crates for crash triage

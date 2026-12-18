@@ -1,0 +1,7 @@
+{
+  "name": "Show Hidden Channels",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Lists the channels of a server you aren't allowed to view. You still can't read them: Discord's servers don't send their messages.",
+  "api": "0.1"
+}

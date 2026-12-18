@@ -1,0 +1,2 @@
+// The launcher's icon (made by packaging\make-icon.ps1 from assets\cinder.png).
+1 ICON "assets/cinder.ico"

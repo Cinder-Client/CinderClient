@@ -1,0 +1,7 @@
+{
+  "name": "Message Logger",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Keeps messages that get deleted or edited while it's on, so you can still read them. Open the log with \"View message log\" below. It's kept in memory unless you choose to save it.",
+  "api": "0.1"
+}

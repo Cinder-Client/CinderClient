@@ -1,0 +1,339 @@
+//! The runtime, end to end, with small plugins written in WebAssembly text
+//! and turned into components against Cinder's WIT, the way a plugin
+//! toolchain would.
+
+use super::runtime::{LogSink, Runtime};
+use super::storage::Storage;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+const WIT: &str = include_str!("../../../cinder-plugin-api/wit/plugin.wit");
+
+/// A plugin: `start` logs, sets repeating timer 7 and stores k=v; events
+/// named "loop…" spin forever, "trap…" trap, and others log their data;
+/// timers and `stop` log.
+const PLUGIN: &str = r#"
+(module
+  (import "cinder:plugin/host@0.1.0" "log" (func $log (param i32 i32 i32)))
+  (import "cinder:plugin/host@0.1.0" "set-timer" (func $set_timer (param i32 i32 i32 i32)))
+  (import "cinder:plugin/host@0.1.0" "storage-set" (func $storage_set (param i32 i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 256) "started")
+  (data (i32.const 272) "tick")
+  (data (i32.const 288) "stopped")
+  (data (i32.const 304) "kv")
+  (data (i32.const 400) "\01\00\00\00\a4\01\00\00\02\00\00\00")
+  (data (i32.const 420) "no")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                           (i32.sub (i32.const 0) (local.get 2))))
+    (global.set $heap (i32.add (local.get $p) (local.get 3)))
+    (local.get $p))
+  (func (export "start") (result i32)
+    (call $log (i32.const 1) (i32.const 256) (i32.const 7))
+    (call $set_timer (i32.const 7) (i32.const 50) (i32.const 1) (i32.const 64))
+    (call $storage_set (i32.const 304) (i32.const 1) (i32.const 305) (i32.const 1) (i32.const 80))
+    (i32.const START_RESULT))
+  (func (export "on-event") (param i32 i32 i32 i32)
+    (if (i32.eq (i32.load8_u (local.get 0)) (i32.const 108)) (then (loop $l (br $l))))
+    (if (i32.eq (i32.load8_u (local.get 0)) (i32.const 116)) (then unreachable))
+    (call $log (i32.const 2) (local.get 2) (local.get 3)))
+  (func (export "on-timer") (param i32)
+    (call $log (i32.const 0) (i32.const 272) (i32.const 4)))
+  (func (export "stop")
+    (call $log (i32.const 1) (i32.const 288) (i32.const 7)))
+)
+"#;
+
+/// The plugin as a component. `start_ok`: `start` returns ok (an all-zero
+/// result at 32), or the error "no" (the result at 400).
+fn component(start_ok: bool) -> Vec<u8> {
+    let wat = PLUGIN.replace("START_RESULT", if start_ok { "32" } else { "400" });
+    let mut module = wat::parse_str(&wat).unwrap();
+    let mut resolve = wit_parser::Resolve::default();
+    let pkg = resolve.push_str("plugin.wit", WIT).unwrap();
+    let world = resolve.select_world(&[pkg], Some("plugin")).unwrap();
+    wit_component::embed_component_metadata(
+        &mut module,
+        &resolve,
+        world,
+        wit_component::StringEncoding::UTF8,
+    )
+    .unwrap();
+    wit_component::ComponentEncoder::default()
+        .module(&module)
+        .unwrap()
+        .validate(true)
+        .encode()
+        .unwrap()
+}
+
+fn collector() -> (LogSink, Arc<Mutex<Vec<String>>>) {
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let l = lines.clone();
+    let sink: LogSink =
+        Arc::new(move |id, level, msg| l.lock().unwrap().push(format!("{id} {level:?} {msg}")));
+    (sink, lines)
+}
+
+#[test]
+fn a_plugin_starts_stores_ticks_gets_events_and_stops() {
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "demo",
+            &component(true),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    p.start().unwrap();
+    assert_eq!(
+        lines.lock().unwrap().as_slice(),
+        ["demo Level::Info started"]
+    );
+    assert_eq!(
+        p.storage_get("k").as_deref(),
+        Some("v"),
+        "stored through the host"
+    );
+
+    // Its timer: due after 50 ms, then every 50 ms.
+    let due = p.next_timer().expect("a timer");
+    assert!(due > Instant::now());
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(p.take_due(Instant::now()), [7]);
+    p.timer(7).unwrap();
+    assert!(
+        p.next_timer().is_some_and(|t| t > Instant::now()),
+        "repeats"
+    );
+    assert!(p.take_due(Instant::now()).is_empty());
+
+    p.event("hello", r#"{"x":1}"#).unwrap();
+    p.stop().unwrap();
+    assert_eq!(
+        lines.lock().unwrap().as_slice(),
+        [
+            "demo Level::Info started",
+            "demo Level::Debug tick",
+            r#"demo Level::Warn {"x":1}"#,
+            "demo Level::Info stopped"
+        ]
+    );
+}
+
+#[test]
+fn a_plugin_that_loops_is_stopped_in_time() {
+    let rt = Runtime::new().unwrap();
+    let (sink, _) = collector();
+    let mut p = rt
+        .load_bytes(
+            "spin",
+            &component(true),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    p.start().unwrap();
+    let t0 = Instant::now();
+    let e = p.event("loop", "{}").unwrap_err();
+    assert!(e.contains("took longer than 250 ms"), "{e}");
+    assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+}
+
+#[test]
+fn traps_and_refusals_are_errors_not_crashes() {
+    let rt = Runtime::new().unwrap();
+    let (sink, _) = collector();
+    let mut p = rt
+        .load_bytes(
+            "trap",
+            &component(true),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink.clone(),
+        )
+        .unwrap();
+    p.start().unwrap();
+    let e = p.event("trap", "{}").unwrap_err();
+    assert!(e.contains("unreachable"), "{e}");
+
+    let mut p = rt
+        .load_bytes(
+            "no",
+            &component(false),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink.clone(),
+        )
+        .unwrap();
+    assert_eq!(p.start().unwrap_err(), "it didn't start: no");
+
+    let e = rt
+        .load_bytes(
+            "junk",
+            b"not wasm",
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .err()
+        .unwrap();
+    assert!(e.contains("not a WebAssembly component"), "{e}");
+}
+
+/// The Invisible Typing plugin in `plugins/invisible-typing`, built with the
+/// Rust toolchain (`cargo build --release --target wasm32-wasip2` there
+/// first): a real component, WASI and the `discord` interface and all, runs
+/// in Cinder's sandbox. This test process isn't Discord, so hiding typing
+/// fails, cleanly, with the reason.
+#[test]
+#[ignore = "needs plugins/invisible-typing built for wasm32-wasip2"]
+fn the_invisible_typing_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/invisible-typing/target/wasm32-wasip2/release/invisible_typing.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/invisible-typing first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "invisible-typing",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't hide typing in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// The real Show Hidden Channels plugin loads against this API. In the test
+/// process there's no Discord to change, so it fails, cleanly, with the reason.
+#[test]
+#[ignore = "needs plugins/show-hidden-channels built for wasm32-wasip2"]
+fn the_show_hidden_channels_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/show-hidden-channels/target/wasm32-wasip2/release/show_hidden_channels.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/show-hidden-channels first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "show-hidden-channels",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't show hidden channels in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// The real Message Logger plugin loads against this API. In the test process
+/// there's no Discord to hook, so it fails, cleanly, with the reason.
+#[test]
+#[ignore = "needs plugins/message-logger built for wasm32-wasip2"]
+fn the_message_logger_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/message-logger/target/wasm32-wasip2/release/message_logger.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/message-logger first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "message-logger",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't log messages in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// The real Read All Notifications plugin loads against this API. In the
+/// test process there's no Discord to hook, so it fails, cleanly, with the
+/// reason.
+#[test]
+#[ignore = "needs plugins/read-all-notifications built for wasm32-wasip2"]
+fn the_read_all_notifications_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/read-all-notifications/target/wasm32-wasip2/release/read_all_notifications.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/read-all-notifications first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "read-all-notifications",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't mark servers read in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// The real Anonymise File Names plugin loads against this API. In the test
+/// process there's no Discord to hook, so it fails, cleanly, with the reason.
+#[test]
+#[ignore = "needs plugins/anonymise-file-names built for wasm32-wasip2"]
+fn the_anonymise_file_names_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/anonymise-file-names/target/wasm32-wasip2/release/anonymise_file_names.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/anonymise-file-names first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "anonymise-file-names",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't anonymise file names in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}

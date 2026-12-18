@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target
+plugins/*/target/
+plugins/*/Cargo.lock
+
+# Cinder runtime data (never commit)
+/runtime-data/
+*.cinder-cache
+
+# Discord binaries / memory dumps — NEVER commit these.
+# Our own build outputs live under /target (already ignored); these patterns
+# catch any Discord exe/dll or dump that a contributor copies into the tree.
+/samples/
+phoenix-dump/
+Discord.exe
+Discord*.bin
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Packages made by packaging/make-package.ps1
+/dist/

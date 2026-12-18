@@ -1,0 +1,7 @@
+{
+  "name": "Read All Notifications",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Adds a Read All button at the top left, next to back and forward: one click marks every server read.",
+  "api": "0.1"
+}

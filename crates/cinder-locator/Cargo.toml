@@ -1,0 +1,14 @@
+[package]
+name = "cinder-locator"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Build-durable structural locators for the stripped Discord Phoenix binary."
+
+[dependencies]
+iced-x86.workspace = true
+memchr = "2.8.4"
+thiserror.workspace = true
