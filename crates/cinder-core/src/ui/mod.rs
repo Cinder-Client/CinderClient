@@ -19,6 +19,7 @@
 
 mod app;
 mod style;
+mod widgets;
 
 pub(crate) use app::SettingsApp;
 pub(crate) use style::apply as apply_style;
@@ -41,6 +42,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Comma";
+
+/// The active theme's brand colour (RGB), for what Cinder draws outside egui.
+pub(crate) fn theme_brand() -> [u8; 3] {
+    style::refresh();
+    let c = style::brand();
+    [c.r(), c.g(), c.b()]
+}
 
 /// The window loop has been started (it starts on first hotkey press).
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -218,8 +226,8 @@ fn run_window(anchor: Option<RECT>) {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Cinder Settings")
-            .with_inner_size([900.0, 620.0])
-            .with_min_inner_size([680.0, 440.0]),
+            .with_inner_size([1180.0, 800.0])
+            .with_min_inner_size([760.0, 500.0]),
         // Essential: without this, eframe calls process::exit when its window
         // closes, which would take Discord down with it.
         run_and_return: true,

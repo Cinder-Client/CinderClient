@@ -84,6 +84,10 @@ from Cinder's About page.
 Discord's settings get a **Cinder** section with **Plugins** and **Themes**;
 their pages are drawn inside Discord's settings. **Ctrl+Shift+Comma** (the `,`
 key next to M) opens the same pages in Cinder's own window, with an About page.
+Plugins are cards with a switch each (search with `/`, filter by All, Enabled,
+Running or Disabled); **Configure** opens a plugin's own page with its
+settings, permissions, details, and Restart / Open folder buttons. Themes are
+cards with a small preview of Discord in their colours.
 Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
 `%LocalAppData%\Cinder\logs\cinder-core.log`, locator results are cached under
 `%LocalAppData%\Cinder\cache`.
@@ -201,7 +205,7 @@ switched off.
     servers send hidden channels without their names, so they show as "No
     Access"; their messages stay out of reach.
   - `log-messages`: a log of deleted and edited messages ("View message log"
-    on the plugin's card). Cinder finds Discord's gateway event handlers by
+    on the plugin's page; "Save log to file" writes a text copy to Downloads). Cinder finds Discord's gateway event handlers by
     name in its event table and hooks them: each handler gets the event's
     JSON, which Cinder copies before Discord's code runs as normal.
     `MESSAGE_CREATE` is remembered in memory (the last 20,000), so a later
@@ -211,11 +215,11 @@ switched off.
     arrives (the lookup found in the `MESSAGE_CREATE` handler, the layout from
     Discord's channel serializer). Only deleted/edited messages go into the
     log (up to 2,000), kept in memory, or in `message-log.json` if the user
-    ticks "Keep the log after Discord closes". Message text never goes into
+    switches on "Save log to disk". Message text never goes into
     Cinder's log file.
 
     Deleted messages can also stay in the chat, in red ("Keep deleted
-    messages in the chat, in red", on by default): instead of letting
+    messages in chat", on by default): instead of letting
     Discord's delete handler run, Cinder hands Discord's own `MESSAGE_UPDATE`
     handler the message with its text in a red `ansi` code block, and returns
     the delete handler's "Ok" (read from that handler) without running it.

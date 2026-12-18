@@ -121,6 +121,12 @@ fn run() -> Result<()> {
         if !running.is_empty() {
             println!("Discord is already running. Shutting it down and relaunching with Cinder...");
             running::shut_down(&running, &target).map_err(anyhow::Error::msg)?;
+            // Closed on purpose: not a crash, as far as Cinder's safety
+            // switches go.
+            let pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
+            if let Some(root) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Cinder")) {
+                running::forget_crash_markers(&root, &pids);
+            }
             println!("Discord closed.");
         }
     }
@@ -205,7 +211,8 @@ fn launch_suspended(
     // Start in Phoenix's own directory so relative module loads behave.
     let workdir = target.parent().map(to_wide);
 
-    let si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
+    si.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
     let mut pi: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
 
     let ok = unsafe {

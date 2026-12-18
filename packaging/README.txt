@@ -58,16 +58,17 @@ INCLUDED PLUGINS (all start switched off)
   so they show as "No Access" and can't be read.
 
 * Message Logger - keeps messages that other people delete or edit while
-  it's on. Click "View message log" on its card in the Plugins page.
+  it's on. Click "Configure" on its card in the Plugins page, then
+  "View message log" ("Save log to file" puts a copy in Downloads).
   - Deleted messages also stay in the chat, with their text in red. You
-    can turn that off in the log.
+    can turn that off on the plugin's page.
   - Messages YOU delete are deleted normally.
   - To get rid of a red message: delete it like any message (if you're
     allowed to), or click "Remove" next to it in the log ("Clear log"
     removes them all).
   - It only sees messages that arrived while it was on.
   - Privacy: the log is kept in memory and is gone when Discord closes,
-    unless you tick "Keep the log after Discord closes". Nothing is ever
+    unless you switch on "Save log to disk". Nothing is ever
     sent anywhere.
 
 

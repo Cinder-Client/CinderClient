@@ -69,77 +69,8 @@ fn start_thread() -> Result<(), String> {
         .clone()
 }
 
-// ----------------------------------------------------------------- tour ---
-
-/// The welcome tour is to be shown, and at which step.
-static TOUR: AtomicBool = AtomicBool::new(false);
-static TOUR_STEP: AtomicUsize = AtomicUsize::new(0);
-
-/// The tour's steps: title and text.
-const STEPS: [(&str, &str); 6] = [
-    (
-        "Welcome to Cinder",
-        "Cinder adds plugins and themes to Discord. This short tour shows you where \
-         everything is.",
-    ),
-    (
-        "Cinder's settings",
-        "Open Discord's settings (the gear by your name, at the bottom left). The Cinder \
-         section in the sidebar has Plugins and Themes. Ctrl+Shift+Comma opens the same \
-         pages in a window of their own.",
-    ),
-    (
-        "Plugins",
-        "Switch plugins on in Cinder \u{2192} Plugins: Message Logger, Show Hidden Channels, \
-         Invisible Typing, Anonymise File Names and Read All Notifications. Each one starts \
-         within a few seconds. To add more, put a plugin's folder in \
-         %LocalAppData%\\Cinder\\plugins.",
-    ),
-    (
-        "Themes",
-        "Cinder \u{2192} Themes recolours Discord as soon as you pick one. Nine themes are \
-         built in, and you can make your own.",
-    ),
-    (
-        "Two new buttons",
-        "Read All Notifications adds a double-check button at the top left, next to back \
-         and forward: one click marks every server as read. Anonymise File Names adds an \
-         eye next to the emoji button, to switch random names for the files you upload \
-         on or off.",
-    ),
-    (
-        "You're all set",
-        "Enjoy Cinder! You can take this tour again from Cinder's About page \
-         (Ctrl+Shift+Comma).",
-    ),
-];
-
-/// At start-up: the first time Cinder runs, show the tour.
-pub(crate) fn arm_tour() -> Result<(), String> {
-    if crate::settings::Settings::load().tutorial_seen {
-        return Ok(());
-    }
-    log::info!("tour: first start, the welcome tour will show");
-    show_tour()
-}
-
-/// Show the tour from its first step (again).
-pub(crate) fn show_tour() -> Result<(), String> {
-    TOUR_STEP.store(0, Ordering::SeqCst);
-    TOUR.store(true, Ordering::SeqCst);
-    start_thread()
-}
-
-/// The tour was finished or skipped: it doesn't show again.
-fn end_tour(how: &str) {
-    TOUR.store(false, Ordering::SeqCst);
-    log::info!("tour: {how} at step {}", TOUR_STEP.load(Ordering::SeqCst) + 1);
-    let mut s = crate::settings::Settings::load();
-    s.tutorial_seen = true;
-    if let Err(e) = s.save() {
-        log::warn!("tour: couldn't save that it was seen: {e}");
-    }
-}
+mod tour;
+pub(crate) use tour::{arm_tour, show_tour};
 
 // --------------------------------------------------------------- colours ---
 
@@ -161,12 +92,6 @@ const WHITE: Rgba = hex(0xffffff);
 const TIP_BG: Rgba = hex(0x111214);
 /// Read All while it works; the tour's quieter text.
 const MUTED: Rgba = hex(0x949ba4);
-/// The tour's card, its edge, its second button, and its step label.
-const CARD_BG: Rgba = hex(0x2b2d31);
-const CARD_EDGE: Rgba = Rgba(255, 255, 255, 22);
-const SECONDARY: Rgba = hex(0x4e5058);
-const SECONDARY_HOVER: Rgba = hex(0x6d6f78);
-const LABEL: Rgba = hex(0x949cf7);
 const HOVER: Rgba = Rgba(255, 255, 255, 20);
 /// Invisible, but still the window's (clicks on fully clear pixels go through).
 const CLEAR: Rgba = Rgba(0, 0, 0, 1);
@@ -174,6 +99,7 @@ const CLEAR: Rgba = Rgba(0, 0, 0, 1);
 // --------------------------------------------------------------- canvas ---
 
 /// Premultiplied BGRA pixels, top row first.
+#[derive(Clone)]
 struct Canvas {
     w: i32,
     h: i32,
@@ -207,15 +133,10 @@ impl Canvas {
 
     /// A rounded rectangle, anti-aliased.
     fn round_rect(&mut self, r: [f32; 4], radius: f32, c: Rgba) {
-        let radius = radius.min(r[2] / 2.0).min(r[3] / 2.0);
-        let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-        let (hw, hh) = (r[2] / 2.0 - radius, r[3] / 2.0 - radius);
-        for y in 0..self.h {
-            for x in 0..self.w {
-                let (px, py) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
-                let (qx, qy) = (px.abs() - hw, py.abs() - hh);
-                let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
-                let d = outside + qx.max(qy).min(0.0) - radius;
+        let (x0, y0, x1, y1) = bbox(self, r, 1.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = sdf(r, radius, x as f32 + 0.5, y as f32 + 0.5);
                 let cover = (0.5 - d).clamp(0.0, 1.0);
                 if cover > 0.0 {
                     self.blend((y * self.w + x) as usize, c, cover);
@@ -228,8 +149,18 @@ impl Canvas {
     /// ends, anti-aliased, in `c` (where they cross is painted once).
     fn strokes(&mut self, segs: &[[f32; 4]], width: f32, c: Rgba) {
         let r = width / 2.0;
-        for y in 0..self.h {
-            for x in 0..self.w {
+        if segs.is_empty() {
+            return;
+        }
+        let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for s in segs {
+            lo = [lo[0].min(s[0]).min(s[2]), lo[1].min(s[1]).min(s[3])];
+            hi = [hi[0].max(s[0]).max(s[2]), hi[1].max(s[1]).max(s[3])];
+        }
+        let area = [lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1]];
+        let (x0, y0, x1, y1) = bbox(self, area, r + 1.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
                 let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
                 let d = segs
                     .iter()
@@ -275,6 +206,30 @@ impl Canvas {
             }
         }
     }
+}
+
+/// How far (`x`, `y`) is outside rounded rectangle `r` (negative inside).
+fn sdf(r: [f32; 4], radius: f32, x: f32, y: f32) -> f32 {
+    let radius = radius.min(r[2] / 2.0).min(r[3] / 2.0).max(0.0);
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    let (hw, hh) = (r[2] / 2.0 - radius, r[3] / 2.0 - radius);
+    let (qx, qy) = ((x - cx).abs() - hw, (y - cy).abs() - hh);
+    let outside = (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt();
+    outside + qx.max(qy).min(0.0) - radius
+}
+
+/// The pixels (`x0, y0, x1, y1`, end exclusive) of `c` that `r`, grown by
+/// `grow`, touches.
+fn bbox(c: &Canvas, r: [f32; 4], grow: f32) -> (i32, i32, i32, i32) {
+    let x0 = ((r[0] - grow).floor() as i32).clamp(0, c.w);
+    let y0 = ((r[1] - grow).floor() as i32).clamp(0, c.h);
+    let x1 = ((r[0] + r[2] + grow).ceil() as i32).clamp(0, c.w);
+    let y1 = ((r[1] + r[3] + grow).ceil() as i32).clamp(0, c.h);
+    (x0, y0, x1, y1)
+}
+
+fn to_f(r: [i32; 4]) -> [f32; 4] {
+    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
 }
 
 /// One line, centred both ways.
@@ -481,8 +436,8 @@ fn text_width(text: &str, face: &str, size: i32, weight: i32) -> i32 {
     s.cx
 }
 
-/// Put `canvas` on screen as window `hwnd` at `x`, `y`.
-fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32) {
+/// Put `canvas` on screen as window `hwnd` at `x`, `y`, `alpha` opaque.
+fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
     let Some(mut dib) = Dib::new(canvas.w, canvas.h) else {
         return;
     };
@@ -498,7 +453,7 @@ fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32) {
     let blend = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
         BlendFlags: 0,
-        SourceConstantAlpha: 255,
+        SourceConstantAlpha: alpha,
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
     let at = POINT { x, y };
@@ -552,9 +507,8 @@ thread_local! {
     static PRESSED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([None, None, None, None]) };
-    /// The tour card's layout as last drawn, the part under the pointer and
-    /// the part pressed (see [`Part`]).
-    static CARD_LAYOUT: Cell<Option<CardLayout>> = const { Cell::new(None) };
+    /// The tour card's part under the pointer and the part pressed (see
+    /// [`tour::Part`]).
     static CARD_HOVER: Cell<u8> = const { Cell::new(0) };
     static CARD_DOWN: Cell<u8> = const { Cell::new(0) };
     static CARD_TRACKING: Cell<bool> = const { Cell::new(false) };
@@ -594,7 +548,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             1
         }
         (WM_MOUSEMOVE, Some(CARD)) => {
-            CARD_HOVER.with(|h| h.set(card_part_at(lp)));
+            CARD_HOVER.with(|h| h.set(tour::part_at(lp)));
             if !CARD_TRACKING.with(|t| t.replace(true)) {
                 let mut t = TRACKMOUSEEVENT {
                     cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -613,16 +567,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             0
         }
         (WM_LBUTTONDOWN, Some(CARD)) => {
-            CARD_DOWN.with(|d| d.set(card_part_at(lp)));
+            CARD_DOWN.with(|d| d.set(tour::part_at(lp)));
             SetCapture(hwnd);
             0
         }
         (WM_LBUTTONUP, Some(CARD)) => {
             ReleaseCapture();
             let down = CARD_DOWN.with(|d| d.replace(0));
-            let part = card_part_at(lp);
+            let part = tour::part_at(lp);
             if part != 0 && part == down {
-                let _ = std::panic::catch_unwind(|| card_clicked(part));
+                let _ = std::panic::catch_unwind(|| tour::clicked(part));
             }
             0
         }
@@ -750,7 +704,7 @@ fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) 
         return;
     }
     let canvas = draw(&look);
-    present(hwnd, &canvas, at[0], at[1]);
+    present(hwnd, &canvas, at[0], at[1], 255);
     if before.is_none() {
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
@@ -840,179 +794,6 @@ fn draw_tip(l: &Look) -> Canvas {
     c
 }
 
-// ---------------------------------------------------------- tour card ---
-
-/// The card's parts that take clicks.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-enum Part {
-    Skip = 1,
-    Back = 2,
-    Next = 3,
-}
-
-/// Where everything on the tour's card is (pixels, in its window).
-#[derive(Clone, Copy, PartialEq, Debug)]
-struct CardLayout {
-    w: i32,
-    h: i32,
-    card: [i32; 4],
-    label: [i32; 4],
-    title: [i32; 4],
-    body: [i32; 4],
-    /// Not on the last step (Finish does the same).
-    skip: Option<[i32; 4]>,
-    back: Option<[i32; 4]>,
-    next: [i32; 4],
-}
-
-const CARD_WIDTH: f32 = 420.0;
-const LABEL_SIZE: f32 = 11.0;
-const TITLE_SIZE: f32 = 20.0;
-const BODY_SIZE: f32 = 14.0;
-const BUTTON_SIZE: f32 = 14.0;
-
-fn next_label(step: usize) -> &'static str {
-    if step + 1 >= STEPS.len() {
-        "Finish"
-    } else {
-        "Next"
-    }
-}
-
-fn card_layout(step: usize, s: f32) -> CardLayout {
-    let px = |v: f32| (v * s).round() as i32;
-    let (title, body) = STEPS[step.min(STEPS.len() - 1)];
-    // Room around the card for its shadow.
-    let m = px(18.0);
-    let pad = px(24.0);
-    let card_w = px(CARD_WIDTH);
-    let inner = card_w - 2 * pad;
-    let label = [m + pad, m + pad, inner, px(16.0)];
-    let title_h = text_height(title, UI_FONT, px(TITLE_SIZE), 700, inner);
-    let title = [m + pad, label[1] + label[3] + px(6.0), inner, title_h];
-    let body_h = text_height(body, UI_FONT, px(BODY_SIZE), 400, inner);
-    let body = [m + pad, title[1] + title_h + px(8.0), inner, body_h];
-    let bh = px(34.0);
-    let by = body[1] + body_h + px(24.0);
-    let bw = |t: &str| (text_width(t, UI_FONT, px(BUTTON_SIZE), 600) + px(32.0)).max(px(88.0));
-    let next_w = bw(next_label(step));
-    let next = [m + card_w - pad - next_w, by, next_w, bh];
-    let back = (step > 0).then(|| {
-        let w = bw("Back");
-        [next[0] - px(8.0) - w, by, w, bh]
-    });
-    let skip_w = text_width("Skip tour", UI_FONT, px(BUTTON_SIZE), 600) + px(16.0);
-    let skip = (step + 1 < STEPS.len()).then(|| [m + pad - px(8.0), by, skip_w, bh]);
-    let card_h = by - m + bh + pad;
-    CardLayout {
-        w: card_w + 2 * m,
-        h: card_h + 2 * m,
-        card: [m, m, card_w, card_h],
-        label,
-        title,
-        body,
-        skip,
-        back,
-        next,
-    }
-}
-
-fn contains(r: &[i32; 4], x: i32, y: i32) -> bool {
-    x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3]
-}
-
-/// Which part of the card a mouse message's `lp` is over (0 = none).
-fn card_part_at(lp: LPARAM) -> u8 {
-    let (x, y) = (
-        (lp & 0xffff) as i16 as i32,
-        ((lp >> 16) & 0xffff) as i16 as i32,
-    );
-    let Some(l) = CARD_LAYOUT.with(|c| c.get()) else {
-        return 0;
-    };
-    if contains(&l.next, x, y) {
-        Part::Next as u8
-    } else if l.back.is_some_and(|b| contains(&b, x, y)) {
-        Part::Back as u8
-    } else if l.skip.is_some_and(|r| contains(&r, x, y)) {
-        Part::Skip as u8
-    } else {
-        0
-    }
-}
-
-fn card_clicked(part: u8) {
-    let step = TOUR_STEP.load(Ordering::SeqCst);
-    match part {
-        p if p == Part::Next as u8 => {
-            if step + 1 >= STEPS.len() {
-                end_tour("finished");
-            } else {
-                TOUR_STEP.store(step + 1, Ordering::SeqCst);
-            }
-        }
-        p if p == Part::Back as u8 => TOUR_STEP.store(step.saturating_sub(1), Ordering::SeqCst),
-        p if p == Part::Skip as u8 => end_tour("skipped"),
-        _ => {}
-    }
-}
-
-fn to_f(r: [i32; 4]) -> [f32; 4] {
-    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
-}
-
-/// The tour's card: `l.state` is the step, and in its high bits the part
-/// under the pointer.
-fn draw_card(l: &Look) -> Canvas {
-    let s = f32::from_bits(l.scale_bits);
-    let step = (l.state & 0x0f) as usize;
-    let hover = l.state >> 4;
-    let layout = card_layout(step, s);
-    let mut c = Canvas::new(l.w, l.h);
-    let px = |v: f32| (v * s).round() as i32;
-    let card = to_f(layout.card);
-    let radius = 8.0 * s;
-    // A soft shadow: rings of faint black, a little below the card.
-    let m = layout.card[0] as f32;
-    let rings = (m as i32).max(1);
-    for i in (1..=rings).rev() {
-        let g = i as f32;
-        c.round_rect(
-            [card[0] - g, card[1] - g + 3.0 * s, card[2] + 2.0 * g, card[3] + 2.0 * g],
-            radius + g,
-            Rgba(0, 0, 0, 7),
-        );
-    }
-    c.round_rect(card, radius, CARD_EDGE);
-    c.round_rect(
-        [card[0] + 1.0, card[1] + 1.0, card[2] - 2.0, card[3] - 2.0],
-        radius - 1.0,
-        CARD_BG,
-    );
-    let (title, body) = STEPS[step.min(STEPS.len() - 1)];
-    let label = format!("CINDER TOUR  \u{b7}  {} OF {}", step + 1, STEPS.len());
-    c.text_in(&label, UI_FONT, px(LABEL_SIZE), 700, layout.label, LEFT_LINE, LABEL);
-    c.text_in(title, UI_FONT, px(TITLE_SIZE), 700, layout.title, WRAPPED, WHITE);
-    c.text_in(body, UI_FONT, px(BODY_SIZE), 400, layout.body, WRAPPED, TEXT);
-    let bs = px(BUTTON_SIZE);
-    let r = 4.0 * s;
-    // Skip: quiet text, brighter when pointed at.
-    if let Some(r) = layout.skip {
-        let skip_c = if hover == Part::Skip as u8 { TEXT } else { MUTED };
-        c.text_in("Skip tour", UI_FONT, bs, 600, r, CENTRED, skip_c);
-    }
-    if let Some(b) = layout.back {
-        let bg = if hover == Part::Back as u8 { SECONDARY_HOVER } else { SECONDARY };
-        c.round_rect(to_f(b), r, bg);
-        c.text_in("Back", UI_FONT, bs, 600, b, CENTRED, WHITE);
-    }
-    let bg = if hover == Part::Next as u8 { BLURPLE_DARK } else { BLURPLE };
-    c.round_rect(to_f(layout.next), r, bg);
-    c.text_in(next_label(step), UI_FONT, bs, 600, layout.next, CENTRED, WHITE);
-    c
-}
-
 /// Everything, once: where Discord's window is, what's on, where each goes.
 fn tick() {
     let discord = crate::overlay::main_hwnd();
@@ -1023,7 +804,7 @@ fn tick() {
         };
     let read_all_on = crate::read_all::showing();
     let toggle_on = crate::uploads::active();
-    let tour = TOUR.load(Ordering::SeqCst);
+    let tour = tour::wanted();
     anchors::set_active(read_all_on || toggle_on);
     if !usable {
         UP_SINCE.with(|u| u.set(None));
@@ -1032,6 +813,9 @@ fn tick() {
     }
     if !usable || !(read_all_on || toggle_on || tour) {
         (0..WINDOW_COUNT).for_each(hide);
+        if !usable {
+            tour::reset();
+        }
         return;
     }
     // (Re)make the windows for this Discord window.
@@ -1074,32 +858,7 @@ fn tick() {
 
     // The tour, once Discord has been up a moment.
     let up_for = UP_SINCE.with(|u| u.get()).map_or(Duration::ZERO, |t| t.elapsed());
-    if tour && up_for >= TOUR_AFTER {
-        let scale = unsafe { GetDpiForWindow(discord) } as f32 / 96.0;
-        let step = TOUR_STEP.load(Ordering::SeqCst).min(STEPS.len() - 1);
-        let l = card_layout(step, scale.max(1.0));
-        if l.w <= client.right && l.h <= client.bottom {
-            CARD_LAYOUT.with(|c| c.set(Some(l)));
-            let look = Look {
-                w: l.w,
-                h: l.h,
-                scale_bits: scale.max(1.0).to_bits(),
-                hover: false,
-                pressed: CARD_DOWN.with(|d| d.get()) != 0,
-                state: step as u8 | CARD_HOVER.with(|h| h.get()) << 4,
-                text: String::new(),
-            };
-            let at = [
-                origin.x + (client.right - l.w) / 2,
-                origin.y + (client.bottom - l.h) * 2 / 5,
-            ];
-            show(CARD, look, at, draw_card);
-        } else {
-            hide(CARD);
-        }
-    } else {
-        hide(CARD);
-    }
+    tour::frame(discord, origin, client, up_for);
 
     // Read All.
     match places.read_all.filter(|r| read_all_on && fits(r)) {
@@ -1356,94 +1115,6 @@ mod tests {
                     } else {
                         line.extend([40, 40, 40]);
                     }
-                }
-            }
-            line.resize(stride, 0);
-            bmp.extend(line);
-        }
-        std::fs::write(out, bmp).unwrap();
-    }
-
-    #[test]
-    fn the_tour_card_lays_out_inside_itself() {
-        for step in 0..STEPS.len() {
-            for scale in [1.0, 1.5] {
-                let l = card_layout(step, scale);
-                let inside = |r: &[i32; 4]| {
-                    r[0] >= l.card[0]
-                        && r[1] >= l.card[1]
-                        && r[0] + r[2] <= l.card[0] + l.card[2]
-                        && r[1] + r[3] <= l.card[1] + l.card[3]
-                };
-                assert!(l.card[0] + l.card[2] <= l.w && l.card[1] + l.card[3] <= l.h);
-                for r in [l.label, l.title, l.body, l.next] {
-                    assert!(inside(&r), "step {step}: {r:?} outside {:?}", l.card);
-                }
-                assert!(l.body[3] > 0 && l.title[3] > 0);
-                assert_eq!(l.back.is_some(), step > 0);
-                assert_eq!(l.skip.is_some(), step + 1 < STEPS.len());
-                if let Some(b) = l.back {
-                    assert!(inside(&b) && b[0] + b[2] <= l.next[0]);
-                }
-                if let (Some(k), Some(b)) = (l.skip, l.back) {
-                    assert!(inside(&k) && k[0] + k[2] <= b[0]);
-                }
-            }
-        }
-    }
-
-    /// Writes the tour's card (its second and last steps, one pointed at)
-    /// over a dark background to the BMP named by `CINDER_CARD_PREVIEW`.
-    #[test]
-    #[ignore = "writes a picture; set CINDER_CARD_PREVIEW"]
-    fn card_preview() {
-        let Some(out) = std::env::var_os("CINDER_CARD_PREVIEW") else {
-            return;
-        };
-        let cards: Vec<Canvas> = [(1usize, 0u8), (5, Part::Next as u8)]
-            .iter()
-            .map(|&(step, hover)| {
-                let l = card_layout(step, 1.0);
-                draw_card(&Look {
-                    w: l.w,
-                    h: l.h,
-                    scale_bits: 1.0f32.to_bits(),
-                    hover: false,
-                    pressed: false,
-                    state: step as u8 | hover << 4,
-                    text: String::new(),
-                })
-            })
-            .collect();
-        let (w, h) = (
-            cards.iter().map(|c| c.w as usize).sum::<usize>(),
-            cards.iter().map(|c| c.h as usize).max().unwrap(),
-        );
-        let bg = [0x31u8, 0x33, 0x38];
-        let stride = (w * 3 + 3) & !3;
-        let mut bmp = Vec::new();
-        bmp.extend(b"BM");
-        bmp.extend(((54 + stride * h) as u32).to_le_bytes());
-        bmp.extend([0u8; 4]);
-        bmp.extend(54u32.to_le_bytes());
-        bmp.extend(40u32.to_le_bytes());
-        bmp.extend((w as i32).to_le_bytes());
-        bmp.extend((h as i32).to_le_bytes());
-        bmp.extend(1u16.to_le_bytes());
-        bmp.extend(24u16.to_le_bytes());
-        bmp.extend([0u8; 24]);
-        for y in (0..h).rev() {
-            let mut line = Vec::with_capacity(stride);
-            for c in &cards {
-                for x in 0..c.w as usize {
-                    let p = if (y as i32) < c.h { c.px[y * c.w as usize + x] } else { [0; 4] };
-                    let a = p[3] as f32 / 255.0;
-                    // Premultiplied BGRA over the background (RGB).
-                    line.extend([
-                        (p[0] as f32 + bg[2] as f32 * (1.0 - a)) as u8,
-                        (p[1] as f32 + bg[1] as f32 * (1.0 - a)) as u8,
-                        (p[2] as f32 + bg[0] as f32 * (1.0 - a)) as u8,
-                    ]);
                 }
             }
             line.resize(stride, 0);

@@ -129,16 +129,68 @@ fn fallback_fonts() -> &'static [(String, Arc<egui::FontData>)] {
     })
 }
 
-/// Add [`fallback_fonts`] to `ctx`, once.
+/// The font families for semibold and bold text (Segoe UI's, when Windows
+/// has them; otherwise the regular font).
+pub const SEMIBOLD: &str = "cinder-semibold";
+pub const BOLD: &str = "cinder-bold";
+
+/// A font loaded from Windows' font folder: its name and data.
+type Font = (String, Arc<egui::FontData>);
+
+/// Segoe UI, Windows' own interface font, in its regular, semibold and bold
+/// weights: (font name, data) for each that loads.
+fn segoe_fonts() -> &'static [Option<Font>; 3] {
+    const FILES: [&str; 3] = ["segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"];
+    static FONTS: OnceLock<[Option<Font>; 3]> = OnceLock::new();
+    FONTS.get_or_init(|| {
+        let dir = std::env::var_os("WINDIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| "C:\\Windows".into())
+            .join("Fonts");
+        FILES.map(|f| {
+            let bytes = std::fs::read(dir.join(f)).ok()?;
+            Some((format!("windows-{f}"), Arc::new(egui::FontData::from_owned(bytes))))
+        })
+    })
+}
+
+/// Add Segoe UI and [`fallback_fonts`] to `ctx`, once.
 fn install_fonts(ctx: &egui::Context) {
     let done = egui::Id::new("cinder-fallback-fonts");
     if ctx.data(|d| d.get_temp::<bool>(done)).unwrap_or(false) {
         return;
     }
     let mut defs = egui::FontDefinitions::default();
+    let [regular, semibold, bold] = segoe_fonts();
+    if let Some((name, data)) = regular {
+        defs.font_data.insert(name.clone(), data.clone());
+        defs.families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, name.clone());
+    }
+    let base = defs
+        .families
+        .get(&egui::FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    for (family, font) in [(SEMIBOLD, semibold), (BOLD, bold)] {
+        let mut list = base.clone();
+        if let Some((name, data)) = font {
+            defs.font_data.insert(name.clone(), data.clone());
+            list.insert(0, name.clone());
+        }
+        defs.families
+            .insert(egui::FontFamily::Name(family.into()), list);
+    }
     for (name, data) in fallback_fonts() {
         defs.font_data.insert(name.clone(), data.clone());
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        for family in [
+            egui::FontFamily::Proportional,
+            egui::FontFamily::Monospace,
+            egui::FontFamily::Name(SEMIBOLD.into()),
+            egui::FontFamily::Name(BOLD.into()),
+        ] {
             defs.families.entry(family).or_default().push(name.clone());
         }
     }
@@ -164,8 +216,13 @@ pub fn apply(ctx: &egui::Context) {
     v.selection.bg_fill = brand;
     v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
     v.hyperlink_color = Color32::from_rgb(0x00, 0xa8, 0xfc);
+    v.text_edit_bg_color = Some(if light {
+        mix(content, Color32::BLACK, 0.04)
+    } else {
+        mix(content, Color32::WHITE, 0.035)
+    });
 
-    let r = CornerRadius::same(4);
+    let r = CornerRadius::same(8);
     let hovered = mix(accent, text, 0.1);
     v.widgets.noninteractive.bg_fill = card;
     v.widgets.noninteractive.weak_bg_fill = card;
@@ -183,9 +240,12 @@ pub fn apply(ctx: &egui::Context) {
 
     ctx.style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-        s.text_styles
-            .insert(TextStyle::Heading, FontId::proportional(22.0));
+        s.spacing.button_padding = egui::vec2(14.0, 7.0);
+        s.spacing.interact_size.y = 30.0;
+        s.text_styles.insert(
+            TextStyle::Heading,
+            FontId::new(22.0, egui::FontFamily::Name(BOLD.into())),
+        );
         s.text_styles
             .insert(TextStyle::Body, FontId::proportional(15.0));
         s.text_styles
@@ -193,23 +253,6 @@ pub fn apply(ctx: &egui::Context) {
         s.text_styles
             .insert(TextStyle::Small, FontId::proportional(12.0));
     });
-}
-
-/// A card-style frame, like Discord's settings rows.
-pub fn card() -> egui::Frame {
-    egui::Frame::new()
-        .fill(card_bg())
-        .corner_radius(8)
-        .inner_margin(egui::Margin::same(14))
-}
-
-/// A tinted notice box.
-pub fn notice(color: Color32) -> egui::Frame {
-    egui::Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0_f32, color.gamma_multiply(0.6)))
-        .corner_radius(6)
-        .inner_margin(egui::Margin::same(12))
 }
 
 #[cfg(test)]

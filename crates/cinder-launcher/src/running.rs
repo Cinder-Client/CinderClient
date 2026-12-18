@@ -101,6 +101,24 @@ pub fn shut_down(running: &[RunningPhoenix], target: &Path) -> Result<(), String
     }
 }
 
+/// Cinder's "Discord didn't close normally" markers (in Cinder's folder
+/// `root`) that a session in `pids` left: that session was closed on
+/// purpose, by the launcher, so they're removed (otherwise Cinder would turn
+/// its settings pages off as if Discord had crashed). Returns how many.
+pub fn forget_crash_markers(root: &Path, pids: &[u32]) -> usize {
+    let mut n = 0;
+    for name in ["sidebar-pending", "overlay-pending"] {
+        let m = root.join(name);
+        let pid = std::fs::read_to_string(&m)
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok());
+        if pid.is_some_and(|p| pids.contains(&p)) && std::fs::remove_file(&m).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// Is a `Discord.exe` at `path` Phoenix (rather than the Electron client)?
 ///
 /// - the exact target, or anything in a `phoenix-*` folder: yes;
@@ -187,6 +205,19 @@ mod tests {
         let left = end_processes(&[child.id()], Duration::from_secs(5));
         assert!(left.is_empty());
         assert!(child.try_wait().unwrap().is_some(), "it has exited");
+    }
+
+    #[test]
+    fn only_the_closed_sessions_markers_are_forgotten() {
+        let root = std::env::temp_dir().join(format!("cinder-markers-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("sidebar-pending"), "111").unwrap();
+        std::fs::write(root.join("overlay-pending"), "222").unwrap();
+        assert_eq!(forget_crash_markers(&root, &[111]), 1);
+        assert!(!root.join("sidebar-pending").exists());
+        // Another session's marker (a real crash) stays.
+        assert!(root.join("overlay-pending").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

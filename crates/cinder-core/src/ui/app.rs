@@ -1,20 +1,44 @@
-//! The settings window's pages, laid out like a Discord settings section.
+//! The settings pages: Plugins (a grid of cards, and a page for each plugin),
+//! the message log, Themes and About.
 
+use super::widgets::{self as w, Icon, Kind};
 use super::{style, Page};
 use crate::catalog::{self, PluginEntry, ThemeEntry};
 use crate::settings::Settings;
-use eframe::egui::{self, RichText};
+use eframe::egui::{
+    self, pos2, vec2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder,
+};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 /// How often the plugin/theme folders are re-read while the window is shown.
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
-/// Inside Discord's settings: the column's widest, the least room beside it,
-/// and the space above and below (logical pixels, as Discord's own pages).
-const EMBEDDED_WIDTH: f32 = 696.0;
+/// The page column's widest, the least room beside it, and the space above
+/// it (logical pixels), in Discord's settings and in Cinder's own window.
+const EMBEDDED_WIDTH: f32 = 1080.0;
 const EMBEDDED_SIDE: f32 = 40.0;
-const EMBEDDED_TOP: f32 = 64.0;
+const EMBEDDED_TOP: f32 = 48.0;
+const WINDOW_SIDE: f32 = 32.0;
+const WINDOW_TOP: f32 = 30.0;
+/// Space between cards.
+const GAP: f32 = 16.0;
+const PLUGIN_CARD_H: f32 = 262.0;
+const THEME_CARD_H: f32 = 268.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    All,
+    Enabled,
+    Running,
+    Disabled,
+}
+
+/// What happened to a plugin card this frame.
+enum CardAction {
+    Toggle(bool),
+    Open,
+}
 
 pub struct SettingsApp {
     page: Page,
@@ -36,6 +60,13 @@ pub struct SettingsApp {
     /// The message log as last read, and its generation.
     log_entries: Vec<crate::message_log::Entry>,
     log_generation: u64,
+    /// The plugin whose own page is open.
+    plugin_open: Option<String>,
+    /// The plugin search box and filter.
+    query: String,
+    filter: Filter,
+    /// The theme file format's example is shown.
+    show_format: bool,
 }
 
 type LiveOutcome = Result<crate::themes::LiveResult, String>;
@@ -56,6 +87,10 @@ impl SettingsApp {
             log_open: false,
             log_entries: Vec::new(),
             log_generation: u64::MAX,
+            plugin_open: None,
+            query: String::new(),
+            filter: Filter::All,
+            show_format: false,
         }
     }
 
@@ -102,6 +137,40 @@ impl SettingsApp {
             ));
         }
     }
+
+    fn set_plugin(&mut self, id: &str, on: bool) {
+        if on {
+            self.settings.enabled_plugins.insert(id.to_string());
+        } else {
+            self.settings.enabled_plugins.remove(id);
+        }
+        self.save();
+        crate::plugins::sync();
+    }
+
+    /// How a plugin is doing, as a colour and a word.
+    fn plugin_state(&self, p: &PluginEntry) -> (Color32, String) {
+        use crate::plugins::Status;
+        if !p.problems.is_empty() {
+            return (style::DANGER, "Can't load".into());
+        }
+        if !self.settings.enabled_plugins.contains(&p.id) {
+            return (style::text_muted(), "Disabled".into());
+        }
+        match crate::plugins::status(&p.id) {
+            Status::Running => (style::OK, "Running".into()),
+            Status::Starting => (style::WARN, "Starting\u{2026}".into()),
+            Status::Off => (style::text_muted(), "Waiting to start\u{2026}".into()),
+            Status::Failed(_) => (style::DANGER, "Stopped".into()),
+        }
+    }
+
+    fn refresh_log(&mut self) {
+        if let Some((g, entries)) = crate::message_log::entries_since(self.log_generation) {
+            self.log_generation = g;
+            self.log_entries = entries;
+        }
+    }
 }
 
 impl eframe::App for SettingsApp {
@@ -132,11 +201,12 @@ impl SettingsApp {
     fn frame(&mut self, ctx: &egui::Context) {
         self.restyle(ctx);
         if let Some(page) = super::take_requested_page() {
-            self.page = page;
+            self.go_to(page);
         }
         // Closing hides instead: one event loop per process, so we keep it.
         let close = ctx.input(|i| i.viewport().close_requested());
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let typing = ctx.memory(|m| m.focused().is_some());
+        let esc = !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         if close {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
@@ -150,23 +220,41 @@ impl SettingsApp {
         ctx.request_repaint_after(RESCAN_EVERY);
 
         self.sidebar(ctx);
+        self.centred_page(ctx, WINDOW_SIDE, WINDOW_TOP);
+    }
+
+    fn go_to(&mut self, page: Page) {
+        if self.page != page {
+            self.plugin_open = None;
+            self.log_open = false;
+        }
+        self.page = page;
+    }
+
+    /// The page as a centred column that scrolls, with the brand glow behind.
+    fn centred_page(&mut self, ctx: &egui::Context, side: f32, top: f32) {
         egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(style::content())
-                    .inner_margin(egui::Margin::symmetric(40, 28)),
-            )
+            .frame(egui::Frame::new().fill(style::content()))
             .show(ctx, |ui| {
+                w::page_glow(ui.painter(), ui.max_rect());
                 // Measure here, outside the scroll area: its inner width isn't
                 // reliably the visible width, and content wider than the view
                 // gets clipped on the right.
-                let width = ui.available_width().min(740.0);
+                let full = ui.available_width();
+                let column = (full - 2.0 * side).clamp(200.0, EMBEDDED_WIDTH);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Leave room for the scroll bar.
-                        ui.set_width((width - 12.0).max(200.0));
-                        self.page_body(ui);
+                        ui.add_space(top);
+                        ui.horizontal(|ui| {
+                            ui.add_space(((full - column) / 2.0).max(0.0));
+                            ui.vertical(|ui| {
+                                // Leave room for the scroll bar.
+                                ui.set_width((column - 12.0).max(200.0));
+                                self.page_body(ui);
+                            });
+                        });
+                        ui.add_space(top + 16.0);
                     });
             });
     }
@@ -174,15 +262,19 @@ impl SettingsApp {
     /// The current page with its feedback line above it.
     fn page_body(&mut self, ui: &mut egui::Ui) {
         if let Some((msg, color)) = self.message.clone() {
-            style::notice(color).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(msg).color(color));
-                    if ui.small_button("Dismiss").clicked() {
-                        self.message = None;
-                    }
-                });
+            let icon = if color == style::OK {
+                Icon::Check
+            } else {
+                Icon::Warning
+            };
+            let dismiss = w::callout(ui, icon, color, |ui| {
+                w::paragraph(ui, &msg, w::regular(14.0), style::text());
+                w::link(ui, "Dismiss").clicked()
             });
-            ui.add_space(8.0);
+            if dismiss {
+                self.message = None;
+            }
+            ui.add_space(14.0);
         }
         match self.page {
             Page::Plugins => self.plugins_page(ui),
@@ -205,95 +297,79 @@ impl SettingsApp {
 
     fn embedded_frame(&mut self, ctx: &egui::Context, page: Page) {
         self.restyle(ctx);
-        self.page = page;
+        self.go_to(page);
         if self.last_scan.is_none_or(|t| t.elapsed() >= RESCAN_EVERY) {
             self.rescan();
         }
         ctx.request_repaint_after(RESCAN_EVERY);
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(style::content()))
-            .show(ctx, |ui| {
-                let full = ui.available_width();
-                let column = (full - 2.0 * EMBEDDED_SIDE).clamp(200.0, EMBEDDED_WIDTH);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add_space(EMBEDDED_TOP);
-                        ui.horizontal(|ui| {
-                            ui.add_space(((full - column) / 2.0).max(0.0));
-                            ui.vertical(|ui| {
-                                ui.set_width(column);
-                                self.page_body(ui);
-                            });
-                        });
-                        ui.add_space(EMBEDDED_TOP);
-                    });
-            });
+        self.centred_page(ctx, EMBEDDED_SIDE, EMBEDDED_TOP);
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
+        let fill = style::sidebar();
         egui::SidePanel::left("cinder-sidebar")
             .resizable(false)
-            .exact_width(232.0)
+            .exact_width(236.0)
             .frame(
                 egui::Frame::new()
-                    .fill(style::sidebar())
+                    .fill(fill)
+                    .stroke(Stroke::new(1.0_f32, w::border()))
                     .inner_margin(egui::Margin {
-                        left: 20,
-                        right: 10,
-                        top: 28,
+                        left: 14,
+                        right: 14,
+                        top: 22,
                         bottom: 16,
                     }),
             )
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("CINDER")
-                        .size(12.0)
-                        .strong()
-                        .color(style::text_muted()),
-                );
-                ui.add_space(2.0);
-                for (page, label) in [
-                    (Page::Plugins, "Plugins"),
-                    (Page::Themes, "Themes"),
-                    (Page::About, "About"),
-                ] {
-                    let selected = self.page == page;
-                    let text = RichText::new(label).size(15.0).color(if selected {
-                        egui::Color32::WHITE
-                    } else {
-                        style::text_muted()
+                ui.horizontal(|ui| {
+                    ui.add_space(4.0);
+                    w::icon_tile(ui, Icon::Sparkle, 38.0);
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        w::text_line(ui, "Cinder", w::bold(18.0), w::heading_color());
+                        w::text_line(
+                            ui,
+                            &format!("v{}", env!("CARGO_PKG_VERSION")),
+                            w::regular(12.5),
+                            style::text_muted(),
+                        );
                     });
-                    let button = egui::Button::new(text)
-                        .fill(if selected {
-                            style::accent()
-                        } else {
-                            egui::Color32::TRANSPARENT
-                        })
-                        .min_size(egui::vec2(ui.available_width(), 32.0));
-                    if ui.add(button).clicked() {
-                        self.page = page;
+                });
+                ui.add_space(22.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    w::text_line(ui, "SETTINGS", w::semibold(12.0), style::text_muted());
+                });
+                ui.add_space(4.0);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (page, icon, label) in [
+                    (Page::Plugins, Icon::Puzzle, "Plugins"),
+                    (Page::Themes, Icon::Palette, "Themes"),
+                    (Page::About, Icon::Info, "About"),
+                ] {
+                    if nav_item(ui, icon, label, self.page == page).clicked() {
+                        self.go_to(page);
+                        // The list, not the page that was open in it.
+                        self.plugin_open = None;
+                        self.log_open = false;
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                    ui.label(
-                        RichText::new(format!("Cinder v{}", env!("CARGO_PKG_VERSION")))
-                            .small()
-                            .color(style::text_muted()),
-                    );
-                    ui.label(
-                        RichText::new(format!("{} toggles this window", super::HOTKEY_LABEL))
-                            .small()
-                            .color(style::text_muted()),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        ui.vertical(|ui| {
+                            w::paragraph(
+                                ui,
+                                &format!("{} opens and closes this window.", super::HOTKEY_LABEL),
+                                w::regular(12.5),
+                                style::text_muted(),
+                            );
+                        });
+                    });
                 });
             });
-    }
-
-    fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
-        ui.heading(RichText::new(title).strong().color(egui::Color32::WHITE));
-        ui.label(RichText::new(subtitle).color(style::text_muted()));
-        ui.add_space(12.0);
     }
 
     // ------------------------------------------------------------ plugins ---
@@ -303,115 +379,505 @@ impl SettingsApp {
             self.message_log_page(ui);
             return;
         }
-        Self::page_header(ui, "Plugins", "Add features to Discord. Plugins run in a sandbox and get no permissions unless you grant them.");
-
-        ui.label(
-            RichText::new(
-                "Put each plugin in its own folder in the plugins folder: a plugin.json and the plugin's .wasm file. \
-                 Switched-on plugins start within a few seconds, and restart when their files change.",
-            )
-            .color(style::text_muted()),
-        );
-        ui.add_space(10.0);
-
-        ui.horizontal(|ui| {
-            if ui.button("Open plugins folder").clicked() {
-                self.open_folder(crate::paths::plugins_dir());
+        if let Some(id) = self.plugin_open.clone() {
+            if let Some(p) = self.plugins.iter().find(|p| p.id == id).cloned() {
+                self.plugin_page(ui, &p);
+                return;
             }
-            if ui.button("Refresh").clicked() {
-                self.rescan();
+            self.plugin_open = None;
+        }
+
+        let (mut open, mut refresh) = (false, false);
+        w::page_header(
+            ui,
+            "Plugins",
+            "Add features to Discord. Plugins run in a sandbox and get no permissions unless you grant them.",
+            |ui| {
+                open = w::button(ui, Kind::Primary, Some(Icon::Folder), "Open plugins folder")
+                    .clicked();
+                refresh = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Refresh").clicked();
+            },
+        );
+        if open {
+            self.open_folder(crate::paths::plugins_dir());
+        }
+        if refresh {
+            self.rescan();
+        }
+
+        // What each plugin is doing, for the chips and the cards.
+        let states: Vec<(Color32, String)> =
+            self.plugins.iter().map(|p| self.plugin_state(p)).collect();
+        let enabled = |p: &PluginEntry| self.settings.enabled_plugins.contains(&p.id);
+        let count_all = self.plugins.len();
+        let count_on = self.plugins.iter().filter(|p| enabled(p)).count();
+        let count_running = states.iter().filter(|s| s.0 == style::OK).count();
+        let counts = [
+            (Filter::All, "All", count_all),
+            (Filter::Enabled, "Enabled", count_on),
+            (Filter::Running, "Running", count_running),
+            (Filter::Disabled, "Disabled", count_all - count_on),
+        ];
+
+        let width = ui.available_width();
+        let wide = width >= 760.0;
+        let mut filter = self.filter;
+        let mut chips = |ui: &mut egui::Ui| {
+            for (f, label, n) in counts {
+                if w::chip(ui, label, n, filter == f).clicked() {
+                    filter = f;
+                }
+            }
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let search_w = if wide { width - 424.0 } else { width };
+            w::search(ui, &mut self.query, "Search plugins by name or feature", search_w);
+            if wide {
+                ui.add_space(6.0);
+                chips(ui);
             }
         });
-        ui.add_space(10.0);
+        if !wide {
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| chips(ui));
+        }
+        self.filter = filter;
+        ui.add_space(16.0);
+        w::banner(
+            ui,
+            Icon::Info,
+            style::brand(),
+            "Put each plugin in its own folder in the plugins folder: a plugin.json and the plugin's .wasm file. \
+             Switched-on plugins start within a few seconds, and restart when their files change.",
+        );
+        ui.add_space(20.0);
 
-        if self.plugins.is_empty() {
-            style::card().show(ui, |ui| {
+        let query = self.query.trim().to_lowercase();
+        let shown: Vec<usize> = (0..self.plugins.len())
+            .filter(|&i| {
+                let p = &self.plugins[i];
+                let on = enabled(p);
+                let keep = match self.filter {
+                    Filter::All => true,
+                    Filter::Enabled => on,
+                    Filter::Running => states[i].0 == style::OK,
+                    Filter::Disabled => !on,
+                };
+                keep && (query.is_empty()
+                    || p.name.to_lowercase().contains(&query)
+                    || p.id.contains(&query)
+                    || p.description
+                        .as_deref()
+                        .is_some_and(|d| d.to_lowercase().contains(&query)))
+            })
+            .collect();
+        let add_card = self.filter == Filter::All && query.is_empty();
+
+        if shown.is_empty() && !add_card {
+            w::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("No plugins installed").strong());
-                ui.label(RichText::new("Each plugin goes in its own folder inside the plugins folder, with a plugin.json describing it.").color(style::text_muted()));
+                w::text_line(ui, "No plugins match", w::bold(17.0), w::heading_color());
+                ui.add_space(4.0);
+                w::paragraph(
+                    ui,
+                    "Try another search, or pick All.",
+                    w::regular(14.0),
+                    style::text_muted(),
+                );
             });
-            return;
         }
 
-        let mut changed = false;
-        let mut open_log = false;
-        for p in self.plugins.clone() {
-            style::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // The switch first, on the right; the details wrap in what's left.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    let mut on = self.settings.enabled_plugins.contains(&p.id);
-                    if ui
-                        .add_enabled(
-                            p.problems.is_empty(),
-                            egui::Checkbox::new(&mut on, "Enabled"),
-                        )
-                        .changed()
-                    {
-                        if on {
-                            self.settings.enabled_plugins.insert(p.id.clone());
-                        } else {
-                            self.settings.enabled_plugins.remove(&p.id);
-                        }
-                        changed = true;
-                    }
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        let mut title = p.name.clone();
-                        if let Some(v) = &p.version {
-                            title.push_str(&format!("  v{v}"));
-                        }
-                        ui.label(RichText::new(title).strong().color(egui::Color32::WHITE));
-                        if let Some(a) = &p.author {
-                            ui.label(
-                                RichText::new(format!("by {a}"))
-                                    .small()
-                                    .color(style::text_muted()),
-                            );
-                        }
-                        if let Some(d) = &p.description {
-                            ui.label(d);
-                        }
-                        for problem in &p.problems {
-                            ui.label(RichText::new(problem).small().color(style::DANGER));
-                        }
-                        if self.settings.enabled_plugins.contains(&p.id) && p.problems.is_empty() {
-                            let (text, color) = match crate::plugins::status(&p.id) {
-                                crate::plugins::Status::Running => {
-                                    ("Running".to_string(), style::OK)
-                                }
-                                crate::plugins::Status::Starting => {
-                                    ("Starting…".to_string(), style::text_muted())
-                                }
-                                crate::plugins::Status::Off => {
-                                    ("Waiting to start…".to_string(), style::text_muted())
-                                }
-                                crate::plugins::Status::Failed(e) => {
-                                    (format!("Stopped: {e}"), style::DANGER)
-                                }
-                            };
-                            ui.label(RichText::new(text).small().color(color));
-                        }
-                        let logger = p.id == "message-logger" || crate::message_log::held_by(&p.id);
-                        if logger
-                            && p.problems.is_empty()
-                            && ui.button("View message log").clicked()
-                        {
-                            open_log = true;
-                        }
-                    });
-                });
-            });
-            ui.add_space(4.0);
+        let mut action: Option<(String, CardAction)> = None;
+        let mut add_clicked = false;
+        let n = shown.len() + add_card as usize;
+        grid(ui, n, 260.0, PLUGIN_CARD_H, |ui, i, rect| {
+            if let Some(&pi) = shown.get(i) {
+                let p = &self.plugins[pi];
+                if let Some(a) = plugin_card(ui, rect, p, enabled(p), &states[pi]) {
+                    action = Some((p.id.clone(), a));
+                }
+            } else {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                add_clicked = w::dashed_card(
+                    &mut child,
+                    rect.size(),
+                    "Add a plugin",
+                    "Put its folder in the plugins folder. It shows up here.",
+                )
+                .clicked();
+            }
+        });
+        match action {
+            Some((id, CardAction::Toggle(on))) => self.set_plugin(&id, on),
+            Some((id, CardAction::Open)) => self.plugin_open = Some(id),
+            None => {}
         }
-        if changed {
-            self.save();
-            crate::plugins::sync();
-        }
-        if open_log {
-            self.log_open = true;
+        if add_clicked {
+            self.open_folder(crate::paths::plugins_dir());
         }
         // Plugins change state on their own thread.
         ui.ctx().request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// A plugin's own page: what it is, its settings and permissions.
+    fn plugin_page(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
+        if w::back_link(ui, "All plugins").clicked() {
+            self.plugin_open = None;
+            return;
+        }
+        ui.add_space(18.0);
+        let (color, state) = self.plugin_state(p);
+        let mut on = self.settings.enabled_plugins.contains(&p.id);
+        let mut toggled = false;
+        ui.horizontal(|ui| {
+            w::icon_tile(ui, w::plugin_icon(&p.id), 76.0);
+            ui.add_space(10.0);
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                w::text_line(ui, &p.name, w::bold(28.0), w::heading_color());
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if let Some(v) = &p.version {
+                        w::pill(ui, &format!("v{v}"));
+                    }
+                    if let Some(a) = &p.author {
+                        w::text_line(ui, &format!("by {a}"), w::regular(14.5), style::text_muted());
+                    }
+                    w::status(ui, color, &state);
+                });
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Frame::new()
+                    .fill(w::raised())
+                    .stroke(Stroke::new(1.0_f32, w::border()))
+                    .corner_radius(24)
+                    .inner_margin(egui::Margin::symmetric(16, 10))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            w::text_line(
+                                ui,
+                                if on { "Enabled" } else { "Disabled" },
+                                w::semibold(15.0),
+                                w::heading_color(),
+                            );
+                            ui.add_space(6.0);
+                            toggled =
+                                w::toggle_enabled(ui, &mut on, p.problems.is_empty()).changed();
+                        });
+                    });
+            });
+        });
+        if toggled {
+            self.set_plugin(&p.id, on);
+        }
+        ui.add_space(24.0);
+
+        let width = ui.available_width();
+        if width >= 820.0 {
+            let right = (width * 0.34).clamp(280.0, 360.0);
+            let left = width - right - GAP;
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+                ui.vertical(|ui| {
+                    ui.set_width(left);
+                    self.plugin_main(ui, p);
+                });
+                ui.vertical(|ui| {
+                    ui.set_width(right);
+                    self.plugin_side(ui, p);
+                });
+            });
+        } else {
+            ui.spacing_mut().item_spacing.y = GAP;
+            self.plugin_main(ui, p);
+            self.plugin_side(ui, p);
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
+    }
+
+    /// The plugin page's main column: about, what it keeps, its settings.
+    fn plugin_main(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
+        w::titled_card(ui, "About", |ui| {
+            let about = p
+                .description
+                .as_deref()
+                .unwrap_or("This plugin doesn't describe itself.");
+            w::paragraph(ui, about, w::regular(15.0), style::text());
+            for problem in &p.problems {
+                ui.add_space(8.0);
+                w::banner(ui, Icon::Warning, style::DANGER, problem);
+            }
+            if let crate::plugins::Status::Failed(e) = crate::plugins::status(&p.id) {
+                if p.problems.is_empty() {
+                    ui.add_space(8.0);
+                    w::banner(
+                        ui,
+                        Icon::Warning,
+                        style::DANGER,
+                        &format!("It stopped: {e}. Restart it, or switch it off and on."),
+                    );
+                }
+            }
+        });
+
+        if p.id == "message-logger" || crate::message_log::held_by(&p.id) {
+            self.message_log_card(ui);
+        }
+
+        let mut rows: Vec<(&str, &str, bool, bool, Setting)> = Vec::new();
+        match p.id.as_str() {
+            "message-logger" => {
+                let can = crate::message_log::can_keep_in_chat();
+                rows.push((
+                    "Keep deleted messages in chat",
+                    if can {
+                        "Discord shows them again with their text in red, until it reloads the channel. Off: they're only in the log."
+                    } else {
+                        "Not available in this Discord build."
+                    },
+                    can && !self.settings.message_log_hide_in_chat,
+                    can,
+                    Setting::InChat,
+                ));
+                rows.push((
+                    "Save log to disk",
+                    "Keep the log after Discord closes, in %LocalAppData%\\Cinder\\message-log.json. Switching this off deletes the saved copy.",
+                    self.settings.message_log_on_disk,
+                    true,
+                    Setting::OnDisk,
+                ));
+            }
+            "anonymise-file-names" => rows.push((
+                "Rename files I send",
+                "Off pauses renaming without switching the plugin off. The eye button by the message box does the same.",
+                !crate::uploads::paused(),
+                true,
+                Setting::Anonymise,
+            )),
+            _ => {}
+        }
+        if rows.is_empty() {
+            return;
+        }
+        let mut change = None;
+        w::titled_card(ui, "Settings", |ui| {
+            for (i, (title, help, on, enabled, which)) in rows.into_iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(6.0);
+                    w::divider(ui);
+                    ui.add_space(6.0);
+                }
+                let mut v = on;
+                if w::toggle_row(ui, title, help, &mut v, enabled).changed() {
+                    change = Some((which, v));
+                }
+            }
+        });
+        match change {
+            Some((Setting::InChat, v)) => {
+                self.settings.message_log_hide_in_chat = !v;
+                self.save();
+                crate::message_log::set_in_chat(v);
+            }
+            Some((Setting::OnDisk, v)) => {
+                self.settings.message_log_on_disk = v;
+                self.save();
+                crate::message_log::set_on_disk(v);
+            }
+            Some((Setting::Anonymise, v)) => crate::uploads::set_paused(!v),
+            None => {}
+        }
+    }
+
+    /// Message Logger's counts and buttons.
+    fn message_log_card(&mut self, ui: &mut egui::Ui) {
+        use crate::message_log as ml;
+        self.refresh_log();
+        let deleted = self
+            .log_entries
+            .iter()
+            .filter(|e| e.deleted_at.is_some())
+            .count();
+        let edited = self
+            .log_entries
+            .iter()
+            .filter(|e| !e.edits.is_empty())
+            .count();
+        let live = ml::capturing() || !self.log_entries.is_empty();
+        let number = |n: usize| if live { n.to_string() } else { "\u{2014}".into() };
+        let (remembered, dropped) = ml::stats();
+        let (mut view, mut export, mut clear) = (false, false, false);
+        w::titled_card(ui, "Message log", |ui| {
+            let status = if ml::capturing() {
+                format!("Watching {remembered} recent message(s) for deletes and edits.")
+            } else {
+                "Not logging. Switch the plugin on to start.".to_string()
+            };
+            w::paragraph(ui, &status, w::regular(14.0), style::text_muted());
+            ui.add_space(12.0);
+            let tile = (ui.available_width() - 24.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                w::stat(ui, tile, &number(deleted), "Deleted");
+                w::stat(ui, tile, &number(edited), "Edited");
+                let place = if self.settings.message_log_on_disk {
+                    "Disk"
+                } else {
+                    "Memory"
+                };
+                w::stat(ui, tile, place, "Stored in");
+            });
+            if dropped > 0 {
+                ui.add_space(10.0);
+                w::banner(
+                    ui,
+                    Icon::Warning,
+                    style::WARN,
+                    &format!("{dropped} event(s) came faster than Cinder could read them and were missed."),
+                );
+            }
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                view = w::button(ui, Kind::Primary, Some(Icon::Chat), "View message log").clicked();
+                export = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Save log to file")
+                    .clicked();
+                clear = w::button(ui, Kind::Danger, None, "Clear log").clicked();
+            });
+        });
+        if view {
+            self.log_open = true;
+        }
+        if export {
+            self.export_log();
+        }
+        if clear {
+            ml::clear();
+        }
+    }
+
+    /// The plugin page's side column: permissions, details, buttons.
+    fn plugin_side(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
+        let mut grant = None;
+        w::titled_card(ui, "Permissions", |ui| {
+            if p.permissions.is_empty() {
+                w::paragraph(
+                    ui,
+                    "Asks for no permissions. It can only use what every plugin gets.",
+                    w::regular(14.0),
+                    style::text_muted(),
+                );
+                return;
+            }
+            let granted = self.settings.plugin_permissions.get(&p.id);
+            for (i, perm) in p.permissions.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(4.0);
+                    w::divider(ui);
+                    ui.add_space(4.0);
+                }
+                let mut on = granted.is_some_and(|g| g.contains(perm));
+                if w::toggle_row(ui, perm, "Asked for in plugin.json.", &mut on, true).changed() {
+                    grant = Some((perm.clone(), on));
+                }
+            }
+        });
+        if let Some((perm, on)) = grant {
+            let set = self
+                .settings
+                .plugin_permissions
+                .entry(p.id.clone())
+                .or_default();
+            if on {
+                set.insert(perm);
+            } else {
+                set.remove(&perm);
+            }
+            self.save();
+            crate::plugins::sync();
+        }
+
+        let (color, state) = self.plugin_state(p);
+        w::titled_card(ui, "Details", |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let text = |ui: &mut egui::Ui, s: &str| {
+                w::text_line(ui, s, w::semibold(14.5), w::heading_color());
+            };
+            w::key_value(ui, "Author", |ui| text(ui, p.author.as_deref().unwrap_or("Unknown")));
+            w::key_value(ui, "Version", |ui| text(ui, p.version.as_deref().unwrap_or("\u{2014}")));
+            w::key_value(ui, "Status", |ui| w::status(ui, color, &state));
+            let file = p
+                .main
+                .file_name()
+                .map(|f| f.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            w::key_value(ui, "Files", |ui| text(ui, &format!("plugin.json, {file}")));
+            w::key_value(ui, "Folder", |ui| text(ui, &p.id));
+        });
+
+        let on = self.settings.enabled_plugins.contains(&p.id);
+        let (mut restart, mut folder) = (false, false);
+        w::titled_card(ui, "Manage", |ui| {
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.add_enabled_ui(on, |ui| {
+                restart = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Restart plugin")
+                    .clicked();
+            });
+            folder = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open plugin folder")
+                .clicked();
+        });
+        if restart {
+            crate::plugins::restart(&p.id);
+            self.message = Some((format!("Restarting {}\u{2026}", p.name), style::OK));
+        }
+        if folder {
+            self.open_folder(p.main.parent().map(|d| d.to_path_buf()));
+        }
+    }
+
+    /// Save the message log as a text file in Downloads, for the user.
+    fn export_log(&mut self) {
+        self.refresh_log();
+        if self.log_entries.is_empty() {
+            self.message = Some(("The log is empty: nothing to save.".into(), style::WARN));
+            return;
+        }
+        let now = now_ms();
+        let dir = std::env::var_os("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Downloads"))
+            .filter(|d| d.is_dir())
+            .or_else(crate::paths::root);
+        let Some(dir) = dir else { return };
+        let path = dir.join(format!("cinder-message-log-{}.txt", file_stamp(now)));
+        let mut out = format!("Cinder message log, saved {} (UTC)\r\n", utc(now));
+        for e in &self.log_entries {
+            out.push_str("\r\n");
+            let what = match e.deleted_at {
+                Some(t) => format!("Deleted {}", utc(t)),
+                None => format!("Edited {}", utc(e.last)),
+            };
+            out.push_str(&format!("[{what}] {} in {}\r\n", e.author, place(e)));
+            for ed in &e.edits {
+                out.push_str(&format!("  before: {}\r\n", or_no_text(&ed.content)));
+            }
+            out.push_str(&format!("  {}\r\n", or_no_text(&e.content)));
+            for a in &e.attachments {
+                out.push_str(&format!("  attachment: {a}\r\n"));
+            }
+        }
+        match std::fs::write(&path, out) {
+            Ok(()) => {
+                let _ = std::process::Command::new("explorer")
+                    .arg(format!("/select,{}", path.display()))
+                    .spawn();
+                self.message = Some((format!("Saved to {}", path.display()), style::OK));
+            }
+            Err(e) => {
+                self.message = Some((format!("Couldn't save the log: {e}"), style::DANGER));
+            }
+        }
     }
 
     // -------------------------------------------------------- message log ---
@@ -420,177 +886,118 @@ impl SettingsApp {
         use crate::message_log as ml;
         /// The newest messages shown (the log keeps more).
         const SHOW: usize = 200;
-        if let Some((g, entries)) = ml::entries_since(self.log_generation) {
-            self.log_generation = g;
-            self.log_entries = entries;
-        }
-        if ui.button("< Plugins").clicked() {
+        self.refresh_log();
+        if w::back_link(ui, "Message Logger").clicked() {
             self.log_open = false;
+            return;
         }
-        ui.add_space(6.0);
-        Self::page_header(
+        ui.add_space(18.0);
+        let n = self.log_entries.len();
+        let (mut export, mut clear) = (false, false);
+        w::page_header(
             ui,
             "Message log",
             "Messages that were deleted or edited while Message Logger was on.",
+            |ui| {
+                if n > 0 {
+                    clear = w::button(ui, Kind::Danger, None, "Clear log").clicked();
+                    export = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Save log to file")
+                        .clicked();
+                }
+            },
         );
-
-        let (remembered, dropped) = ml::stats();
-        let status = if ml::capturing() {
-            format!("Logging: watching {remembered} recent message(s) for deletes and edits.")
-        } else {
-            "Not logging. Switch Message Logger on in Plugins.".to_string()
-        };
-        ui.label(RichText::new(status).small().color(style::text_muted()));
-        if dropped > 0 {
-            ui.label(
-                RichText::new(format!(
-                    "{dropped} event(s) came faster than Cinder could read them and were missed."
-                ))
-                .small()
-                .color(style::WARN),
+        if export {
+            self.export_log();
+        }
+        if clear {
+            ml::clear();
+        }
+        if !ml::capturing() {
+            w::banner(
+                ui,
+                Icon::Info,
+                style::brand(),
+                "Not logging right now. Switch Message Logger on in Plugins.",
             );
+            ui.add_space(14.0);
         }
-        ui.add_space(6.0);
-
-        let mut on_disk = self.settings.message_log_on_disk;
-        if ui
-            .checkbox(&mut on_disk, "Keep the log after Discord closes")
-            .changed()
-        {
-            self.settings.message_log_on_disk = on_disk;
-            self.save();
-            ml::set_on_disk(on_disk);
-        }
-        let where_ = if on_disk {
-            "Saved in %LocalAppData%\\Cinder\\message-log.json. Unticking this deletes the saved copy."
-        } else {
-            "Only in memory: the log is gone when Discord closes."
-        };
-        ui.label(RichText::new(where_).small().color(style::text_muted()));
-        ui.add_space(6.0);
-
-        if ml::can_keep_in_chat() {
-            let mut in_chat = !self.settings.message_log_hide_in_chat;
-            if ui
-                .checkbox(&mut in_chat, "Keep deleted messages in the chat, in red")
-                .changed()
-            {
-                self.settings.message_log_hide_in_chat = !in_chat;
-                self.save();
-                ml::set_in_chat(in_chat);
-            }
-            ui.label(
-                RichText::new(
-                    "Discord shows them again with their text in red. They go away when Discord \
-                     reloads the channel. Unticked: Discord removes them as usual, and they're \
-                     only in this log.",
-                )
-                .small()
-                .color(style::text_muted()),
-            );
-        }
-        ui.add_space(8.0);
-
-        let n = self.log_entries.len();
-        ui.horizontal(|ui| {
-            ui.label(format!("{n} message(s)"));
-            if n > 0 && ui.button("Clear log").clicked() {
-                ml::clear();
-            }
-        });
-        ui.add_space(6.0);
 
         if n == 0 {
-            style::card().show(ui, |ui| {
+            w::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(RichText::new("Nothing logged yet").strong());
-                ui.label(
-                    RichText::new(
-                        "When someone deletes or edits a message Cinder saw arrive, it shows up here.",
-                    )
-                    .color(style::text_muted()),
+                w::text_line(ui, "Nothing logged yet", w::bold(17.0), w::heading_color());
+                ui.add_space(4.0);
+                w::paragraph(
+                    ui,
+                    "When someone deletes or edits a message Cinder saw arrive, it shows up here.",
+                    w::regular(14.0),
+                    style::text_muted(),
                 );
             });
             ui.ctx().request_repaint_after(Duration::from_millis(500));
             return;
         }
 
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        let red_card = blend(style::card_bg(), style::DANGER, 0.16);
+        let now = now_ms();
         let mut remove = None;
+        ui.spacing_mut().item_spacing.y = 10.0;
         for e in self.log_entries.iter().take(SHOW) {
             let deleted = e.deleted_at.is_some();
-            let frame = if deleted {
-                style::card().fill(red_card).stroke(egui::Stroke::new(
-                    1.0_f32,
-                    blend(red_card, style::DANGER, 0.5),
-                ))
-            } else {
-                style::card()
-            };
+            let mut frame = w::card().inner_margin(egui::Margin::symmetric(20, 16));
+            if deleted {
+                frame = frame
+                    .fill(w::mix(w::card_fill(), style::DANGER, 0.08))
+                    .stroke(Stroke::new(1.0_f32, style::DANGER.gamma_multiply(0.4)));
+            }
             frame.show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    if ui.small_button("Remove").clicked() {
-                        remove = Some(e.id);
-                    }
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(&e.author)
-                                    .strong()
-                                    .color(egui::Color32::WHITE),
-                            );
-                            ui.label(RichText::new(place(e)).small().color(style::text_muted()));
-                        });
-                        let edits = e.edits.len();
-                        let what = match e.deleted_at {
-                            Some(t) if edits > 0 => {
-                                format!("Deleted {} · edited {edits}×", ago(now, t))
-                            }
-                            Some(t) => format!("Deleted {}", ago(now, t)),
-                            None => format!("Edited {edits}×, last {}", ago(now, e.last)),
-                        };
-                        ui.label(RichText::new(what).small().color(if deleted {
-                            style::DANGER
-                        } else {
-                            style::WARN
-                        }));
-                        for ed in &e.edits {
-                            ui.label(
-                                RichText::new(or_no_text(&ed.content))
-                                    .strikethrough()
-                                    .color(style::text_muted()),
-                            );
-                        }
-                        ui.label(RichText::new(or_no_text(&e.content)).color(if deleted {
-                            style::DANGER
-                        } else {
-                            style::text()
-                        }));
-                        for a in &e.attachments {
-                            ui.label(
-                                RichText::new(format!("Attachment: {a}"))
-                                    .small()
-                                    .color(style::text_muted()),
-                            );
-                        }
-                        for x in &e.extras {
-                            ui.label(RichText::new(x).small().color(style::text_muted()));
+                ui.horizontal(|ui| {
+                    w::text_line(ui, &e.author, w::semibold(15.5), w::heading_color());
+                    w::text_line(ui, &place(e), w::regular(13.5), style::text_muted());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::button_sized(ui, Kind::Secondary, None, "Remove", 30.0).clicked() {
+                            remove = Some(e.id);
                         }
                     });
                 });
+                let edits = e.edits.len();
+                let what = match e.deleted_at {
+                    Some(t) if edits > 0 => format!("Deleted {} \u{b7} edited {edits}\u{d7}", ago(now, t)),
+                    Some(t) => format!("Deleted {}", ago(now, t)),
+                    None => format!("Edited {edits}\u{d7}, last {}", ago(now, e.last)),
+                };
+                w::status(ui, if deleted { style::DANGER } else { style::WARN }, &what);
+                ui.add_space(2.0);
+                for ed in &e.edits {
+                    ui.label(
+                        RichText::new(or_no_text(&ed.content))
+                            .strikethrough()
+                            .color(style::text_muted()),
+                    );
+                }
+                ui.label(RichText::new(or_no_text(&e.content)).size(15.0).color(if deleted {
+                    w::mix(style::DANGER, Color32::WHITE, 0.25)
+                } else {
+                    style::text()
+                }));
+                for a in &e.attachments {
+                    ui.label(
+                        RichText::new(format!("Attachment: {a}"))
+                            .small()
+                            .color(style::text_muted()),
+                    );
+                }
+                for x in &e.extras {
+                    ui.label(RichText::new(x).small().color(style::text_muted()));
+                }
             });
-            ui.add_space(4.0);
         }
         if n > SHOW {
-            ui.label(
-                RichText::new(format!("Showing the newest {SHOW} of {n}."))
-                    .small()
-                    .color(style::text_muted()),
+            w::text_line(
+                ui,
+                &format!("Showing the newest {SHOW} of {n}."),
+                w::regular(13.0),
+                style::text_muted(),
             );
         }
         if let Some(id) = remove {
@@ -602,20 +1009,32 @@ impl SettingsApp {
     // ------------------------------------------------------------- themes ---
 
     fn themes_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_header(
+        let (mut open, mut refresh) = (false, false);
+        w::page_header(
             ui,
             "Themes",
             "Change Discord's colours. Themes apply straight away, no restart needed.",
+            |ui| {
+                open = w::button(ui, Kind::Primary, Some(Icon::Folder), "Open themes folder")
+                    .clicked();
+                refresh = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Refresh").clicked();
+            },
         );
+        if open {
+            self.open_folder(crate::paths::themes_dir());
+        }
+        if refresh {
+            self.rescan();
+        }
 
         self.poll_live();
         self.theme_status(ui);
-        ui.add_space(12.0);
+        ui.add_space(24.0);
 
         let busy = self.live_pending.is_some();
         let mut selected = self.settings.active_theme.clone();
 
-        Self::section(ui, "BUILT-IN");
+        section(ui, "BUILT-IN");
         let default_entry = ThemeEntry {
             id: String::new(),
             name: "Discord default".into(),
@@ -633,54 +1052,65 @@ impl SettingsApp {
         for t in &self.builtins {
             cards.push((t, selected.as_deref() == Some(t.id.as_str()), !busy));
         }
-        if let Some(i) = Self::card_grid(ui, &cards) {
+        let mut clicked = None;
+        grid(ui, cards.len(), 250.0, THEME_CARD_H, |ui, i, rect| {
+            let (t, sel, enabled) = cards[i];
+            if theme_card(ui, rect, t, sel, enabled) {
+                clicked = Some(i);
+            }
+        });
+        if let Some(i) = clicked {
             selected = (i > 0).then(|| self.builtins[i - 1].id.clone());
         }
 
-        ui.add_space(14.0);
-        Self::section(ui, "YOUR THEMES");
-        ui.horizontal(|ui| {
-            if ui.button("Open themes folder").clicked() {
-                self.open_folder(crate::paths::themes_dir());
-            }
-            if ui.button("Create example theme").clicked() {
-                match crate::paths::themes_dir().map(|d| catalog::write_example_theme(&d)) {
-                    Some(Ok(path)) => {
-                        self.message =
-                            Some((format!("Example theme at {}", path.display()), style::OK));
-                        self.rescan();
-                    }
-                    Some(Err(e)) => {
-                        self.message = Some((
-                            format!("Couldn't write the example theme: {e}"),
-                            style::DANGER,
-                        ))
-                    }
-                    None => {}
+        ui.add_space(28.0);
+        section(ui, "YOUR THEMES");
+        let cards: Vec<(&ThemeEntry, bool, bool)> = self
+            .themes
+            .iter()
+            .map(|t| {
+                let usable = t.problems.is_empty() || t.colors > 0 || t.palette;
+                (
+                    t,
+                    selected.as_deref() == Some(t.id.as_str()),
+                    !busy && usable,
+                )
+            })
+            .collect();
+        let mut clicked = None;
+        let mut create = false;
+        grid(ui, cards.len() + 1, 250.0, THEME_CARD_H, |ui, i, rect| {
+            if let Some(&(t, sel, enabled)) = cards.get(i) {
+                if theme_card(ui, rect, t, sel, enabled) {
+                    clicked = Some(i);
                 }
-            }
-            if ui.button("Refresh").clicked() {
-                self.rescan();
+            } else {
+                let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+                create = w::dashed_card(
+                    &mut child,
+                    rect.size(),
+                    "Create a theme",
+                    "Writes an example theme to start from.",
+                )
+                .clicked();
             }
         });
-        ui.add_space(8.0);
-        if self.themes.is_empty() {
-            ui.label(RichText::new("No theme files yet. Put .json themes in the themes folder, or create the example to start from.").color(style::text_muted()));
-        } else {
-            let cards: Vec<(&ThemeEntry, bool, bool)> = self
-                .themes
-                .iter()
-                .map(|t| {
-                    let usable = t.problems.is_empty() || t.colors > 0 || t.palette;
-                    (
-                        t,
-                        selected.as_deref() == Some(t.id.as_str()),
-                        !busy && usable,
-                    )
-                })
-                .collect();
-            if let Some(i) = Self::card_grid(ui, &cards) {
-                selected = Some(self.themes[i].id.clone());
+        if let Some(i) = clicked {
+            selected = Some(self.themes[i].id.clone());
+        }
+        if create {
+            match crate::paths::themes_dir().map(|d| catalog::write_example_theme(&d)) {
+                Some(Ok(path)) => {
+                    self.message = Some((format!("Example theme at {}", path.display()), style::OK));
+                    self.rescan();
+                }
+                Some(Err(e)) => {
+                    self.message = Some((
+                        format!("Couldn't write the example theme: {e}"),
+                        style::DANGER,
+                    ))
+                }
+                None => {}
             }
         }
 
@@ -692,12 +1122,12 @@ impl SettingsApp {
                 .chain(self.builtins.iter())
                 .any(|t| &t.id == id);
             if !known {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new(format!(
-                        "The active theme \"{id}\" is missing from the themes folder."
-                    ))
-                    .color(style::WARN),
+                ui.add_space(12.0);
+                w::banner(
+                    ui,
+                    Icon::Warning,
+                    style::WARN,
+                    &format!("The active theme \"{id}\" is missing from the themes folder."),
                 );
             }
         }
@@ -708,131 +1138,51 @@ impl SettingsApp {
             self.start_live(ui.ctx(), selected);
         }
 
-        ui.add_space(12.0);
-        egui::CollapsingHeader::new("Theme file format").show(ui, |ui| {
-            ui.label("A palette recolours everything: \"tint\" sets the background hue, \"accent\" replaces Discord's blurple, and \"strength\" (0 to 1) says how far to go. \"mode\" picks Discord's dark or light themes.");
-            ui.label("You can also set single colours under \"colors\", using the names of Discord's own colour tokens such as background-base-lowest. Values are #rrggbb or #rrggbbaa.");
-            ui.add_space(4.0);
-            ui.label(RichText::new(catalog::EXAMPLE_THEME).monospace().small());
-        });
-    }
-
-    fn section(ui: &mut egui::Ui, title: &str) {
-        ui.label(
-            RichText::new(title)
-                .size(12.0)
-                .strong()
-                .color(style::text_muted()),
-        );
-        ui.add_space(4.0);
-    }
-
-    /// Theme cards (entry, selected, enabled), two per row (one when the
-    /// window is narrow). Returns the index of a clicked card.
-    /// Theme cards, two per row when there's room. Cards in a row are the
-    /// same height: each reports how tall its content is, the row remembers
-    /// the tallest (for the next frame) and every card in it gets that height.
-    fn card_grid(ui: &mut egui::Ui, cards: &[(&ThemeEntry, bool, bool)]) -> Option<usize> {
-        let per_row = if ui.available_width() >= 560.0 { 2 } else { 1 };
-        let mut clicked = None;
-        for (row, chunk) in cards.chunks(per_row).enumerate() {
-            let id = ui.id().with(("theme-row", per_row, row));
-            let height: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
-            let mut tallest = 0.0_f32;
-            ui.columns(per_row, |cols| {
-                for (i, &(t, selected, enabled)) in chunk.iter().enumerate() {
-                    let (hit, natural) =
-                        Self::theme_card(&mut cols[i], t, selected, enabled, height);
-                    tallest = tallest.max(natural);
-                    if hit {
-                        clicked = Some(row * per_row + i);
-                    }
-                }
-            });
-            if (tallest - height).abs() > 0.5 {
-                ui.ctx().data_mut(|d| d.insert_temp(id, tallest));
-                ui.ctx().request_repaint();
-            }
-            ui.add_space(8.0);
-        }
-        clicked
-    }
-
-    /// One theme as a clickable card filling the width it's given, at least
-    /// `height` tall inside. Returns whether it was clicked, and how tall its
-    /// content is on its own.
-    fn theme_card(
-        ui: &mut egui::Ui,
-        t: &ThemeEntry,
-        selected: bool,
-        enabled: bool,
-        height: f32,
-    ) -> (bool, f32) {
-        let mut natural = 0.0_f32;
-        let stroke = if selected {
-            egui::Stroke::new(2.0_f32, style::brand())
-        } else {
-            egui::Stroke::new(1.0_f32, style::accent())
-        };
-        let frame = style::card().stroke(stroke);
-        let response = ui
-            .add_enabled_ui(enabled, |ui| {
-                frame
+        ui.add_space(28.0);
+        let mut toggle = false;
+        w::titled_card(ui, "Theme file format", |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            w::paragraph(
+                ui,
+                "A palette recolours everything: \"tint\" sets the background hue, \"accent\" replaces Discord's blurple, and \"strength\" (0 to 1) says how far to go. \"mode\" picks Discord's dark or light themes.",
+                w::regular(14.5),
+                style::text(),
+            );
+            w::paragraph(
+                ui,
+                "You can also set single colours under \"colors\", using the names of Discord's own colour tokens such as background-base-lowest. Values are #rrggbb or #rrggbbaa.",
+                w::regular(14.5),
+                style::text(),
+            );
+            toggle = w::link(
+                ui,
+                if self.show_format {
+                    "Hide the example"
+                } else {
+                    "Show an example"
+                },
+            )
+            .clicked();
+            if self.show_format {
+                egui::Frame::new()
+                    .fill(w::mix(style::content(), Color32::BLACK, 0.2))
+                    .stroke(Stroke::new(1.0_f32, w::border()))
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::same(14))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        // Before the content: a minimum set afterwards would
-                        // be added below it.
-                        ui.set_min_height(height.max(64.0));
-                        let content = ui.horizontal(|ui| {
-                            swatch(ui, &t.swatch);
-                            ui.add_space(6.0);
-                            ui.vertical(|ui| {
-                                let name_color = if selected {
-                                    egui::Color32::WHITE
-                                } else {
-                                    style::text()
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&t.name).strong().color(name_color));
-                                    if selected {
-                                        ui.label(RichText::new("✔").color(style::brand()));
-                                    }
-                                });
-                                let mut meta = Vec::new();
-                                if let Some(m) = &t.mode {
-                                    meta.push(m.to_string());
-                                }
-                                if !t.builtin {
-                                    if let Some(a) = &t.author {
-                                        meta.push(format!("by {a}"));
-                                    }
-                                    meta.push(format!("{}.json", t.id));
-                                }
-                                if !meta.is_empty() {
-                                    ui.label(
-                                        RichText::new(meta.join("  ·  "))
-                                            .small()
-                                            .color(style::text_muted()),
-                                    );
-                                }
-                                if let Some(d) = &t.description {
-                                    ui.label(RichText::new(d).small());
-                                }
-                                for problem in &t.problems {
-                                    ui.label(RichText::new(problem).small().color(style::DANGER));
-                                }
-                            });
-                        });
-                        natural = content.response.rect.height().max(64.0);
-                    })
-                    .response
-            })
-            .inner;
-        let response = response.interact(egui::Sense::click());
-        if enabled && response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        ui.label(
+                            RichText::new(catalog::EXAMPLE_THEME)
+                                .monospace()
+                                .size(13.0)
+                                .color(style::text()),
+                        );
+                    });
+            }
+        });
+        if toggle {
+            self.show_format = !self.show_format;
         }
-        (enabled && response.clicked(), natural)
     }
 
     /// Switch Discord to `id` on a worker thread; the result arrives in
@@ -894,17 +1244,20 @@ impl SettingsApp {
     /// What's applied right now, and anything that needs the user.
     fn theme_status(&self, ui: &mut egui::Ui) {
         use crate::themes::StartupTheme;
+        let title = |ui: &mut egui::Ui, s: &str, c: Color32| {
+            w::text_line(ui, s, w::semibold(15.0), c);
+        };
+        let body = |ui: &mut egui::Ui, s: &str| w::paragraph(ui, s, w::regular(14.0), style::text());
 
         if let Some((id, _)) = &self.live_pending {
             let name = id
                 .as_deref()
                 .map(|i| self.theme_name(i))
                 .unwrap_or_else(|| "Discord default".into());
-            style::notice(style::brand()).show(ui, |ui| {
-                ui.set_width(ui.available_width());
+            w::callout(ui, Icon::Palette, style::brand(), |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(format!("Applying \"{name}\"…"));
+                    body(ui, &format!("Applying \"{name}\"\u{2026}"));
                 });
             });
             return;
@@ -915,10 +1268,12 @@ impl SettingsApp {
 
         if effective == wanted {
             let Some(id) = &wanted else {
-                style::notice(style::brand()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label("Using Discord's own colours. Pick a theme below to apply it.");
-                });
+                w::banner(
+                    ui,
+                    Icon::Palette,
+                    style::brand(),
+                    "Using Discord's own colours. Pick a theme below to apply it.",
+                );
                 return;
             };
             let name = self.theme_name(id);
@@ -937,29 +1292,25 @@ impl SettingsApp {
                 ) => (*tokens, themes.clone(), unknown.clone()),
                 _ => (0, Vec::new(), Vec::new()),
             };
-            style::notice(style::OK).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(format!("\"{name}\" is applied"))
-                        .strong()
-                        .color(style::OK),
-                );
+            w::callout(ui, Icon::Check, style::OK, |ui| {
+                title(ui, &format!("\"{name}\" is applied"), w::mix(style::OK, Color32::WHITE, 0.3));
                 if tokens > 0 {
-                    ui.label(format!(
-                        "{tokens} colour{} changed in Discord's {} theme{}.",
-                        if tokens == 1 { "" } else { "s" },
-                        themes.join(", "),
-                        if themes.len() == 1 { "" } else { "s" }
-                    ));
+                    body(
+                        ui,
+                        &format!(
+                            "{tokens} colour{} changed in Discord's {} theme{}.",
+                            if tokens == 1 { "" } else { "s" },
+                            themes.join(", "),
+                            if themes.len() == 1 { "" } else { "s" }
+                        ),
+                    );
                 }
                 if !unknown.is_empty() {
-                    ui.label(
-                        RichText::new(format!(
-                            "Not in this Discord build, so skipped: {}",
-                            unknown.join(", ")
-                        ))
-                        .small()
-                        .color(style::WARN),
+                    w::paragraph(
+                        ui,
+                        &format!("Not in this Discord build, so skipped: {}", unknown.join(", ")),
+                        w::regular(13.0),
+                        style::WARN,
                     );
                 }
             });
@@ -972,184 +1323,489 @@ impl SettingsApp {
             (_, Some(StartupTheme::Failed { reason, .. })) => Some(reason.clone()),
             _ => None,
         };
-        style::notice(style::WARN).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Restart Discord to apply your change").strong().color(style::WARN));
+        w::callout(ui, Icon::Warning, style::WARN, |ui| {
+            title(ui, "Restart Discord to apply your change", style::WARN);
             if let Some(r) = reason {
-                ui.label(format!("It couldn't be applied while Discord runs: {r}"));
+                body(ui, &format!("It couldn't be applied while Discord runs: {r}"));
             }
-            ui.label("Quit Discord fully (tray icon > Quit Discord), then start it with cinder-launcher.");
+            body(
+                ui,
+                "Quit Discord fully (tray icon > Quit Discord), then start it with cinder-launcher.",
+            );
         });
     }
 
     // -------------------------------------------------------------- about ---
 
-    fn experiments(&mut self, ui: &mut egui::Ui) {
-        use crate::sidebar::SidebarState;
-        Self::section(ui, "INSIDE DISCORD");
-        style::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut on = self.settings.experimental_sidebar;
-            if ui.checkbox(&mut on, RichText::new("Cinder in Discord's settings sidebar").strong()).changed() {
-                self.settings.experimental_sidebar = on;
-                self.save();
-            }
-            ui.label(
-                RichText::new(
-                    "Adds a \"Cinder\" section with Plugins and Themes to Discord's own settings. Clicking one opens its page \
-                     there (with the switch below) or in this window. If Discord closes unexpectedly, this switches itself off.",
-                )
-                .small()
-                .color(style::text_muted()),
-            );
-            let state = crate::sidebar::startup_state();
-            let (text, color) = match &state {
-                SidebarState::Off => (None, style::text_muted()),
-                SidebarState::Applied => (Some("Added at start-up.".to_string()), style::OK),
-                SidebarState::Failed(e) => (Some(format!("Not added: {e}")), style::DANGER),
-                SidebarState::AutoDisabled => (
-                    Some("Switched off automatically: Discord didn't close normally last time it was on.".to_string()),
-                    style::WARN,
-                ),
-            };
-            if let Some(t) = text {
-                ui.label(RichText::new(t).small().color(color));
-            }
-            let active = state == SidebarState::Applied;
-            if self.settings.experimental_sidebar != active {
-                ui.label(RichText::new("Restart Discord for this to take effect.").small().color(style::WARN));
-            }
-        });
-        ui.add_space(8.0);
-        self.overlay_experiment(ui);
-    }
-
-    fn overlay_experiment(&mut self, ui: &mut egui::Ui) {
-        use crate::overlay::OverlayState;
-        style::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let mut on = self.settings.experimental_overlay;
-            if ui.checkbox(&mut on, RichText::new("Cinder's pages inside Discord's settings").strong()).changed() {
-                self.settings.experimental_overlay = on;
-                self.save();
-            }
-            ui.label(
-                RichText::new(
-                    "Clicking Plugins or Themes in Discord's settings shows the page right there instead of opening this window. \
-                     Takes effect when Discord next starts. If Discord closes unexpectedly, this switches itself off.",
-                )
-                .small()
-                .color(style::text_muted()),
-            );
-            let state = crate::overlay::startup_state();
-            let (text, color) = match &state {
-                OverlayState::Off => (None, style::text_muted()),
-                OverlayState::Applied => {
-                    let (n, w, h) = crate::overlay::frames_drawn();
-                    let t = if n == 0 { "On; nothing drawn yet.".to_string() } else { format!("On; drawn into {n} frames ({w}x{h}).") };
-                    (Some(t), style::OK)
-                }
-                OverlayState::Failed(e) => (Some(format!("Not on: {e}")), style::DANGER),
-                OverlayState::AutoDisabled => (
-                    Some("Switched off automatically: Discord didn't close normally last time it was on.".to_string()),
-                    style::WARN,
-                ),
-            };
-            if let Some(t) = text {
-                ui.label(RichText::new(t).small().color(color));
-            }
-            let active = state == OverlayState::Applied;
-            if self.settings.experimental_overlay != active {
-                ui.label(RichText::new("Restart Discord for this to take effect.").small().color(style::WARN));
-            }
-        });
-    }
-
     fn about_page(&mut self, ui: &mut egui::Ui) {
-        Self::page_header(
+        let mut tour = false;
+        w::page_header(
             ui,
             "About Cinder",
             "An open-source client mod for Discord's native desktop app.",
+            |ui| {
+                tour = w::button(ui, Kind::Primary, Some(Icon::Play), "Show the welcome tour")
+                    .clicked();
+            },
         );
+        if tour {
+            if let Err(e) = crate::buttons::show_tour() {
+                self.message = Some((format!("Couldn't show the tour: {e}"), style::DANGER));
+            }
+        }
 
-        let pid = std::process::id();
-
-        style::card().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = GAP;
+        w::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            egui::Grid::new("about-grid")
-                .num_columns(2)
-                .spacing([24.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(RichText::new("Version").color(style::text_muted()));
-                    ui.label(env!("CARGO_PKG_VERSION"));
-                    ui.end_row();
-
-                    ui.label(RichText::new("Discord process").color(style::text_muted()));
-                    ui.label(format!("pid {pid}"));
-                    ui.end_row();
+            ui.horizontal(|ui| {
+                w::icon_tile(ui, Icon::Sparkle, 64.0);
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        w::text_line(ui, "Cinder", w::bold(22.0), w::heading_color());
+                        w::pill(ui, &format!("v{}", env!("CARGO_PKG_VERSION")));
+                    });
+                    w::text_line(
+                        ui,
+                        "Plugins and themes for Discord, without touching its files.",
+                        w::regular(14.5),
+                        style::text_muted(),
+                    );
                 });
+            });
+            ui.add_space(14.0);
+            w::divider(ui);
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing.y = 10.0;
+            let value = |ui: &mut egui::Ui, s: &str| {
+                w::text_line(ui, s, w::semibold(14.5), w::heading_color());
+            };
+            w::key_value(ui, "Version", |ui| value(ui, env!("CARGO_PKG_VERSION")));
+            w::key_value(ui, "Discord process", |ui| {
+                value(ui, &format!("pid {}", std::process::id()))
+            });
+            w::key_value(ui, "Settings window", |ui| value(ui, super::HOTKEY_LABEL));
         });
-        ui.add_space(14.0);
+
         self.experiments(ui);
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            if ui.button("Open log folder").clicked() {
-                self.open_folder(crate::paths::logs_dir());
-            }
-            if ui.button("Open Cinder folder").clicked() {
-                self.open_folder(crate::paths::root());
-            }
-            if ui.button("Show the welcome tour").clicked() {
-                if let Err(e) = crate::buttons::show_tour() {
-                    self.message = Some((format!("Couldn't show the tour: {e}"), style::DANGER));
-                }
-            }
+
+        let (mut cinder, mut logs) = (false, false);
+        w::titled_card(ui, "Files", |ui| {
+            w::paragraph(
+                ui,
+                "Plugins, themes, settings and logs live in %LocalAppData%\\Cinder.",
+                w::regular(14.0),
+                style::text_muted(),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                cinder = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open Cinder folder")
+                    .clicked();
+                logs = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open log folder")
+                    .clicked();
+            });
         });
+        if cinder {
+            self.open_folder(crate::paths::root());
+        }
+        if logs {
+            self.open_folder(crate::paths::logs_dir());
+        }
+    }
+
+    fn experiments(&mut self, ui: &mut egui::Ui) {
+        use crate::overlay::OverlayState;
+        use crate::sidebar::SidebarState;
+        let sidebar = crate::sidebar::startup_state();
+        let overlay = crate::overlay::startup_state();
+        let auto_off =
+            "Switched off automatically: Discord didn't close normally last time it was on.";
+        let (side_note, side_color) = match &sidebar {
+            SidebarState::Off => (None, style::text_muted()),
+            SidebarState::Applied => (Some("Added at start-up.".to_string()), style::OK),
+            SidebarState::Failed(e) => (Some(format!("Not added: {e}")), style::DANGER),
+            SidebarState::AutoDisabled => (Some(auto_off.to_string()), style::WARN),
+        };
+        let (over_note, over_color) = match &overlay {
+            OverlayState::Off => (None, style::text_muted()),
+            OverlayState::Applied => {
+                let (n, fw, fh) = crate::overlay::frames_drawn();
+                let t = if n == 0 {
+                    "On; nothing drawn yet.".to_string()
+                } else {
+                    format!("On; drawn into {n} frames ({fw}x{fh}).")
+                };
+                (Some(t), style::OK)
+            }
+            OverlayState::Failed(e) => (Some(format!("Not on: {e}")), style::DANGER),
+            OverlayState::AutoDisabled => (Some(auto_off.to_string()), style::WARN),
+        };
+        let side_restart = self.settings.experimental_sidebar != (sidebar == SidebarState::Applied);
+        let over_restart = self.settings.experimental_overlay != (overlay == OverlayState::Applied);
+
+        let (mut side, mut over) = (
+            self.settings.experimental_sidebar,
+            self.settings.experimental_overlay,
+        );
+        let (mut side_changed, mut over_changed) = (false, false);
+        let note = |ui: &mut egui::Ui, text: Option<String>, color: Color32, restart: bool| {
+            if let Some(t) = text {
+                ui.add_space(4.0);
+                w::status(ui, color, &t);
+            }
+            if restart {
+                ui.add_space(4.0);
+                w::status(ui, style::WARN, "Restart Discord for this to take effect.");
+            }
+        };
+        w::titled_card(ui, "Inside Discord", |ui| {
+            side_changed = w::toggle_row(
+                ui,
+                "Cinder in Discord's settings sidebar",
+                "Adds a \"Cinder\" section with Plugins and Themes to Discord's own settings. If Discord closes unexpectedly, this switches itself off.",
+                &mut side,
+                true,
+            )
+            .changed();
+            note(ui, side_note, side_color, side_restart);
+            ui.add_space(8.0);
+            w::divider(ui);
+            ui.add_space(8.0);
+            over_changed = w::toggle_row(
+                ui,
+                "Cinder's pages inside Discord's settings",
+                "Clicking Plugins or Themes in Discord's settings shows the page right there instead of opening Cinder's window. Takes effect when Discord next starts.",
+                &mut over,
+                true,
+            )
+            .changed();
+            note(ui, over_note, over_color, over_restart);
+        });
+        if side_changed || over_changed {
+            self.settings.experimental_sidebar = side;
+            self.settings.experimental_overlay = over;
+            self.save();
+        }
     }
 }
 
-/// A theme preview: the tint as a rounded tile with the accent as a dot.
-fn swatch(ui: &mut egui::Ui, colors: &[String]) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(44.0, 44.0), egui::Sense::hover());
-    let tint = colors
-        .first()
-        .and_then(|c| hex_color(c))
-        .unwrap_or(style::card_bg());
-    let accent = colors
-        .get(1)
-        .and_then(|c| hex_color(c))
-        .unwrap_or(style::text_muted());
-    let painter = ui.painter();
-    painter.rect_filled(rect, 8.0, tint);
-    painter.rect_stroke(
+/// Which plugin setting a row changes.
+#[derive(Clone, Copy)]
+enum Setting {
+    InChat,
+    OnDisk,
+    Anonymise,
+}
+
+/// A small grey heading over a group of cards.
+fn section(ui: &mut egui::Ui, title: &str) {
+    w::text_line(ui, title, w::semibold(12.5), style::text_muted());
+    ui.add_space(10.0);
+}
+
+/// `n` cards, `h` tall, in up to three columns at least `min_w` wide. `card`
+/// draws card `i` into its rect.
+fn grid(
+    ui: &mut egui::Ui,
+    n: usize,
+    min_w: f32,
+    h: f32,
+    mut card: impl FnMut(&mut egui::Ui, usize, Rect),
+) {
+    if n == 0 {
+        return;
+    }
+    let width = ui.available_width();
+    let cols = (((width + GAP) / (min_w + GAP)).floor() as usize).clamp(1, 3);
+    let cw = (width - GAP * (cols - 1) as f32) / cols as f32;
+    let rows = n.div_ceil(cols);
+    let total = rows as f32 * h + (rows - 1) as f32 * GAP;
+    let (area, _) = ui.allocate_exact_size(vec2(width, total), Sense::hover());
+    for i in 0..n {
+        let (r, c) = (i / cols, i % cols);
+        let min = area.min + vec2(c as f32 * (cw + GAP), r as f32 * (h + GAP));
+        card(ui, i, Rect::from_min_size(min, vec2(cw, h)));
+    }
+}
+
+/// A card that lifts a little under the pointer. Returns the card's rect as
+/// drawn, its response, and how hovered it is (0..1).
+fn lifting_card(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: egui::Id,
+    sense: Sense,
+    selected: bool,
+) -> (Rect, egui::Response, f32) {
+    let resp = ui.interact(rect, id, sense);
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(id.with("hover"), resp.contains_pointer(), 0.15);
+    let sel = ui.ctx().animate_bool_with_time(id.with("sel"), selected, 0.2);
+    let rect = rect.translate(vec2(0.0, -2.0 * hover));
+    let p = ui.painter();
+    w::card_shadow(p, rect, hover);
+    p.rect_filled(rect, 14, w::mix(w::card_fill(), w::card_hover_fill(), hover));
+    let edge = w::mix(w::border(), style::brand().gamma_multiply(0.7), hover);
+    let edge = w::mix(edge, style::brand(), sel);
+    p.rect_stroke(
         rect,
-        8.0,
-        egui::Stroke::new(1.0_f32, egui::Color32::from_white_alpha(24)),
-        egui::StrokeKind::Inside,
+        14,
+        Stroke::new(1.0 + sel, edge),
+        StrokeKind::Inside,
     );
-    painter.circle_filled(rect.right_bottom() - egui::vec2(13.0, 13.0), 7.0, accent);
-    painter.rect_filled(
-        egui::Rect::from_min_size(
-            rect.left_top() + egui::vec2(8.0, 10.0),
-            egui::vec2(18.0, 4.0),
-        ),
-        2.0,
-        egui::Color32::from_white_alpha(70),
+    if resp.hovered() && sense.senses_click() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (rect, resp, hover)
+}
+
+/// One plugin as a card: icon, switch, name, description, status.
+fn plugin_card(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    p: &PluginEntry,
+    on: bool,
+    state: &(Color32, String),
+) -> Option<CardAction> {
+    let id = egui::Id::new(("cinder-plugin-card", p.id.as_str()));
+    let (rect, resp, _) = lifting_card(ui, rect, id, Sense::click(), false);
+    let painter = ui.painter().clone();
+    let inner = rect.shrink(20.0);
+    let mut action = None;
+
+    w::paint_icon_tile(
+        &painter,
+        Rect::from_min_size(inner.min, vec2(48.0, 48.0)),
+        w::plugin_icon(&p.id),
     );
-    painter.rect_filled(
-        egui::Rect::from_min_size(
-            rect.left_top() + egui::vec2(8.0, 18.0),
-            egui::vec2(12.0, 4.0),
-        ),
-        2.0,
-        egui::Color32::from_white_alpha(40),
+    let switch = Rect::from_min_size(pos2(inner.right() - 42.0, inner.top() + 2.0), vec2(42.0, 24.0));
+    let mut child = ui.new_child(UiBuilder::new().max_rect(switch).id_salt(("switch", &p.id)));
+    let mut now = on;
+    if w::toggle_enabled(&mut child, &mut now, p.problems.is_empty()).changed() {
+        action = Some(CardAction::Toggle(now));
+    }
+
+    let mut y = inner.top() + 60.0;
+    let name = w::clipped(&painter, &p.name, w::bold(17.0), w::heading_color(), inner.width(), 1);
+    let name_h = name.size().y;
+    painter.galley(pos2(inner.left(), y), name, w::heading_color());
+    y += name_h + 6.0;
+
+    let mut x = inner.left();
+    if let Some(v) = &p.version {
+        let g = painter.layout_no_wrap(format!("v{v}"), w::semibold(12.5), style::text());
+        let r = Rect::from_min_size(pos2(x, y), g.size() + vec2(14.0, 6.0));
+        painter.rect_filled(r, 6, w::raised());
+        painter.galley(r.min + vec2(7.0, 3.0), g, style::text());
+        x = r.right() + 8.0;
+    }
+    if let Some(a) = &p.author {
+        let g = painter.layout_no_wrap(format!("by {a}"), w::regular(13.5), style::text_muted());
+        let gy = y + 11.0 - g.size().y / 2.0;
+        painter.galley(pos2(x, gy), g, style::text_muted());
+    }
+    y += 32.0;
+
+    let (text, color) = match p.problems.first() {
+        Some(problem) => (problem.as_str(), style::DANGER),
+        None => (p.description.as_deref().unwrap_or(""), style::text()),
+    };
+    let desc = w::clipped(&painter, text, w::regular(14.0), color, inner.width(), 3);
+    painter.galley(pos2(inner.left(), y), desc, color);
+
+    let line_y = inner.bottom() - 34.0;
+    painter.hline(inner.x_range(), line_y, Stroke::new(1.0_f32, w::border()));
+    let footer = Rect::from_min_max(pos2(inner.left(), line_y + 12.0), inner.right_bottom());
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(footer)
+            .id_salt(("footer", &p.id))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
+    w::status(&mut child, state.0, &state.1);
+    child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if w::link(ui, "Configure").clicked() {
+            action = Some(CardAction::Open);
+        }
+    });
+    if action.is_none() && resp.clicked() {
+        action = Some(CardAction::Open);
+    }
+    action
+}
+
+/// One theme as a card with a small picture of Discord in its colours.
+/// Returns whether it was clicked.
+fn theme_card(ui: &mut egui::Ui, rect: Rect, t: &ThemeEntry, selected: bool, enabled: bool) -> bool {
+    let id = egui::Id::new(("cinder-theme-card", t.id.as_str(), t.builtin));
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp, hover) = lifting_card(ui, rect, id, sense, selected);
+    let painter = ui.painter().clone();
+    let tint = t.swatch.first().and_then(|c| hex_color(c)).unwrap_or(style::content());
+    let accent = t.swatch.get(1).and_then(|c| hex_color(c)).unwrap_or(style::brand());
+    let preview = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(rect.width() - 24.0, 112.0));
+    discord_preview(&painter, preview, tint, accent);
+
+    let inner = Rect::from_min_max(pos2(rect.left() + 18.0, preview.bottom() + 14.0), rect.max - vec2(18.0, 16.0));
+    let mut right = inner.right();
+    if let Some(m) = &t.mode {
+        let g = painter.layout_no_wrap(m.to_string(), w::semibold(12.0), style::text());
+        let r = Rect::from_min_size(pos2(inner.right() - g.size().x - 14.0, inner.top() + 1.0), g.size() + vec2(14.0, 6.0));
+        painter.rect_filled(r, 6, w::raised());
+        painter.galley(r.min + vec2(7.0, 3.0), g, style::text());
+        right = r.left() - 8.0;
+    }
+    let name = w::clipped(&painter, &t.name, w::bold(16.5), w::heading_color(), right - inner.left(), 1);
+    let name_h = name.size().y;
+    painter.galley(inner.min, name, w::heading_color());
+
+    let mut meta = String::new();
+    if !t.builtin {
+        if let Some(a) = &t.author {
+            meta = format!("by {a} \u{b7} ");
+        }
+        meta.push_str(&format!("{}.json", t.id));
+    }
+    let (text, color) = match t.problems.first() {
+        Some(problem) => (problem.clone(), style::DANGER),
+        None => {
+            let d = t.description.clone().unwrap_or_default();
+            (if meta.is_empty() { d } else { format!("{meta}\n{d}") }, style::text_muted())
+        }
+    };
+    let desc = w::clipped(&painter, &text, w::regular(13.5), color, inner.width(), 2);
+    painter.galley(pos2(inner.left(), inner.top() + name_h + 6.0), desc, color);
+
+    let line_y = inner.bottom() - 30.0;
+    painter.hline(inner.x_range(), line_y, Stroke::new(1.0_f32, w::border()));
+    let fy = inner.bottom() - 10.0;
+    if selected {
+        let c = style::OK;
+        painter.circle_filled(pos2(inner.left() + 8.0, fy), 8.0, c.gamma_multiply(0.25));
+        w::draw_icon(&painter, Rect::from_center_size(pos2(inner.left() + 8.0, fy), vec2(10.0, 10.0)), Icon::Check, c);
+        let g = painter.layout_no_wrap("Active".into(), w::semibold(14.0), c);
+        painter.galley(pos2(inner.left() + 22.0, fy - g.size().y / 2.0), g, c);
+    } else if enabled {
+        let c = w::mix(w::brand_text(), w::heading_color(), hover * 0.6);
+        let g = painter.layout_no_wrap("Apply".into(), w::semibold(14.0), c);
+        let gw = g.size().x;
+        painter.galley(pos2(inner.left(), fy - g.size().y / 2.0), g, c);
+        w::draw_icon(
+            &painter,
+            Rect::from_center_size(pos2(inner.left() + gw + 10.0 + 2.0 * hover, fy), vec2(10.0, 10.0)),
+            Icon::ChevronRight,
+            c,
+        );
+    } else {
+        let g = painter.layout_no_wrap("Can't apply".into(), w::semibold(14.0), style::text_muted());
+        painter.galley(pos2(inner.left(), fy - g.size().y / 2.0), g, style::text_muted());
+    }
+    enabled && resp.clicked()
+}
+
+/// A tiny Discord window in `tint` and `accent`: server icons, a channel
+/// list, and a few messages.
+fn discord_preview(p: &egui::Painter, r: Rect, tint: Color32, accent: Color32) {
+    let p = p.with_clip_rect(r);
+    let light = tint.r() as u32 + tint.g() as u32 + tint.b() as u32 > 3 * 128;
+    let shade = |t: f32| {
+        if light {
+            w::mix(tint, Color32::BLACK, t * 0.35)
+        } else {
+            w::mix(tint, Color32::BLACK, t)
+        }
+    };
+    let ink = |a: f32| {
+        if light {
+            Color32::BLACK.gamma_multiply(a)
+        } else {
+            Color32::WHITE.gamma_multiply(a)
+        }
+    };
+    p.rect_filled(r, 10, shade(0.32));
+    // Server icons.
+    for i in 0..4 {
+        let c = pos2(r.left() + 16.0, r.top() + 18.0 + i as f32 * 24.0);
+        let fill = if i == 0 { accent } else { w::mix(shade(0.1), ink(1.0), 0.08) };
+        p.circle_filled(c, 8.5, fill);
+    }
+    // Channel list.
+    let list_w = (r.width() * 0.3).clamp(48.0, 90.0);
+    let list = Rect::from_min_max(pos2(r.left() + 32.0, r.top() + 8.0), pos2(r.left() + 32.0 + list_w, r.bottom()));
+    p.rect_filled(list, CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, shade(0.16));
+    for i in 0..5 {
+        let y = list.top() + 14.0 + i as f32 * 15.0;
+        let wdt = list.width() * [0.7, 0.5, 0.62, 0.45, 0.55][i];
+        let c = if i == 1 { ink(0.55) } else { ink(0.22) };
+        if i == 1 {
+            p.rect_filled(
+                Rect::from_min_size(pos2(list.left() + 5.0, y - 5.0), vec2(list.width() - 10.0, 12.0)),
+                4,
+                ink(0.08),
+            );
+        }
+        p.rect_filled(Rect::from_min_size(pos2(list.left() + 10.0, y - 2.0), vec2(wdt - 14.0, 4.0)), 2, c);
+    }
+    // The chat.
+    let chat = Rect::from_min_max(pos2(list.right(), r.top() + 8.0), r.max);
+    p.rect_filled(chat, 0, tint);
+    for i in 0..2 {
+        let y = chat.top() + 18.0 + i as f32 * 30.0;
+        p.circle_filled(pos2(chat.left() + 16.0, y + 4.0), 7.0, if i == 0 { w::mix(accent, ink(1.0), 0.2) } else { ink(0.3) });
+        p.rect_filled(Rect::from_min_size(pos2(chat.left() + 30.0, y - 1.0), vec2(chat.width() * 0.25, 4.0)), 2, ink(0.5));
+        p.rect_filled(Rect::from_min_size(pos2(chat.left() + 30.0, y + 7.0), vec2(chat.width() * [0.55, 0.4][i], 4.0)), 2, ink(0.22));
+    }
+    // The message box, with an accent button.
+    let input = Rect::from_min_max(pos2(chat.left() + 10.0, chat.bottom() - 26.0), pos2(chat.right() - 10.0, chat.bottom() - 8.0));
+    p.rect_filled(input, 6, shade(0.12));
+    p.rect_filled(
+        Rect::from_min_max(pos2(input.right() - 26.0, input.top() + 3.0), pos2(input.right() - 4.0, input.bottom() - 3.0)),
+        4,
+        accent,
+    );
+    p.rect_stroke(r, 10, Stroke::new(1.0_f32, ink(0.08)), StrokeKind::Inside);
+}
+
+/// A row in the window's sidebar.
+fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
+    let sel = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, 0.18);
+    let p = ui.painter();
+    let fill = w::mix(
+        w::raised().gamma_multiply(hover),
+        style::brand().gamma_multiply(0.2),
+        sel,
+    );
+    p.rect_filled(rect, 10, fill);
+    if sel > 0.01 {
+        let h = 20.0 * sel;
+        p.rect_filled(
+            Rect::from_center_size(pos2(rect.left() + 1.5, rect.center().y), vec2(3.0, h)),
+            2,
+            style::brand(),
+        );
+    }
+    let ic = w::mix(style::text_muted(), w::brand_text(), sel);
+    w::draw_icon(
+        p,
+        Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(17.0, 17.0)),
+        icon,
+        ic,
+    );
+    let tc = w::mix(style::text(), w::heading_color(), sel.max(hover * 0.6));
+    let g = p.layout_no_wrap(label.to_owned(), w::semibold(15.0), tc);
+    p.galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, tc);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// Where a logged message was sent.
 fn place(e: &crate::message_log::Entry) -> String {
     match (&e.channel, &e.guild, e.guild_id) {
-        (Some(c), Some(g), _) => format!("#{c} · {g}"),
+        (Some(c), Some(g), _) => format!("#{c} \u{b7} {g}"),
         (Some(c), None, Some(_)) => format!("#{c}"),
         (Some(c), None, None) => format!("DM with {c}"),
         (None, Some(g), _) => format!("a channel in {g}"),
@@ -1166,6 +1822,13 @@ fn or_no_text(s: &str) -> &str {
     }
 }
 
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
 /// `then` (ms since the Unix epoch) relative to `now`.
 fn ago(now: i64, then: i64) -> String {
     let s = (now - then).max(0) / 1000;
@@ -1177,14 +1840,159 @@ fn ago(now: i64, then: i64) -> String {
     }
 }
 
-/// `a` moved towards `b` by `t` (0..1).
-fn blend(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    egui::Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()))
+/// (year, month, day, hour, minute, second) in UTC for `ms` since the epoch.
+fn civil(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let secs = ms.div_euclid(1000);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Howard Hinnant's days-to-civil.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+}
+
+fn utc(ms: i64) -> String {
+    let (y, mo, d, h, mi, _) = civil(ms);
+    format!("{y}-{mo:02}-{d:02} {h:02}:{mi:02}")
+}
+
+fn file_stamp(ms: i64) -> String {
+    let (y, mo, d, h, mi, s) = civil(ms);
+    format!("{y}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
 fn hex_color(s: &str) -> Option<egui::Color32> {
     let v = crate::themes::mana::parse_color(s)?;
     let [r, g, b, _a] = v.to_be_bytes();
     Some(egui::Color32::from_rgb(r, g, b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opens the settings window, shows each page and saves a screenshot of
+    /// it as a .bmp in the folder `CINDER_UI_PREVIEW` names (and does
+    /// nothing without it). `CINDER_UI_PREVIEW_SIZE=w,h` sets the window size.
+    #[test]
+    #[ignore]
+    fn ui_preview() {
+        use winit::platform::windows::EventLoopBuilderExtWindows;
+        let Some(out) = std::env::var_os("CINDER_UI_PREVIEW").map(PathBuf::from) else {
+            return;
+        };
+        let size = std::env::var("CINDER_UI_PREVIEW_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once(',')?;
+                Some([w.parse().ok()?, h.parse().ok()?])
+            })
+            .unwrap_or([1180.0_f32, 800.0]);
+        struct Preview {
+            app: SettingsApp,
+            step: usize,
+            frames: u32,
+            out: PathBuf,
+        }
+        const SHOTS: [(&str, Page, Option<&str>, bool); 5] = [
+            ("plugins", Page::Plugins, None, false),
+            ("plugin-logger", Page::Plugins, Some("message-logger"), false),
+            ("message-log", Page::Plugins, None, true),
+            ("themes", Page::Themes, None, false),
+            ("about", Page::About, None, false),
+        ];
+        impl eframe::App for Preview {
+            fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+                let shot = ctx.input(|i| {
+                    i.events.iter().find_map(|e| match e {
+                        egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(img) = shot {
+                    let name = SHOTS[self.step].0;
+                    save_bmp(&self.out.join(format!("{name}.bmp")), &img);
+                    self.step += 1;
+                    self.frames = 0;
+                }
+                if self.step >= SHOTS.len() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                let (_, page, plugin, log) = SHOTS[self.step];
+                self.app.go_to(page);
+                self.app.plugin_open = plugin.map(String::from);
+                self.app.log_open = log;
+                self.app.frame(ctx);
+                self.frames += 1;
+                if self.frames == 30 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+                }
+                ctx.request_repaint();
+            }
+        }
+        let _ = std::fs::create_dir_all(&out);
+        let options = eframe::NativeOptions {
+            viewport: egui::ViewportBuilder::default()
+                .with_title("Cinder preview")
+                .with_inner_size(size),
+            run_and_return: true,
+            event_loop_builder: Some(Box::new(|b| {
+                b.with_any_thread(true);
+            })),
+            ..Default::default()
+        };
+        eframe::run_native(
+            "Cinder preview",
+            options,
+            Box::new(move |cc| {
+                style::apply(&cc.egui_ctx);
+                Ok(Box::new(Preview {
+                    app: SettingsApp::new(),
+                    step: 0,
+                    frames: 0,
+                    out,
+                }))
+            }),
+        )
+        .expect("the preview window runs");
+    }
+
+    fn save_bmp(path: &std::path::Path, img: &egui::ColorImage) {
+        let [w, h] = img.size;
+        let row = (w * 3).div_ceil(4) * 4;
+        let mut data = Vec::with_capacity(54 + row * h);
+        data.extend_from_slice(b"BM");
+        data.extend_from_slice(&((54 + row * h) as u32).to_le_bytes());
+        data.extend_from_slice(&[0; 4]);
+        data.extend_from_slice(&54u32.to_le_bytes());
+        data.extend_from_slice(&40u32.to_le_bytes());
+        data.extend_from_slice(&(w as i32).to_le_bytes());
+        data.extend_from_slice(&(h as i32).to_le_bytes());
+        data.extend_from_slice(&1u16.to_le_bytes());
+        data.extend_from_slice(&24u16.to_le_bytes());
+        data.extend_from_slice(&[0; 24]);
+        for y in (0..h).rev() {
+            for x in 0..w {
+                let c = img.pixels[y * w + x];
+                data.extend_from_slice(&[c.b(), c.g(), c.r()]);
+            }
+            data.resize(data.len() + row - w * 3, 0);
+        }
+        std::fs::write(path, data).expect("the preview is written");
+    }
+
+    #[test]
+    fn dates_are_utc_calendar_dates() {
+        assert_eq!(super::utc(0), "1970-01-01 00:00");
+        // 2024-02-29 12:34:56 UTC.
+        assert_eq!(super::utc(1_709_210_096_000), "2024-02-29 12:34");
+        assert_eq!(super::file_stamp(1_709_210_096_000), "20240229-123456");
+    }
 }

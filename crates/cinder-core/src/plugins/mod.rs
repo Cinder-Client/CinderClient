@@ -41,6 +41,7 @@ static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 enum Msg {
     Sync,
     Event(String, String),
+    Restart(String),
 }
 
 pub fn status(id: &str) -> Status {
@@ -65,6 +66,13 @@ fn set_status(id: &str, s: Status) {
 pub fn sync() {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Msg::Sync);
+    }
+}
+
+/// Stop plugin `id` and start it again (also retries one that failed).
+pub fn restart(id: &str) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Msg::Restart(id.to_string()));
     }
 }
 
@@ -155,6 +163,18 @@ fn run(rx: Receiver<Msg>) {
         match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(Msg::Sync) => last_sync = None,
             Ok(Msg::Event(name, data)) => dispatch(&mut running, &name, &data),
+            Ok(Msg::Restart(id)) => {
+                if let Some(mut r) = running.remove(&id) {
+                    if let Err(e) = r.plugin.stop() {
+                        log::warn!("plugins: {id} didn't stop cleanly: {e}");
+                    }
+                    log::info!("plugins: stopped {id} to restart it");
+                    undo_changes(&id);
+                    set_status(&id, Status::Off);
+                }
+                failed.remove(&id);
+                last_sync = None;
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }

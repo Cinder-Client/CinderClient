@@ -6,7 +6,7 @@
 //! found from its type name, and its bounds are read when it asks
 //! `layout_bounds` for them.
 //!
-//! Read All goes in the top bar above the rail, just left of the buttons
+//! Read All goes in the top bar above the rail, just after the buttons
 //! there (back and forward): small square elements above the logo, within
 //! the rail's width. It takes their size and spacing.
 //!
@@ -193,8 +193,11 @@ struct State {
     logo_kind: Option<usize>,
     /// The most rail items one frame laid out (a whole rail).
     most_rail: usize,
-    /// The top bar's buttons above the rail, left to right, as last laid out.
+    /// The top bar's buttons above the rail, left to right, built up over
+    /// frames (see [`merge_row`]).
     top_buttons: Vec<Bounds>,
+    /// Where Read All is, held steady (see [`Settle`]).
+    read_all: Settle,
     /// Logged once each (geometry only).
     told_toggle: bool,
     told_rail: bool,
@@ -223,6 +226,10 @@ static STATE: Mutex<State> = Mutex::new(State {
     logo_kind: None,
     most_rail: 0,
     top_buttons: Vec::new(),
+    read_all: Settle {
+        at: None,
+        next: None,
+    },
     told_toggle: false,
     told_rail: false,
     told_top: false,
@@ -446,18 +453,80 @@ impl State {
             if !row.is_empty() {
                 if !self.told_top {
                     self.told_top = true;
+                    let at: Vec<String> = row
+                        .iter()
+                        .map(|b| format!("{:.0},{:.0} {:.0}x{:.0}", b[0], b[1], b[2], b[3]))
+                        .collect();
                     log::info!(
-                        "buttons: {} buttons in the top bar above the rail, the first at {:.0},{:.0} {:.0}x{:.0}",
+                        "buttons: {} buttons in the top bar above the rail: {}",
                         row.len(),
-                        row[0][0],
-                        row[0][1],
-                        row[0][2],
-                        row[0][3]
+                        at.join("; ")
                     );
                 }
-                self.top_buttons = row;
+                merge_row(&mut self.top_buttons, &row);
             }
         }
+    }
+}
+
+/// Take what a frame laid out of the top bar's row into what's known. A
+/// frame lays out only what changed (a button pointed at), so a frame with
+/// fewer buttons than known only updates the ones it has, where they are
+/// the same size (a hover's bigger backdrop doesn't count); one with as many
+/// or more is the whole row.
+fn merge_row(known: &mut Vec<Bounds>, row: &[Bounds]) {
+    if row.len() >= known.len() {
+        *known = row.to_vec();
+        return;
+    }
+    for b in row {
+        let same_size = |k: &Bounds| (k[2] - b[2]).abs() <= 1.0 && (k[3] - b[3]).abs() <= 1.0;
+        if let Some(k) = known.iter_mut().find(|k| overlap(k, b) && same_size(k)) {
+            *k = *b;
+        }
+    }
+    known.sort_by(|a, b| a[0].total_cmp(&b[0]));
+}
+
+fn overlap(a: &Bounds, b: &Bounds) -> bool {
+    a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
+}
+
+/// A place that changes only once the new one has held for [`SETTLE`]: a
+/// button doesn't jump about while Discord lays out bits of the top bar.
+#[derive(Default)]
+struct Settle {
+    at: Option<Bounds>,
+    next: Option<(Option<Bounds>, Instant)>,
+}
+
+const SETTLE: Duration = Duration::from_millis(250);
+
+impl Settle {
+    fn see(&mut self, wanted: Option<Bounds>, now: Instant) -> Option<Bounds> {
+        let same = |a: &Option<Bounds>, b: &Option<Bounds>| match (a, b) {
+            (Some(a), Some(b)) => (0..4).all(|i| (a[i] - b[i]).abs() < 0.5),
+            (None, None) => true,
+            _ => false,
+        };
+        if same(&wanted, &self.at) {
+            self.next = None;
+        } else if self.at.is_none() {
+            // The first place: straight away.
+            self.at = wanted;
+            self.next = None;
+        } else {
+            match self.next {
+                Some((n, since)) if same(&n, &wanted) => {
+                    if now.duration_since(since) >= SETTLE {
+                        self.at = wanted;
+                        self.next = None;
+                    }
+                }
+                _ => self.next = Some((wanted, now)),
+            }
+        }
+        self.at
     }
 }
 
@@ -504,20 +573,27 @@ fn top_row(top: &[Bounds], left: f32, right: f32, bottom: f32) -> Vec<Bounds> {
     row
 }
 
-/// Read All's place: left of the top bar's buttons, their size, spaced as
-/// they are; without them, in the top bar over the rail's left side
+/// Read All's place: right after the top bar's buttons over the rail
+/// (back and forward, at the rail's left edge), the last one's size, spaced
+/// as they are; without them, in the top bar over the rail's left side
 /// (`logo`, where its top is when not scrolled: `logo_top`).
 fn read_all_place(buttons: &[Bounds], logo: &Bounds, logo_top: f32) -> Option<Bounds> {
-    if let Some(first) = buttons.first() {
+    let last = buttons
+        .iter()
+        .copied()
+        .max_by(|a, b| (a[0] + a[2]).total_cmp(&(b[0] + b[2])));
+    if let Some(last) = last {
+        // The gap between the last two buttons of its size (back and
+        // forward), not to anything else up there (a hover's backdrop).
         let spacing = buttons
-            .get(1)
-            .map_or(4.0, |b| b[0] - (first[0] + first[2]))
+            .iter()
+            .filter(|b| (b[2] - last[2]).abs() <= 1.0 && (b[3] - last[3]).abs() <= 1.0)
+            .filter(|b| b[0] + b[2] <= last[0])
+            .map(|b| last[0] - (b[0] + b[2]))
+            .min_by(f32::total_cmp)
+            .unwrap_or(4.0)
             .clamp(2.0, 12.0);
-        let x = first[0] - spacing - first[2];
-        if x >= logo[0] - 0.5 {
-            return Some([x, first[1], first[2], first[3]]);
-        }
-        return None;
+        return Some([last[0] + last[2] + spacing, last[1], last[2], last[3]]);
     }
     let size = (logo_top * 0.75).clamp(16.0, 28.0);
     (logo_top >= size).then(|| [logo[0] + 8.0, ((logo_top - size) / 2.0).max(0.0), size, size])
@@ -644,11 +720,28 @@ pub(crate) fn places() -> Places {
         return Places::default();
     }
     let toggle = s.toggle.filter(|_| s.toggle_shown).map(|t| px(t, scale));
-    let read_all = s
+    let wanted = s
         .logo
         .zip(s.logo_top)
-        .and_then(|(l, t)| read_all_place(&s.top_buttons, &l, t))
-        .map(|r| px(r, scale));
+        .and_then(|(l, t)| read_all_place(&s.top_buttons, &l, t));
+    let before = s.read_all.at;
+    let now_at = s.read_all.see(wanted, Instant::now());
+    if before.is_some() && now_at != before {
+        if let Some(b) = now_at {
+            let row: Vec<String> = s
+                .top_buttons
+                .iter()
+                .map(|b| format!("{:.0},{:.0} {:.0}x{:.0}", b[0], b[1], b[2], b[3]))
+                .collect();
+            log::info!(
+                "buttons: Read All moved to {:.0},{:.0} (top bar: {})",
+                b[0],
+                b[1],
+                row.join("; ")
+            );
+        }
+    }
+    let read_all = now_at.map(|r| px(r, scale));
     Places {
         toggle,
         read_all,
@@ -781,20 +874,21 @@ mod tests {
     }
 
     #[test]
-    fn read_all_goes_left_of_the_top_bar_buttons() {
+    fn read_all_goes_after_the_top_bar_buttons() {
         let logo = [0.0, 32.0, 80.0, 40.0];
         // Back and forward (each a button with an icon in it), and a wide
         // title element elsewhere.
-        let back = [36.0, 6.0, 20.0, 20.0];
-        let fwd = [58.0, 6.0, 20.0, 20.0];
-        let seen = [back, [40.0, 10.0, 12.0, 12.0], fwd, [62.0, 10.0, 12.0, 12.0], [700.0, 4.0, 24.0, 24.0]];
+        // (As Phoenix lays them out: at the rail's left edge.)
+        let back = [12.0, 4.0, 24.0, 24.0];
+        let fwd = [40.0, 4.0, 24.0, 24.0];
+        let seen = [back, [16.0, 8.0, 16.0, 16.0], fwd, [44.0, 8.0, 16.0, 16.0], [700.0, 4.0, 24.0, 24.0]];
         let row = top_row(&seen, logo[0], logo[0] + logo[2], logo[1]);
         assert_eq!(row, vec![back, fwd]);
         let r = read_all_place(&row, &logo, 32.0).unwrap();
-        assert_eq!(r, [14.0, 6.0, 20.0, 20.0]);
-        // No room left of them: nowhere.
-        let tight = [[2.0, 6.0, 20.0, 20.0], [24.0, 6.0, 20.0, 20.0]];
-        assert_eq!(read_all_place(&tight, &logo, 32.0), None);
+        assert_eq!(r, [68.0, 4.0, 24.0, 24.0]);
+        // With a bigger element behind the first (seen too): the same.
+        let r2 = read_all_place(&[[0.0, 0.0, 32.0, 32.0], back, fwd], &logo, 32.0).unwrap();
+        assert_eq!(r2, r);
         // None seen: over the rail's left side, inside the top bar.
         let r = read_all_place(&[], &logo, 32.0).unwrap();
         assert!(r[1] >= 0.0 && r[1] + r[3] <= 32.0 && r[0] >= 0.0);
@@ -896,5 +990,42 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
+    }
+
+    #[test]
+    fn a_partial_frame_doesnt_move_read_all() {
+        let (logo_left, back, fwd) = ([0.0, 0.0, 32.0, 32.0], [12.0, 4.0, 24.0, 24.0], [44.0, 4.0, 24.0, 24.0]);
+        let mut known = Vec::new();
+        merge_row(&mut known, &[logo_left, back, fwd]);
+        let logo = [0.0, 32.0, 80.0, 40.0];
+        let at = read_all_place(&known, &logo, 32.0);
+        // Back pointed at: only it (or its bigger backdrop) is laid out.
+        merge_row(&mut known, &[back]);
+        merge_row(&mut known, &[[10.0, 2.0, 28.0, 28.0]]);
+        merge_row(&mut known, &[logo_left]);
+        assert_eq!(known, vec![logo_left, back, fwd]);
+        assert_eq!(read_all_place(&known, &logo, 32.0), at);
+        // A whole row that moved is taken as it is.
+        let moved = [[0.0, 0.0, 32.0, 32.0], [12.0, 6.0, 24.0, 24.0], [44.0, 6.0, 24.0, 24.0]];
+        merge_row(&mut known, &moved);
+        assert_eq!(known, moved.to_vec());
+        // A backdrop near the arrows doesn't change the spacing.
+        let with_backdrop = [[8.0, 0.0, 32.0, 32.0], back, fwd];
+        assert_eq!(read_all_place(&with_backdrop, &logo, 32.0), at);
+    }
+
+    #[test]
+    fn a_place_settles_before_it_changes() {
+        let t0 = Instant::now();
+        let (a, b) = ([76.0, 4.0, 24.0, 24.0], [40.0, 4.0, 24.0, 24.0]);
+        let mut s = Settle::default();
+        assert_eq!(s.see(Some(a), t0), Some(a), "the first place is taken straight away");
+        // A blip to elsewhere and back doesn't move it.
+        assert_eq!(s.see(Some(b), t0 + Duration::from_millis(16)), Some(a));
+        assert_eq!(s.see(Some(a), t0 + Duration::from_millis(32)), Some(a));
+        // A new place that holds does.
+        assert_eq!(s.see(Some(b), t0 + Duration::from_millis(100)), Some(a));
+        assert_eq!(s.see(Some(b), t0 + Duration::from_millis(200)), Some(a));
+        assert_eq!(s.see(Some(b), t0 + Duration::from_millis(400)), Some(b));
     }
 }
