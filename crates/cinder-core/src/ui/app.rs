@@ -618,6 +618,9 @@ impl SettingsApp {
         if p.id == "relations-manager" || crate::relations::held_by(&p.id) {
             self.relations_card(ui);
         }
+        if p.id == "custom-sounds" || crate::sounds::held_by(&p.id) {
+            self.sounds_card(ui);
+        }
 
         let mut rows: Vec<(&str, &str, bool, bool, Setting)> = Vec::new();
         match p.id.as_str() {
@@ -847,6 +850,194 @@ impl SettingsApp {
             self.open_link(&rel::profile_link(id));
         }
         ui.ctx().request_repaint_after(Duration::from_millis(1000));
+    }
+
+    /// custom sounds: a pick per discord sound + imported files
+    fn sounds_card(&mut self, ui: &mut egui::Ui) {
+        use crate::sounds::{self as snd, Choice};
+        if let Some(r) = snd::take_import() {
+            self.message = Some(match r {
+                Ok(name) => (format!("Imported {name}"), style::OK),
+                Err(e) => (format!("Couldn't import it: {e}"), style::DANGER),
+            });
+        }
+        let status = snd::status();
+        let on = snd::active();
+        let files = snd::imported();
+        let mut pick: Option<(&'static str, Option<Choice>)> = None;
+        let mut play: Option<Result<(), String>> = None;
+        let mut remove: Option<String> = None;
+        let (mut import, mut folder) = (false, false);
+
+        w::titled_card(ui, "Sounds", |ui| {
+            let line = if !on {
+                "Off. Switch the plugin on and Discord plays the sounds picked here.".to_string()
+            } else if status.swapped == 0 {
+                "On. Pick a sound for anything below, the rest stay Discord's own.".to_string()
+            } else {
+                "On. Most changes play right away, if Discord still plays its old sound restart Discord.".to_string()
+            };
+            w::paragraph(ui, &line, w::regular(14.0), style::text_muted());
+            if on && status.found == 0 {
+                ui.add_space(10.0);
+                w::banner(
+                    ui,
+                    Icon::Warning,
+                    style::WARN,
+                    "Discord's sounds weren't found in this version, nothing gets changed.",
+                );
+            }
+            if let Some(p) = &status.problem {
+                ui.add_space(10.0);
+                w::banner(ui, Icon::Warning, style::WARN, p);
+            }
+            for group in snd::GROUPS {
+                ui.add_space(16.0);
+                w::text_line(ui, group, w::semibold(13.0), style::text_muted());
+                for s in snd::SLOTS.iter().filter(|s| s.group == *group) {
+                    ui.add_space(6.0);
+                    let current = self
+                        .settings
+                        .sounds
+                        .get(s.id)
+                        .and_then(|c| Choice::parse(c));
+                    ui.horizontal(|ui| {
+                        w::text_line(ui, s.label, w::regular(14.5), w::heading_color());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if w::button_sized(ui, Kind::Secondary, Some(Icon::Play), "", 30.0)
+                                .on_hover_text("Play")
+                                .clicked()
+                            {
+                                play = Some(match &current {
+                                    Some(c) => snd::preview(c),
+                                    None => snd::preview_default(s.id),
+                                });
+                            }
+                            let shown = current
+                                .as_ref()
+                                .map_or("Discord default".to_string(), |c| c.label());
+                            egui::ComboBox::from_id_salt(("sound", s.id))
+                                .width(190.0)
+                                .selected_text(shown)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(current.is_none(), "Discord default")
+                                        .clicked()
+                                    {
+                                        pick = Some((s.id, None));
+                                    }
+                                    let mut section =
+                                        |ui: &mut egui::Ui, title: &str, list: Vec<Choice>| {
+                                            if list.is_empty() {
+                                                return;
+                                            }
+                                            ui.separator();
+                                            ui.label(egui::RichText::new(title).small().weak());
+                                            for c in list {
+                                                let sel = current.as_ref() == Some(&c);
+                                                if ui.selectable_label(sel, c.label()).clicked() {
+                                                    pick = Some((s.id, Some(c)));
+                                                }
+                                            }
+                                        };
+                                    section(ui, "Made for this", snd::builtins(s.kind).collect());
+                                    section(
+                                        ui,
+                                        "Your sounds",
+                                        files
+                                            .iter()
+                                            .map(|f| Choice::File(f.name.clone()))
+                                            .collect(),
+                                    );
+                                    section(
+                                        ui,
+                                        "More built in",
+                                        snd::other_builtins(s.kind).collect(),
+                                    );
+                                });
+                        });
+                    });
+                }
+            }
+        });
+
+        ui.add_space(16.0);
+        w::titled_card(ui, "Your sounds", |ui| {
+            w::paragraph(
+                ui,
+                "Import mp3 or wav files (up to 15 MB) and pick them above. They're copied to %LocalAppData%\\Cinder\\sounds.",
+                w::regular(14.0),
+                style::text_muted(),
+            );
+            for f in &files {
+                ui.add_space(6.0);
+                w::divider(ui);
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    w::text_line(ui, &f.name, w::regular(14.5), w::heading_color());
+                    w::text_line(
+                        ui,
+                        &format!("{:.1} MB", f.bytes as f64 / 1_048_576.0),
+                        w::regular(13.0),
+                        style::text_muted(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if w::button_sized(ui, Kind::Danger, None, "Delete", 30.0).clicked() {
+                            remove = Some(f.name.clone());
+                        }
+                        if w::button_sized(ui, Kind::Secondary, Some(Icon::Play), "", 30.0)
+                            .clicked()
+                        {
+                            play = Some(snd::preview(&Choice::File(f.name.clone())));
+                        }
+                    });
+                });
+            }
+            ui.add_space(14.0);
+            ui.horizontal(|ui| {
+                import =
+                    w::button(ui, Kind::Primary, Some(Icon::Plus), "Import mp3 or wav").clicked();
+                folder = w::button(
+                    ui,
+                    Kind::Secondary,
+                    Some(Icon::Folder),
+                    "Open sounds folder",
+                )
+                .clicked();
+            });
+        });
+
+        if let Some((slot, c)) = pick {
+            match c {
+                Some(c) => self.settings.sounds.insert(slot.to_string(), c.key()),
+                None => self.settings.sounds.remove(slot),
+            };
+            self.save();
+            if let Err(e) = snd::refresh(&self.settings.sounds) {
+                self.message = Some((format!("Couldn't change the sound: {e}"), style::DANGER));
+            }
+        }
+        if let Some(Err(e)) = play {
+            self.message = Some((format!("Couldn't play it: {e}"), style::DANGER));
+        }
+        if let Some(name) = remove {
+            let key = Choice::File(name.clone()).key();
+            let before = self.settings.sounds.len();
+            self.settings.sounds.retain(|_, v| *v != key);
+            if self.settings.sounds.len() != before {
+                self.save();
+                let _ = snd::refresh(&self.settings.sounds);
+            }
+            if let Err(e) = snd::delete_file(&name) {
+                self.message = Some((format!("Couldn't delete {name}: {e}"), style::DANGER));
+            }
+        }
+        if import {
+            snd::start_import();
+        }
+        if folder {
+            self.open_folder(snd::sounds_dir());
+        }
     }
 
     fn open_link(&mut self, url: &str) {
@@ -2341,7 +2532,7 @@ mod tests {
             frames: u32,
             out: PathBuf,
         }
-        const SHOTS: [(&str, Page, Option<&str>, bool); 8] = [
+        const SHOTS: [(&str, Page, Option<&str>, bool); 9] = [
             ("plugins", Page::Plugins, None, false),
             (
                 "plugin-logger",
@@ -2360,6 +2551,7 @@ mod tests {
                 Some("relations-manager"),
                 false,
             ),
+            ("plugin-sounds", Page::Plugins, Some("custom-sounds"), false),
             ("about", Page::About, None, false),
         ];
         impl eframe::App for Preview {

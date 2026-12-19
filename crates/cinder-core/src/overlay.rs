@@ -44,8 +44,9 @@ use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT, TRUE};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClientRect, GetWindow, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-    GW_OWNER,
+    EnumWindows, GetClientRect, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId,
+    IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, GW_OWNER, SIZE_MAXIMIZED,
+    SIZE_RESTORED, WM_SIZE,
 };
 
 use crate::com::{method, proc_address, query, release, Com, Obj};
@@ -756,6 +757,7 @@ fn track_main_window() {
         ours: HWND,
         size: (u32, u32),
         hwnd: HWND,
+        titled: bool,
     }
     unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
         let best = &mut *(lp as *mut Best);
@@ -780,9 +782,13 @@ fn track_main_window() {
                 (r.right - r.left).max(0) as u32,
                 (r.bottom - r.top).max(0) as u32,
             );
-            if size.0 as u64 * size.1 as u64 > best.size.0 as u64 * best.size.1 as u64 {
+            // the main window has a title, discord's untitled full screen ones don't count first
+            let titled = GetWindowTextLengthW(hwnd) > 0;
+            let bigger = size.0 as u64 * size.1 as u64 > best.size.0 as u64 * best.size.1 as u64;
+            if (titled && !best.titled) || (titled == best.titled && bigger) {
                 best.size = size;
                 best.hwnd = hwnd;
+                best.titled = titled;
             }
         }
         TRUE
@@ -792,8 +798,10 @@ fn track_main_window() {
         ours: crate::ui::settings_hwnd(),
         size: (0, 0),
         hwnd: std::ptr::null_mut(),
+        titled: false,
     };
     unsafe { EnumWindows(Some(each), &mut best as *mut Best as LPARAM) };
+    nudge_after_restore();
     if (best.size.0, best.size.1) != main_size() {
         log::info!(
             "overlay: Discord's window is {}x{}",
@@ -803,8 +811,55 @@ fn track_main_window() {
     }
     MAIN_W.store(best.size.0, Ordering::Relaxed);
     MAIN_H.store(best.size.1, Ordering::Relaxed);
-    if !best.hwnd.is_null() {
+    // an untitled window only stands in while no titled one is known (main is minimized)
+    let known = main_hwnd();
+    let keep = !known.is_null() && unsafe { IsWindow(known) } != 0;
+    if !best.hwnd.is_null() && (best.titled || !keep) {
         MAIN_HWND.store(best.hwnd as usize, Ordering::Relaxed);
+    }
+}
+
+/// discord's renderer can stay at the size it started with when the window comes back
+/// from minimized straight to maximized (seen when it starts minimized). a WM_SIZE with
+/// the real size afterwards makes it catch up, same as a theme switch does
+static WAS_ICONIC: AtomicBool = AtomicBool::new(true);
+static NUDGED_HWND: AtomicUsize = AtomicUsize::new(0);
+static NUDGES_LEFT: AtomicU32 = AtomicU32::new(0);
+
+fn nudge_after_restore() {
+    let hwnd = main_hwnd();
+    if hwnd.is_null() {
+        return;
+    }
+    let iconic = unsafe { IsIconic(hwnd) } != 0;
+    let was = WAS_ICONIC.swap(iconic, Ordering::Relaxed);
+    // a newly found main window counts as just shown
+    let new = NUDGED_HWND.swap(hwnd as usize, Ordering::Relaxed) != hwnd as usize;
+    if (was || new) && !iconic {
+        // now and on the next tick, in case discord was still settling
+        NUDGES_LEFT.store(2, Ordering::Relaxed);
+    }
+    if iconic || NUDGES_LEFT.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    NUDGES_LEFT.fetch_sub(1, Ordering::Relaxed);
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    unsafe {
+        if GetClientRect(hwnd, &mut r) == 0 || r.right <= 0 || r.bottom <= 0 {
+            return;
+        }
+        let (w, h) = (r.right as u32 & 0xffff, r.bottom as u32 & 0xffff);
+        let kind = if IsZoomed(hwnd) != 0 {
+            SIZE_MAXIMIZED
+        } else {
+            SIZE_RESTORED
+        };
+        PostMessageW(hwnd, WM_SIZE, kind as usize, ((h << 16) | w) as isize);
     }
 }
 

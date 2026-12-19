@@ -99,11 +99,12 @@ pub fn shut_down(running: &[RunningPhoenix], target: &Path) -> Result<(), String
 /// purpose, otherwise cinder would turn its pages off thinking discord crashed
 pub fn forget_crash_markers(root: &Path, pids: &[u32]) -> usize {
     let mut n = 0;
-    for name in ["sidebar-pending", "overlay-pending"] {
+    for name in ["sidebar-pending", "overlay-pending", "sounds-pending"] {
         let m = root.join(name);
+        // "pid abrupt", older ones just "pid"
         let pid = std::fs::read_to_string(&m)
             .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok());
+            .and_then(|s| s.split_whitespace().next()?.parse::<u32>().ok());
         if pid.is_some_and(|p| pids.contains(&p)) && std::fs::remove_file(&m).is_ok() {
             n += 1;
         }
@@ -202,8 +203,10 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("sidebar-pending"), "111").unwrap();
         std::fs::write(root.join("overlay-pending"), "222").unwrap();
-        assert_eq!(forget_crash_markers(&root, &[111]), 1);
+        std::fs::write(root.join("sounds-pending"), "111 1").unwrap();
+        assert_eq!(forget_crash_markers(&root, &[111]), 2);
         assert!(!root.join("sidebar-pending").exists());
+        assert!(!root.join("sounds-pending").exists(), "new format");
         // another session's marker (real crash) stays
         assert!(root.join("overlay-pending").exists());
         std::fs::remove_dir_all(&root).unwrap();

@@ -95,6 +95,7 @@ unsafe extern "system" fn session_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) ->
             if w != 0 {
                 crate::sidebar::on_exit();
                 crate::overlay::on_exit();
+                crate::sounds::on_exit();
             }
             0
         }

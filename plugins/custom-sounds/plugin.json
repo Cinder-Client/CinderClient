@@ -1,0 +1,7 @@
+{
+  "name": "Custom Sounds",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Change Discord's notification sounds and ringtones. Pick from built-in sounds made for Cinder or import your own mp3 and wav files, for messages, mentions, calls, voice and more.",
+  "api": "0.1"
+}

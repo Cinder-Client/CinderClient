@@ -30,6 +30,7 @@ mod sidebar_hook;
 mod sidebar_icons;
 mod sidebar_rows;
 mod sidebar_table;
+mod sounds;
 mod switch;
 #[cfg(test)]
 mod testutil;
@@ -60,6 +61,8 @@ pub extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _reserved: *mut c_
         let _ = breaker::guard("themes.startup", themes::apply_at_startup);
         // same deal, phoenix reads the settings tree at start
         let _ = breaker::guard("sidebar.startup", sidebar::apply_at_startup);
+        // sound swaps from the cache, before discord loads any sound
+        let _ = breaker::guard("sounds.startup", sounds::apply_at_startup);
         // discord sets up its dcomp device early and the overlay has to see it
         let _ = breaker::guard("overlay.arm", overlay::arm_at_startup);
 
@@ -81,6 +84,7 @@ pub extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _reserved: *mut c_
         // normal exit, no alloc or logging here
         sidebar::on_exit();
         overlay::on_exit();
+        sounds::on_exit();
     }
     TRUE
 }

@@ -110,6 +110,20 @@ pub(crate) fn cached<T>(
     Ok(found)
 }
 
+/// the cache alone, no scanning (for DllMain)
+pub(crate) fn cached_only<T>(
+    pe: &Pe,
+    stem: &str,
+    verify: impl FnOnce(&T) -> bool,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> Option<T> {
+    let found = std::fs::read_to_string(cache_file(pe, stem)?)
+        .ok()
+        .as_deref()
+        .and_then(parse)?;
+    verify(&found).then_some(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

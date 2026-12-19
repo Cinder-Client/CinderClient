@@ -210,7 +210,13 @@ pub fn button_sized(
     let font = semibold(14.5);
     let g = galley(ui, label, font, Color32::WHITE, f32::INFINITY);
     let icon_w = if icon.is_some() { 24.0 } else { 0.0 };
-    let w = g.size().x + icon_w + 36.0;
+    // icon only: square
+    let bare = label.is_empty() && icon.is_some();
+    let w = if bare {
+        height
+    } else {
+        g.size().x + icon_w + 36.0
+    };
     let (rect, r) = ui.allocate_exact_size(vec2(w, height), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
     let (fill, stroke, fg) = match kind {
@@ -243,7 +249,11 @@ pub fn button_sized(
     if stroke.width > 0.0 {
         p.rect_stroke(rect, CornerRadius::same(10), stroke, StrokeKind::Inside);
     }
-    let mut x = rect.left() + 18.0;
+    let mut x = if bare {
+        rect.center().x - 8.0
+    } else {
+        rect.left() + 18.0
+    };
     if let Some(i) = icon {
         let ir = Rect::from_center_size(pos2(x + 8.0, rect.center().y), vec2(16.0, 16.0));
         draw_icon(p, ir, i, fg);
@@ -678,6 +688,7 @@ pub enum Icon {
     Sparkle,
     Warning,
     Play,
+    Music,
 }
 
 pub fn plugin_icon(id: &str) -> Icon {
@@ -687,6 +698,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "message-logger" => Icon::Chat,
         "read-all-notifications" => Icon::Bell,
         "relations-manager" => Icon::UserMinus,
+        "custom-sounds" => Icon::Music,
         "show-hidden-channels" => Icon::Lock,
         _ => Icon::Puzzle,
     }
@@ -865,5 +877,12 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             p.circle_filled(at(8.0, 12.0), 0.9 * s, c);
         }
         Icon::Play => line(&[(4.5, 2.5), (13.0, 8.0), (4.5, 13.5), (4.5, 2.5)]),
+        Icon::Music => {
+            // two beamed notes
+            p.circle_filled(at(4.8, 12.3), 2.1 * s, c);
+            p.circle_filled(at(11.8, 10.8), 2.1 * s, c);
+            line(&[(6.8, 12.3), (6.8, 3.6), (13.8, 2.1), (13.8, 10.8)]);
+            line(&[(6.8, 6.2), (13.8, 4.7)]);
+        }
     }
 }

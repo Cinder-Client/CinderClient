@@ -96,6 +96,15 @@ INCLUDED PLUGINS (all start switched off)
   (names and ids only) and never sent anywhere.
 
 
+* Custom Sounds - pick your own sound for new messages, mentions, the
+  incoming call ringtone, the outgoing call, joining and leaving voice,
+  mute, deafen, streams and more. Choose from built-in sounds made for
+  Cinder, or import your own mp3 or wav files (up to 15 MB) on the
+  plugin's page; the play button previews each one. Imported files are
+  kept in %LocalAppData%\Cinder\sounds. Most changes play right away; if
+  Discord still plays its old sound, restart Discord.
+
+
 TROUBLESHOOTING
 ---------------
 * "Discord ... is still running": the launcher couldn't close Discord.

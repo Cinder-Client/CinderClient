@@ -27,6 +27,8 @@ pub struct Settings {
     /// composer toggle paused anonymising (plugin stays on)
     pub anonymise_paused: bool,
     pub tutorial_seen: bool,
+    /// custom sounds: slot id -> "builtin:<id>" or "file:<name>"
+    pub sounds: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -41,6 +43,7 @@ impl Default for Settings {
             message_log_hide_in_chat: false,
             anonymise_paused: false,
             tutorial_seen: false,
+            sounds: BTreeMap::new(),
         }
     }
 }

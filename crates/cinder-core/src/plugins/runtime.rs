@@ -391,6 +391,10 @@ impl cinder::plugin::discord::Host for State {
     fn watch_friends(&mut self, on: bool) -> Result<(), String> {
         crate::relations::set_on(&self.id, on)
     }
+
+    fn custom_sounds(&mut self, on: bool) -> Result<(), String> {
+        crate::sounds::set_on(&self.id, on)
+    }
 }
 
 impl WasiView for State {

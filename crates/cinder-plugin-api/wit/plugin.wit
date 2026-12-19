@@ -62,6 +62,10 @@ interface discord {
     /// discord was closed (friend list saved locally per account, ids/names/avatars).
     /// clicking opens their profile. fails if discord's friend events can't be found
     watch-friends: func(on: bool) -> result<_, string>;
+
+    /// true = discord plays the sounds picked on the custom sounds page (built in ones or
+    /// imported mp3/wav) instead of its own. false puts discord's back
+    custom-sounds: func(on: bool) -> result<_, string>;
 }
 
 world plugin {

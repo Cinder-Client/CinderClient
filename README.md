@@ -17,9 +17,9 @@ What it adds:
 - a **Cinder** section (Plugins, Themes) in Discord's own settings, with its
   pages drawn right there;
 - **themes** that recolour Discord and apply instantly;
-- **plugins**: sandboxed WebAssembly components, six included —
+- **plugins**: sandboxed WebAssembly components, seven included —
   Invisible Typing, Show Hidden Channels, Message Logger, Anonymise File
-  Names, Read All Notifications and Relations Manager.
+  Names, Read All Notifications, Relations Manager and Custom Sounds.
 
 ## Why "structural locators", not byte patterns
 
@@ -272,6 +272,21 @@ switched off.
     seconds in case your own block follows it. Toasts go through WinRT under
     the app id `Cinder.Client` (name and icon registered in
     `HKCU\Software\Classes\AppUserModelId`); avatars come from Discord's CDN.
+  - `custom-sounds`: Discord plays the sounds picked on the plugin's page
+    instead of its own. Phoenix embeds its sounds (`sounds/<name>.mp3`) as
+    static `{name, data}` records in `.rdata`; they're found by shape (name
+    pointer and length, data pointer and length, data that starts like an
+    mp3) and each name has to match exactly one record. A swap points a
+    record's data half at Cinder's buffer, and turning it off points it back.
+    The pages are made writable just for those two stores, and the order of
+    the stores keeps a reader in bounds. Buffers are never freed. At startup
+    the swap runs from the per-build cache inside `DllMain`, before Discord
+    loads a sound. Built-in sounds are synthesised at runtime (original
+    tones, 16-bit WAV); imported files are checked (an mp3 frame header, or
+    WAV re-written as plain 16-bit PCM) and copied to
+    `%LocalAppData%\Cinder\sounds`. Previews use `PlaySound`/MCI. After two
+    unclean exits in a row with swaps live, the next start leaves Discord's
+    sounds alone.
   - The buttons are small layered windows of Cinder's, owned by Discord's
     window and never activated. Their places come from Discord's own
     layout: `ComposerView` and the rail's views (`RailActionView`,
@@ -285,7 +300,8 @@ switched off.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
   `plugins/message-logger`, `plugins/anonymise-file-names`,
-  `plugins/read-all-notifications` and `plugins/relations-manager`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/read-all-notifications`, `plugins/relations-manager` and
+  `plugins/custom-sounds`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for
