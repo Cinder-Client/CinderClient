@@ -20,7 +20,7 @@ pub(crate) mod store;
 use crate::switch::{self, Switch};
 use cinder_locator::{unwind::FunctionTable, Pe};
 use retour::RawDetour;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
@@ -47,14 +47,20 @@ const EVENTS: &[(&str, Kind, bool)] = &[
     ("PRESENCE_UPDATE", Kind::Tick, false),
     ("TYPING_START", Kind::Tick, false),
     ("MESSAGE_ACK", Kind::Tick, false),
+    // friend list changes, for relations
+    ("RELATIONSHIP_ADD", Kind::Relationship, false),
+    ("RELATIONSHIP_REMOVE", Kind::Relationship, false),
+    ("RELATIONSHIP_UPDATE", Kind::Relationship, false),
 ];
 const ANCHOR: &str = "MESSAGE_CREATE";
 /// name ptr, name len, handler
 const RECORD: usize = 24;
 /// the other gateway records are within ~2KB in 2.0.101321
 const WINDOW: u32 = 0x4000;
-/// one per distinct handler + one on the request own deletes go through
-const SLOTS: usize = 16;
+/// one per distinct handler + the requests behind own deletes and relationship changes
+const SLOTS: usize = 24;
+/// more request builders on the relationships route than this and i don't guess
+const MAX_RELATION_REQUESTS: usize = 6;
 /// READY can be tens of MB
 const MAX_PAYLOAD: usize = 64 << 20;
 /// over this gets dropped
@@ -76,6 +82,8 @@ pub(crate) struct Located {
     pub channels: Option<channels::ChannelLookup>,
     pub keep: Option<channels::Keep>,
     pub local_delete: Option<u32>,
+    /// request builders on /users/@me/relationships/{id}
+    pub local_relations: Vec<u32>,
 }
 
 fn kind_of(name: &str) -> Option<Kind> {
@@ -170,6 +178,19 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
             None => {}
         }
     }
+    // a friend event sharing a handler with something else isn't worth breaking the logger
+    let others: BTreeSet<u32> = events
+        .iter()
+        .filter(|f| kind_of(&f.name) != Some(Kind::Relationship))
+        .map(|f| f.handler)
+        .collect();
+    events.retain(|f| {
+        let shared = kind_of(&f.name) == Some(Kind::Relationship) && others.contains(&f.handler);
+        if shared {
+            log::warn!("message log: {} shares a handler, not watched", f.name);
+        }
+        !shared
+    });
     hooks_for(&events)?;
     let channels = create_handler(&events).and_then(|h| match channels::locate(pe, h) {
         Ok(c) => Some(c),
@@ -192,11 +213,26 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
             None
         }
     };
+    let local_relations = match channels::relationship_requests(pe) {
+        Ok(v) if v.len() <= MAX_RELATION_REQUESTS => v,
+        Ok(v) => {
+            log::warn!(
+                "message log: {} requests use the relationships route; refusing to guess",
+                v.len()
+            );
+            Vec::new()
+        }
+        Err(e) => {
+            log::warn!("message log: can't tell my own friend changes apart: {e}");
+            Vec::new()
+        }
+    };
     Ok(Located {
         events,
         channels,
         keep,
         local_delete,
+        local_relations,
     })
 }
 
@@ -258,7 +294,12 @@ fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     let local_ok = l
         .local_delete
         .is_none_or(|f| ft.function_start(f) == Some(f) && channels::loads_route(pe, f));
+    let relations_ok = l.local_relations.len() <= MAX_RELATION_REQUESTS
+        && l.local_relations
+            .iter()
+            .all(|&f| ft.function_start(f) == Some(f) && channels::loads_relationship_route(pe, f));
     required
+        && relations_ok
         && channels_ok
         && keep_ok
         && local_ok
@@ -271,7 +312,7 @@ fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
 }
 
 /// bump on format changes so old files get redone
-const CACHE_VERSION: &str = "v5";
+const CACHE_VERSION: &str = "v6";
 
 fn format(l: &Located) -> String {
     let mut out = format!("{CACHE_VERSION}\n");
@@ -294,6 +335,13 @@ fn format(l: &Located) -> String {
     if let Some(f) = l.local_delete {
         out.push_str(&format!("@localdelete {f:x}\n"));
     }
+    if !l.local_relations.is_empty() {
+        out.push_str("@localrelations");
+        for f in &l.local_relations {
+            out.push_str(&format!(" {f:x}"));
+        }
+        out.push('\n');
+    }
     out
 }
 
@@ -307,6 +355,7 @@ fn parse(s: &str) -> Option<Located> {
     let mut channels = None;
     let mut keep = None;
     let mut local_delete = None;
+    let mut local_relations = Vec::new();
     for l in &lines {
         let mut w = l.split_whitespace();
         match w.next() {
@@ -339,6 +388,9 @@ fn parse(s: &str) -> Option<Located> {
                 });
             }
             Some("@localdelete") => local_delete = Some(hex(w.next())?),
+            Some("@localrelations") => {
+                local_relations = w.map(|x| hex(Some(x))).collect::<Option<Vec<_>>>()?;
+            }
             _ => {}
         }
     }
@@ -361,6 +413,7 @@ fn parse(s: &str) -> Option<Located> {
         channels,
         keep,
         local_delete,
+        local_relations,
     })
 }
 
@@ -402,8 +455,10 @@ struct KeepSlots {
     update: usize,
 }
 static DROPPED: AtomicU64 = AtomicU64::new(0);
+/// friend list events are hooked
+static RELATIONSHIPS: AtomicBool = AtomicBool::new(false);
 
-const KINDS: [Kind; 9] = [
+const KINDS: [Kind; 11] = [
     Kind::Create,
     Kind::Update,
     Kind::Delete,
@@ -413,6 +468,8 @@ const KINDS: [Kind; 9] = [
     Kind::Threads,
     Kind::Tick,
     Kind::LocalDelete,
+    Kind::Relationship,
+    Kind::LocalRelation,
 ];
 
 fn kind_code(k: Kind) -> u8 {
@@ -481,6 +538,21 @@ unsafe fn payload_json<'a>(payload: *const u8) -> Result<&'a [u8], &'static str>
         Some(b'{') => Ok(json),
         _ => Err("its event data isn't JSON"),
     }
+}
+
+/// the event name next to the json (+0x00/+0x08). call after payload_json said ok
+///
+/// # Safety
+/// `payload` was checked readable for 0x20 bytes
+unsafe fn payload_name<'a>(payload: *const u8) -> Option<&'a str> {
+    let ptr = std::ptr::read_unaligned(payload as *const *const u8);
+    let len = std::ptr::read_unaligned(payload.add(8) as *const usize);
+    if !(1..=64).contains(&len) || !readable(ptr, len) {
+        return None;
+    }
+    std::str::from_utf8(std::slice::from_raw_parts(ptr, len))
+        .ok()
+        .filter(|s| s.bytes().all(|c| c.is_ascii_uppercase() || c == b'_'))
 }
 
 fn names_only(kind: Kind) -> bool {
@@ -709,9 +781,21 @@ extern "win64" fn observe(
             unsafe { note_local_delete(state) };
             return false;
         }
+        if kind == Kind::LocalRelation {
+            unsafe { crate::relations::note_local([state, payload, extra]) };
+            return false;
+        }
         unsafe { take_out_of_chat(state, extra) };
         unsafe { crate::read_all::on_gateway_event(state) };
         if kind == Kind::Tick {
+            return false;
+        }
+        if kind == Kind::Relationship {
+            match unsafe { payload_json(payload).map(|j| (payload_name(payload), j)) } {
+                Ok((Some(name), json)) => crate::relations::on_change(name, json),
+                Ok((None, _)) => switch_off(slot, "its event has no readable name"),
+                Err(why) => switch_off(slot, why),
+            }
             return false;
         }
         // message events only while on, names whenever the hooks are in (so READY gets seen)
@@ -721,6 +805,9 @@ extern "win64" fn observe(
         }
         match unsafe { payload_json(payload) } {
             Ok(json) => {
+                if kind == Kind::Ready {
+                    crate::relations::on_ready(json);
+                }
                 let name = match kind {
                     Kind::Create => unsafe { channel_name(slot, json, state) },
                     _ => None,
@@ -816,6 +903,14 @@ hook!("cinder_msglog_hook_12", "12", "96");
 hook!("cinder_msglog_hook_13", "13", "104");
 hook!("cinder_msglog_hook_14", "14", "112");
 hook!("cinder_msglog_hook_15", "15", "120");
+hook!("cinder_msglog_hook_16", "16", "128");
+hook!("cinder_msglog_hook_17", "17", "136");
+hook!("cinder_msglog_hook_18", "18", "144");
+hook!("cinder_msglog_hook_19", "19", "152");
+hook!("cinder_msglog_hook_20", "20", "160");
+hook!("cinder_msglog_hook_21", "21", "168");
+hook!("cinder_msglog_hook_22", "22", "176");
+hook!("cinder_msglog_hook_23", "23", "184");
 
 unsafe extern "win64" {
     fn cinder_msglog_hook_0();
@@ -834,6 +929,14 @@ unsafe extern "win64" {
     fn cinder_msglog_hook_13();
     fn cinder_msglog_hook_14();
     fn cinder_msglog_hook_15();
+    fn cinder_msglog_hook_16();
+    fn cinder_msglog_hook_17();
+    fn cinder_msglog_hook_18();
+    fn cinder_msglog_hook_19();
+    fn cinder_msglog_hook_20();
+    fn cinder_msglog_hook_21();
+    fn cinder_msglog_hook_22();
+    fn cinder_msglog_hook_23();
 }
 
 fn hook_address(slot: usize) -> *const () {
@@ -854,6 +957,14 @@ fn hook_address(slot: usize) -> *const () {
         cinder_msglog_hook_13,
         cinder_msglog_hook_14,
         cinder_msglog_hook_15,
+        cinder_msglog_hook_16,
+        cinder_msglog_hook_17,
+        cinder_msglog_hook_18,
+        cinder_msglog_hook_19,
+        cinder_msglog_hook_20,
+        cinder_msglog_hook_21,
+        cinder_msglog_hook_22,
+        cinder_msglog_hook_23,
     ];
     all[slot] as *const ()
 }
@@ -956,6 +1067,15 @@ fn install() -> Result<(), String> {
                     hooks.push((f, Kind::LocalDelete));
                 }
             }
+            for &f in &l.local_relations {
+                if hooks.len() < SLOTS && !hooks.iter().any(|&(h, _)| h == f) {
+                    hooks.push((f, Kind::LocalRelation));
+                }
+            }
+            RELATIONSHIPS.store(
+                hooks.iter().any(|&(_, k)| k == Kind::Relationship),
+                Ordering::SeqCst,
+            );
             let (tx, rx) = sync_channel(QUEUE);
             std::thread::Builder::new()
                 .name("cinder-message-log".into())
@@ -1019,6 +1139,10 @@ pub(crate) fn install_hooks() -> Result<(), String> {
     install()
 }
 
+pub(crate) fn relationships_hooked() -> bool {
+    RELATIONSHIPS.load(Ordering::SeqCst)
+}
+
 /// logger was on when discord last closed (plugins don't get stopped then)
 fn marker() -> Option<PathBuf> {
     crate::paths::root().map(|r| r.join("message-log.on"))
@@ -1027,7 +1151,7 @@ fn marker() -> Option<PathBuf> {
 /// at startup before discord connects, if the logger was on last time, so READY's
 /// names get seen. only names until a plugin turns it on
 pub(crate) fn arm_at_startup() {
-    if !marker().is_some_and(|m| m.exists()) {
+    if !marker().is_some_and(|m| m.exists()) && !crate::relations::armed_at_startup() {
         return;
     }
     match install() {
@@ -1154,6 +1278,7 @@ mod tests {
             channels: None,
             keep: None,
             local_delete: None,
+            local_relations: Vec::new(),
             events: vec![
                 Found {
                     name: "MESSAGE_CREATE".into(),
@@ -1209,6 +1334,7 @@ mod tests {
                 ok: 0xFFFF_FFFF_FFFF_FFFE,
             }),
             local_delete: Some(0x6ce06bb),
+            local_relations: vec![0xd5b21b0, 0xd64772d],
             ..with
         };
         assert_eq!(parse(&format(&kept)), Some(kept));
@@ -1425,8 +1551,16 @@ mod tests {
         }
         println!("({} ms)", t0.elapsed().as_millis());
         assert!(verify(&pe, base, &l));
-        // 9 message + name handlers and 3 frequent events (presence, typing, read acks)
-        assert_eq!(hooks_for(&l.events).unwrap().len(), 12);
+        // 9 message + name handlers, 3 frequent events (presence, typing, read acks)
+        // and the friend events
+        let hooks = hooks_for(&l.events).unwrap();
+        assert!(
+            hooks.iter().any(|h| h.1 == Kind::Relationship),
+            "friend events"
+        );
+        assert!(hooks.len() >= 13, "{} hooks", hooks.len());
+        assert!(!l.local_relations.is_empty(), "my own friend changes");
+        println!("relationship requests {:x?}", l.local_relations);
         assert!(l.channels.is_some(), "channel names");
         assert!(l.keep.is_some(), "deleted messages in the chat");
         assert!(l.local_delete.is_some(), "your own deletes");

@@ -757,13 +757,43 @@ pub(crate) fn calls_in(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> BTre
         .collect()
 }
 
-pub(crate) fn loads_route(pe: &Pe, f: u32) -> bool {
-    let routes: HashSet<u32> = find_bytes(pe, MESSAGE_ROUTE, &[".rdata"])
+fn loads(pe: &Pe, f: u32, route: &[u8]) -> bool {
+    let routes: HashSet<u32> = find_bytes(pe, route, &[".rdata"])
         .into_iter()
         .map(|x| x.rva)
         .collect();
     pe.read_to_section_end(f, CALL_SPAN)
         .is_some_and(|code| !lea_refs(code, f, &routes).is_empty())
+}
+
+pub(crate) fn loads_route(pe: &Pe, f: u32) -> bool {
+    loads(pe, f, MESSAGE_ROUTE)
+}
+
+// own friend changes
+
+/// /users/@me/relationships/{} (add, remove, block, nickname all go through it)
+const RELATIONSHIP_ROUTE: &[u8] = b"\x19/users/@me/relationships/\xc0\x00";
+
+/// every function building a request on that route
+pub(crate) fn relationship_requests(pe: &Pe) -> Result<Vec<u32>, String> {
+    let ft = FunctionTable::new(pe).ok_or("no function table")?;
+    let routes: HashSet<u32> = find_bytes(pe, RELATIONSHIP_ROUTE, &[".rdata"])
+        .into_iter()
+        .map(|x| x.rva)
+        .collect();
+    if routes.is_empty() {
+        return Err("Discord's relationships route isn't in this build".into());
+    }
+    let found: Vec<u32> = loaders(pe, &ft, &routes)?.into_iter().collect();
+    if found.is_empty() {
+        return Err("nothing builds requests on Discord's relationships route".into());
+    }
+    Ok(found)
+}
+
+pub(crate) fn loads_relationship_route(pe: &Pe, f: u32) -> bool {
+    loads(pe, f, RELATIONSHIP_ROUTE)
 }
 
 /// the request behind deleting my own message: builds a request on the single-message
@@ -824,5 +854,23 @@ mod local_delete_tests {
             t0.elapsed().as_millis()
         );
         assert!(loads_route(&pe, f));
+    }
+
+    #[test]
+    #[ignore = "needs a Phoenix build; set CINDER_PHOENIX_EXE"]
+    fn real_relationship_requests() {
+        let Some(path) = std::env::var_os("CINDER_PHOENIX_EXE") else {
+            return;
+        };
+        let img = crate::page_area::tests::mapped(&std::fs::read(path).unwrap());
+        let pe = Pe::parse(&img, cinder_locator::pe::Backing::Mapped).unwrap();
+        let ft = FunctionTable::new(&pe).unwrap();
+        let fs = relationship_requests(&pe).unwrap();
+        println!("relationship requests {fs:x?}");
+        assert!((1..=6).contains(&fs.len()));
+        for f in fs {
+            assert_eq!(ft.function_start(f), Some(f));
+            assert!(loads_relationship_route(&pe, f));
+        }
     }
 }

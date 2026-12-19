@@ -609,6 +609,9 @@ impl SettingsApp {
         if p.id == "message-logger" || crate::message_log::held_by(&p.id) {
             self.message_log_card(ui);
         }
+        if p.id == "relations-manager" || crate::relations::held_by(&p.id) {
+            self.relations_card(ui);
+        }
 
         let mut rows: Vec<(&str, &str, bool, bool, Setting)> = Vec::new();
         match p.id.as_str() {
@@ -744,6 +747,105 @@ impl SettingsApp {
         }
         if clear {
             ml::clear();
+        }
+    }
+
+    /// relations manager: friend count, who removed me, a test toast
+    fn relations_card(&mut self, ui: &mut egui::Ui) {
+        use crate::relations as rel;
+        let info = rel::info();
+        let on = rel::watching();
+        let (mut test, mut open) = (false, None);
+        w::titled_card(ui, "Friends", |ui| {
+            let status = match (on, info.friends) {
+                (false, _) => "Not watching. Switch the plugin on to start.",
+                (true, Some(_)) => {
+                    "Watching your friend list. When someone removes you, you get a Windows notification, also for removals while Discord was closed."
+                }
+                (true, None) => "Waiting for Discord's friend list.",
+            };
+            w::paragraph(ui, status, w::regular(14.0), style::text_muted());
+            if let Some(p) = &info.problem {
+                ui.add_space(10.0);
+                w::banner(ui, Icon::Warning, style::WARN, p);
+            }
+            ui.add_space(12.0);
+            let tile = (ui.available_width() - 24.0) / 3.0;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                let friends = info
+                    .friends
+                    .map_or("\u{2014}".to_string(), |n| n.to_string());
+                w::stat(ui, tile, &friends, "Friends");
+                w::stat(ui, tile, &info.removals.len().to_string(), "Removed you");
+                w::stat(ui, tile, "Disk", "Saved in");
+            });
+            ui.add_space(14.0);
+            test = w::button(
+                ui,
+                Kind::Secondary,
+                Some(Icon::Bell),
+                "Send a test notification",
+            )
+            .clicked();
+        });
+        if !info.removals.is_empty() {
+            ui.add_space(16.0);
+            let now = now_ms();
+            w::titled_card(ui, "Removed you", |ui| {
+                for (i, r) in info.removals.iter().take(20).enumerate() {
+                    if i > 0 {
+                        ui.add_space(6.0);
+                        w::divider(ui);
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            w::text_line(
+                                ui,
+                                r.friend.display(),
+                                w::semibold(15.0),
+                                w::heading_color(),
+                            );
+                            let when = if r.offline {
+                                format!("{} \u{b7} while Discord was closed", r.friend.handle())
+                            } else {
+                                format!("{} \u{b7} {}", r.friend.handle(), ago(now, r.at))
+                            };
+                            w::text_line(ui, &when, w::regular(13.0), style::text_muted());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if w::button_sized(ui, Kind::Secondary, None, "View profile", 30.0)
+                                .clicked()
+                            {
+                                open = Some(r.friend.id);
+                            }
+                        });
+                    });
+                }
+                if info.removals.len() > 20 {
+                    ui.add_space(8.0);
+                    w::text_line(
+                        ui,
+                        &format!("And {} more.", info.removals.len() - 20),
+                        w::regular(13.0),
+                        style::text_muted(),
+                    );
+                }
+            });
+        }
+        if test {
+            rel::test_notification();
+        }
+        if let Some(id) = open {
+            self.open_link(&rel::profile_link(id));
+        }
+        ui.ctx().request_repaint_after(Duration::from_millis(1000));
+    }
+
+    fn open_link(&mut self, url: &str) {
+        if let Err(e) = std::process::Command::new("explorer").arg(url).spawn() {
+            self.message = Some((format!("Couldn't open the link: {e}"), style::DANGER));
         }
     }
 

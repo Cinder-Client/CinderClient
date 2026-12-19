@@ -17,8 +17,9 @@ What it adds:
 - a **Cinder** section (Plugins, Themes) in Discord's own settings, with its
   pages drawn right there;
 - **themes** that recolour Discord and apply instantly;
-- **plugins**: sandboxed WebAssembly components, three included —
-  Invisible Typing, Show Hidden Channels and Message Logger.
+- **plugins**: sandboxed WebAssembly components, six included —
+  Invisible Typing, Show Hidden Channels, Message Logger, Anonymise File
+  Names, Read All Notifications and Relations Manager.
 
 ## Why "structural locators", not byte patterns
 
@@ -248,6 +249,19 @@ switched off.
     server ids are every server with a channel in Discord's
     channel store, read on Discord's thread at a gateway event; the call
     runs on Discord's UI thread from a message posted to its window.
+  - `watch-friends`: a Windows notification when someone removes you as a
+    friend, with their avatar; clicking it opens their profile
+    (`discord://-/users/<id>`, or "Open in browser"). The gateway hooks above
+    also pass on `READY` (the whole friend list) and `RELATIONSHIP_ADD` /
+    `_REMOVE` / `_UPDATE`. The list is saved per account in
+    `%LocalAppData%\Cinder\relations\<account id>.json` (ids, names and avatar
+    hashes only) and compared at the next `READY`, so removals while Discord
+    was closed are found too. Your own unfriends and blocks aren't reported:
+    every request builder on Discord's `/users/@me/relationships/{id}` route
+    is hooked and the ids in its arguments noted, and a removal waits three
+    seconds in case your own block follows it. Toasts go through WinRT under
+    the app id `Cinder.Client` (name and icon registered in
+    `HKCU\Software\Classes\AppUserModelId`); avatars come from Discord's CDN.
   - The buttons are small layered windows of Cinder's, owned by Discord's
     window and never activated. Their places come from Discord's own
     layout: `ComposerView` and the rail's views (`RailActionView`,
@@ -260,8 +274,8 @@ switched off.
     same kind of window, drawn with GDI.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
-  `plugins/message-logger`, `plugins/anonymise-file-names` and
-  `plugins/read-all-notifications`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/message-logger`, `plugins/anonymise-file-names`,
+  `plugins/read-all-notifications` and `plugins/relations-manager`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

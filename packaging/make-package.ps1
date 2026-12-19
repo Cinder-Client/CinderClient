@@ -25,7 +25,7 @@ if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
 # plugins only get the remaps, the linker flag is for the exes
 Set-RustFlags $remap
-$plugins = @("invisible-typing", "show-hidden-channels", "message-logger", "anonymise-file-names", "read-all-notifications")
+$plugins = @("invisible-typing", "show-hidden-channels", "message-logger", "anonymise-file-names", "read-all-notifications", "relations-manager")
 foreach ($p in $plugins) {
     Write-Host "Building plugin $p..."
     Push-Location (Join-Path $root "plugins\$p")

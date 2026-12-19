@@ -22,6 +22,7 @@ mod page_view;
 mod paths;
 mod plugins;
 mod read_all;
+mod relations;
 mod settings;
 mod sidebar;
 mod sidebar_click;

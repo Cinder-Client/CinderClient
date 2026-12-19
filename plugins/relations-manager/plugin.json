@@ -1,0 +1,7 @@
+{
+  "name": "Relations Manager",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Sends a Windows notification with their avatar when someone removes you from their friend list, even if it happened while Discord was closed. Click it to open their profile.",
+  "api": "0.1"
+}

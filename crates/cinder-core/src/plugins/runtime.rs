@@ -387,6 +387,10 @@ impl cinder::plugin::discord::Host for State {
     fn read_all_button(&mut self, show: bool) -> Result<(), String> {
         crate::read_all::set_on(&self.id, show)
     }
+
+    fn watch_friends(&mut self, on: bool) -> Result<(), String> {
+        crate::relations::set_on(&self.id, on)
+    }
 }
 
 impl WasiView for State {

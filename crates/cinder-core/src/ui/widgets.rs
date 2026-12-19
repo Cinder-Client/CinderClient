@@ -664,6 +664,7 @@ pub enum Icon {
     Chat,
     Check,
     Bell,
+    UserMinus,
     Lock,
     Puzzle,
     Palette,
@@ -685,6 +686,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "invisible-typing" => Icon::Keyboard,
         "message-logger" => Icon::Chat,
         "read-all-notifications" => Icon::Bell,
+        "relations-manager" => Icon::UserMinus,
         "show-hidden-channels" => Icon::Lock,
         _ => Icon::Puzzle,
     }
@@ -756,6 +758,18 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             line(&body);
             line(&arc(8.0, 12.0, 1.8, 0.0, 180.0));
             line(&[(6.0, 7.4), (7.4, 8.8), (10.1, 6.0)]);
+        }
+        Icon::UserMinus => {
+            // head and shoulders, minus on the right
+            p.circle_stroke(at(6.0, 5.0), 2.8 * s, st);
+            let shoulders: Vec<(f32, f32)> = (0..=12)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 12.0);
+                    (6.0 + 4.8 * a.cos(), 14.0 + 4.5 * a.sin())
+                })
+                .collect();
+            line(&shoulders);
+            line(&[(11.0, 8.0), (15.0, 8.0)]);
         }
         Icon::Lock => {
             rect(2.5, 7.0, 11.0, 7.5, 2.0);

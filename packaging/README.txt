@@ -83,6 +83,15 @@ INCLUDED PLUGINS (all start switched off)
   the back and forward arrows: one click marks every server read.
 
 
+* Relations Manager - a Windows notification with their avatar when
+  someone removes you from their friend list, also when it happened
+  while Discord was closed (you find out at the next start). Click it
+  to open their profile. Your own unfriends and blocks don't count.
+  Its page lists everyone who removed you and can send a test
+  notification. Your friend list is kept in %LocalAppData%\Cinder\relations
+  (names and ids only) and never sent anywhere.
+
+
 TROUBLESHOOTING
 ---------------
 * "Discord ... is still running": the launcher couldn't close Discord.

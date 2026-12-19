@@ -283,6 +283,7 @@ fn undo_changes(id: &str) {
     crate::message_log::release(id);
     crate::uploads::release(id);
     crate::read_all::release(id);
+    crate::relations::release(id);
 }
 
 fn fail(running: &mut BTreeMap<String, Running>, id: &str, what: &str, e: String) {

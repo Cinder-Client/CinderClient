@@ -57,6 +57,11 @@ interface discord {
     /// true = show a read all button in the top bar next to back/forward that marks every
     /// server read (like each server's "Mark As Read"). fails if that code can't be found
     read-all-button: func(show: bool) -> result<_, string>;
+
+    /// true = windows notification when someone removes me as a friend, live or while
+    /// discord was closed (friend list saved locally per account, ids/names/avatars).
+    /// clicking opens their profile. fails if discord's friend events can't be found
+    watch-friends: func(on: bool) -> result<_, string>;
 }
 
 world plugin {

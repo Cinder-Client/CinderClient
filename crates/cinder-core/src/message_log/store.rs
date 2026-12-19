@@ -31,6 +31,10 @@ pub(crate) enum Kind {
     Tick,
     /// not an event: the request my own deletes go through
     LocalDelete,
+    /// RELATIONSHIP_ADD / _REMOVE / _UPDATE, for relations
+    Relationship,
+    /// not an event: a request on /users/@me/relationships/{id}
+    LocalRelation,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,7 +285,7 @@ impl Store {
             Kind::Guild => self.on_guild(&v),
             Kind::Channel => self.on_channel(&v),
             Kind::Threads => self.on_threads(&v),
-            Kind::Tick | Kind::LocalDelete => {}
+            Kind::Tick | Kind::LocalDelete | Kind::Relationship | Kind::LocalRelation => {}
         }
         if matches!(
             kind,
