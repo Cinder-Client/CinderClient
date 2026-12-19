@@ -139,5 +139,5 @@ UNINSTALL
    folder %LocalAppData%\Cinder
 
 
-Cinder is free and open source (MIT or Apache-2.0, see the LICENSE files).
+Cinder is free and open source (GPL-3.0, see the LICENSE file).
 It is not made by or affiliated with Discord.

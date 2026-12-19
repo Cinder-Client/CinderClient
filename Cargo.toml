@@ -14,7 +14,7 @@ exclude = ["plugins"]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"   # naked functions / naked_asm!, c"" literals, is_none_or
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-only"
 repository = "https://github.com/cinder-mod/cinder"
 authors = ["The Cinder contributors"]
 

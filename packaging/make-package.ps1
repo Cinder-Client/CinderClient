@@ -40,8 +40,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 Copy-Item (Join-Path $targetDir "release\cinder-launcher.exe") $out
 Copy-Item (Join-Path $targetDir "release\cinder_core.dll") $out
 Copy-Item (Join-Path $root "packaging\README.txt") $out
-Copy-Item (Join-Path $root "LICENSE-MIT") $out
-Copy-Item (Join-Path $root "LICENSE-APACHE") $out
+Copy-Item (Join-Path $root "LICENSE") $out
 foreach ($p in $plugins) {
     $dir = Join-Path $out "plugins\$p"
     New-Item -ItemType Directory -Force $dir | Out-Null

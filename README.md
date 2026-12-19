@@ -1,345 +1,302 @@
-# Cinder
+<div align="center">
 
-An open-source client mod for **Discord Phoenix** — Discord's new native desktop
-client — in the spirit of [Vencord](https://github.com/Vendicated/Vencord), but
-for a target with no JavaScript to patch.
+<a href="https://cinderclient.xyz">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset=".github/assets/banner-light.svg">
+    <img alt="Cinder: an open-source client mod for Discord Phoenix built in Rust" src=".github/assets/banner-dark.svg" width="100%">
+  </picture>
+</a>
 
-Phoenix is **not** Electron. It is a single, stripped, ~500 MB native binary
-(internal name `discord-desktop`) whose UI is a fork of Zed's GPUI rendered
-through Direct3D. There is no `app.asar`, no V8, no webpack — so Vencord-style
-module patching is impossible. Cinder instead **injects** a Rust DLL into
-Phoenix and changes it at the native level, with small inline hooks.
+<br>
 
-**Windows 10/11, x64 only.**
+[![Website](https://img.shields.io/badge/website-cinderclient.xyz-ff7a5c?style=for-the-badge&logo=firefoxbrowser&logoColor=white)](https://cinderclient.xyz)
+[![Discord](https://img.shields.io/badge/discord-join%20us-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/y2WJh4XTsK)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-e2453a?style=for-the-badge)](LICENSE)
+<br>
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-26252d?style=for-the-badge&logo=windows11&logoColor=white)](#install)
+[![Built with Rust](https://img.shields.io/badge/built%20with-Rust-a80f24?style=for-the-badge&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-45434f?style=for-the-badge)](#contributing)
 
-What it adds:
+**Themes and plugins for Discord Phoenix, the new native Discord desktop app.**
 
-- a **Cinder** section (Plugins, Themes) in Discord's own settings, with its
-  pages drawn right there;
-- **themes** that recolour Discord and apply instantly;
-- **plugins**: sandboxed WebAssembly components, seven included —
-  Invisible Typing, Show Hidden Channels, Message Logger, Anonymise File
-  Names, Read All Notifications, Relations Manager and Custom Sounds.
+[Website](https://cinderclient.xyz) ·
+[Discord](https://discord.gg/y2WJh4XTsK) ·
+[Install](#install) ·
+[Plugins](#plugins) ·
+[Write a plugin](docs/plugin-api.md) ·
+[How it works](docs/how-it-works.md) ·
+[Report a bug](https://github.com/Cinder-Client/CinderClient/issues/new)
 
-## Why "structural locators", not byte patterns
+</div>
 
-AOB (byte-pattern) signatures break on every Phoenix build. Cinder resolves
-everything at runtime from **durable structure**: string literals, panic-location
-paths, type names, tables and the call graph. Each locator must resolve to
-**exactly one** place — ambiguity is treated as a miss, never a guess — and
-results are cached per build. **There are no hardcoded offsets anywhere.**
+---
 
-## Workspace layout
+## About
 
-| Crate | Kind | Role |
-|-------|------|------|
-| [`cinder-locator`](crates/cinder-locator) | lib | PE parsing (on-disk **and** live-mapped), string/xref scanning via `iced-x86`, `.pdata` unwind walk to function starts. |
-| [`cinder-analyze`](crates/cinder-analyze) | bin | Offline tool against a Phoenix exe: sections, strings, xrefs, the function containing an address, disassembly, immediates, panic records, call paths. **This is how locators are authored, and how Cinder is repaired after a Discord update.** |
-| [`cinder-launcher`](crates/cinder-launcher) | bin | Finds Phoenix, starts it `CREATE_SUSPENDED`, injects `cinder_core.dll` via a `QueueUserAPC(LoadLibraryW)`, resumes. Updates itself and the DLL (kept in `%LocalAppData%\Cinder\bin`) from the installer API on cinderclient.xyz first (SHA-256 checked; `--no-update` skips it). Shows a small progress window; `--no-window` keeps it to the console. Installs plugins shipped next to it. Never copies anything into Discord's folder. |
-| [`cinder-core`](crates/cinder-core) | cdylib | The injected payload: themes, the settings section and pages, the plugin runtime, and the hooks plugins can switch on. |
-| [`cinder-plugin-api`](crates/cinder-plugin-api) | lib | The plugin interface (`wit/plugin.wit`). |
+=======
+Cinder is a client mod for **Discord Phoenix**, Discord's new native desktop
+app. It works in the spirit of [Vencord](https://github.com/Vendicated/Vencord),
+but Phoenix gives it nothing to patch in JavaScript.
 
-Example plugins live in [`plugins/`](plugins) and build on their own for
-WebAssembly.
+Phoenix isn't Electron. It is one stripped native binary of about 500 MB
+(internal name `discord-desktop`), and its UI is a fork of Zed's GPUI drawn
+with Direct3D. It has no `app.asar`, no V8 and no webpack, so Vencord-style
+module patching can't work. Instead, Cinder **injects a Rust DLL** into Phoenix
+and makes small native hooks.
 
-## Build
+> [!IMPORTANT]
+> Cinder runs on **Windows 10/11 x64 only**, and only with Discord's **new**
+> desktop app. If Discord's settings sidebar has a **Phoenix** entry, you have
+> that app.
 
-Prerequisites: a recent stable Rust (MSVC host), the `x86_64-pc-windows-msvc`
-target, the MSVC build tools / Windows SDK, and for plugins the
-`wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
+## Features
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+### 🎨 Themes
+Nine built-in themes, both dark and light, apply the moment you pick one. The
+**theme builder** recolours Discord live as you edit, so you never have to
+touch JSON.
+
+</td>
+<td width="33%" valign="top">
+
+### 🧩 Plugins
+Plugins are sandboxed **WebAssembly** components. You can write them in Rust,
+TypeScript or any language that builds components. A plugin that crashes is
+stopped, and Discord keeps running.
+
+</td>
+<td width="33%" valign="top">
+
+### ⚙️ Native settings
+Discord's own settings get a **Cinder** section, with its pages drawn right
+inside them. **Ctrl+Shift+Comma** opens the same pages in Cinder's own window.
+
+</td>
+</tr>
+<tr>
+<td width="33%" valign="top">
+
+### 🔍 No hardcoded offsets
+Cinder finds everything at runtime from durable structure: strings, panic
+paths, type names and the call graph. When Discord updates, most features
+keep working.
+
+</td>
+<td width="33%" valign="top">
+
+### 🛡️ Fails safe
+If a feature can't be found or checked, Cinder turns off only that feature
+and Discord keeps its normal behaviour. Cinder never writes into Discord's
+install folder.
+
+</td>
+<td width="33%" valign="top">
+
+### 🔄 Self-updating
+The launcher checks the website for a new version each time it starts, and
+verifies each download by its SHA-256 checksum. Your themes, plugins and
+settings are kept.
+
+</td>
+</tr>
+</table>
+
+## Install
+
+1. **Download** the latest release from **[cinderclient.xyz](https://cinderclient.xyz)**.
+2. **Unzip** it anywhere, for example your Desktop or Documents, but not inside
+   Discord's own folder.
+3. **Run `cinder-launcher.exe`.** Discord starts with Cinder in it. If Discord
+   is already running (in the tray too), the launcher closes it and starts it
+   again.
+
+The first time Cinder runs, a short tour shows you around. From then on, start
+Discord with `cinder-launcher.exe` whenever you want Cinder. If you start
+Discord the normal way, you get plain Discord.
+
+> [!TIP]
+> Windows may warn you the first time, because the launcher isn't signed.
+> Click **More info**, then **Run anyway**. Some antivirus programs flag tools
+> that load code into other programs, and loading code into Discord is exactly
+> what Cinder does.
+
+<details>
+<summary><b>Launcher options</b></summary>
 
 ```powershell
-cargo build --release
-cargo clippy --workspace --all-targets
-cargo test --workspace
-# Tests against a real Phoenix build (read-only):
-$env:CINDER_PHOENIX_EXE = "$env:LOCALAPPDATA\Discord\phoenix-<version>\Discord.exe"
-cargo test -p cinder-core -- --ignored
-# A plugin:
-cd plugins\message-logger; cargo build --release --target wasm32-wasip2
+cinder-launcher                                   # finds Phoenix on its own
+cinder-launcher --target "C:\path\to\Discord.exe" # or point it at Discord
+cinder-launcher --no-update                       # skip the update check
+cinder-launcher --force                           # don't close a running Discord first
 ```
 
-## Usage
+Phoenix only runs one copy at a time: a second launch hands itself off to the
+running copy and exits, and Cinder would go with it. That's why the launcher
+closes a running Discord first. It reports an error if the new Discord exits
+within 3 seconds.
 
-### Launch Phoenix with Cinder injected
+</details>
 
-```powershell
-cinder-launcher                                   # auto-detects Phoenix
-cinder-launcher --target "C:\path\to\Discord.exe" # or point at it
-```
+<details>
+<summary><b>Uninstall</b></summary>
 
-Phoenix is single-instance: a second launch hands itself off to the running
-copy and exits, taking Cinder with it. So if Phoenix is already running (also
-in the tray), the launcher says so, closes it, waits until every one of its
-processes is gone, and starts it again with Cinder (`--force` skips this and
-launches anyway). It reports an error if the new Phoenix exits within 3
-seconds, which happens on a hand-off or when Phoenix has fallen back to the
-Electron client after repeated failed starts.
+1. Quit Discord, and from now on start it the normal way.
+2. Delete the Cinder folder.
+3. To remove Cinder's settings, themes, plugins and logs too, delete
+   `%LocalAppData%\Cinder`.
 
-The first time Cinder runs, a short welcome tour shows in Discord's window
-(where the settings, plugins, themes and buttons are). It can be shown again
-from Cinder's About page.
+</details>
 
-### Cinder settings
+## Plugins
 
-Discord's settings get a **Cinder** section with **Plugins** and **Themes**;
-their pages are drawn inside Discord's settings. **Ctrl+Shift+Comma** (the `,`
-key next to M) opens the same pages in Cinder's own window, with an About page.
-Plugins are cards with a switch each (search with `/`, filter by All, Enabled,
-Running or Disabled); **Configure** opens a plugin's own page with its
-settings, permissions, details, and Restart / Open folder buttons. Themes are
-cards with a small preview of Discord in their colours.
-Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
-`%LocalAppData%\Cinder\logs\cinder-core.log`, locator results are cached under
-`%LocalAppData%\Cinder\cache`.
+Cinder comes with seven plugins. They all start switched off, and you turn
+them on in **Settings → Cinder → Plugins**.
 
-- **Themes** recolour Discord, and apply as soon as you pick one: no restart.
-  Cinder ships nine built-in themes: Ember, Abyss, Amethyst, Verdant, Neon Dusk,
-  Crimson and Obsidian (dark), and Rosewater and Sandstone (light). A theme
-  shows whichever mode Discord is in: the result for the theme's own mode is
-  copied into Discord's other-mode themes, token by token. Your own themes are
-  `.json` files in `%LocalAppData%\Cinder\themes`:
+| Plugin | What it does |
+|---|---|
+| **Invisible Typing** | Others don't see "… is typing" when you type. |
+| **Show Hidden Channels** | Lists the channels of a server that you aren't allowed to view. You still can't read them, because Discord's servers don't send their messages. |
+| **Message Logger** | Keeps messages that are deleted or edited while it's on, and can leave deleted messages in the chat, shown in red. The log stays in memory unless you choose to save it. |
+| **Anonymise File Names** | Files you send get a random name of the same length, with the extension kept. |
+| **Read All Notifications** | Adds a button next to back and forward that marks every server read in one click. |
+| **Relations Manager** | Shows a Windows notification when someone removes you as a friend, even if it happened while Discord was closed. |
+| **Custom Sounds** | Replaces Discord's notification sounds and ringtones with built-in sounds or your own mp3 and wav files. |
 
-  ```json
-  {
-    "name": "My theme",
-    "mode": "dark",
-    "palette": { "tint": "#1b1f2a", "accent": "#ff8a3d", "strength": 0.85 },
-    "colors": { "text-link": "#ffb27a" }
-  }
-  ```
+**Want to write your own?** The [plugin API reference](docs/plugin-api.md)
+covers the whole interface and walks through an example plugin,
+[Ghost Hour](docs/examples/ghost-hour).
 
-  A `palette` recolours everything from two colours: `tint` becomes the main
-  background (all greys follow it) and `accent` replaces Discord's blurple.
-  Status colours (red, green, yellow) are kept. `colors` sets single tokens
-  by the names Phoenix's own themes use (`background-base-lowest`, …), as
-  `#rrggbb` or `#rrggbbaa`. `mode` says which of Discord's themes (dark or
-  light) the theme is made from.
+## Themes
 
-  The **theme builder** (Themes → *Create a theme*, *Edit* on your own themes,
-  *Customise* on a built-in) makes these files without touching JSON: name,
-  author and description, background and accent pickers, strength, mode,
-  *Start from* a built-in or a random palette, and single colours picked by
-  name from the tokens of the running Discord build. A small Discord drawn in
-  the colours the theme would give (computed from Phoenix's own table) updates
-  as you edit, and Discord itself recolours too (about half a second after the
-  last change; leaving without saving puts your theme back). *Save* writes
-  `themes\<name>.json` (editing keeps the file) and applies it; *Copy as JSON*
-  is for sharing.
-
-  How it works: at start-up Cinder rewrites the colour values in Phoenix's
-  embedded theme document before Phoenix reads it. While Discord runs, Cinder
-  finds Phoenix's parsed colour table and its in-memory copies by their exact
-  current contents, swaps them, and asks Discord's window to redraw. If a live
-  switch can't be done safely, nothing is changed and the window asks you to
-  restart Discord instead.
-
-- **The Cinder section in Discord's settings** (About → Inside Discord; on by
-  default). How it works, all at start-up before any of Discord's code runs,
-  and all found at runtime by structure (never by address):
-  - Phoenix draws the sidebar from a fixed table of sections, each a list of
-    settings pages. Cinder gives the sidebar a copy of that table with its own
-    section added.
-  - Each row is one of Phoenix's settings pages. Cinder's rows borrow pages
-    that no other part of the sidebar or the search uses.
-  - Small hooks give those rows their own labels and icons, and note clicks on
-    them. Every other row is left exactly as Discord made it.
-
-  If any required part can't be found or checked, the section isn't added at
-  all; icons are optional and fall back to Discord's. If Discord doesn't close
-  normally while this is on, Cinder switches it off at the next start.
-
-- **Cinder's pages inside Discord's settings** (About → Inside Discord; on by
-  default). Clicking Plugins or Themes lets Discord switch pages and highlight
-  the row as usual, and Cinder draws its page over Discord's page area.
-  - Placement: each settings view type (`PageArea`, `PageScroller`, …) has
-    its own GPUI layout code, named in a diagnostic string. From those
-    strings Cinder finds each view's `prepaint` and the generic
-    `layout_bounds` call in it, and hooks `layout_bounds` to keep the views'
-    bounds every frame, together with the window's scale factor.
-  - Native look: the borrowed pages are Account sub-pages in Discord. While
-    a Cinder row is showing, Cinder hooks Discord's two small page functions
-    (`top_level`, which picks the highlighted row, and `parent`, which feeds
-    the header's breadcrumb), and the header's title label call, so the
-    Cinder row highlights and the header reads "Plugins" or "Themes".
-  - The page itself: Cinder adds a DirectComposition visual of its own on top
-    of the visual that shows Discord's surface. Its content is a swap chain
-    on Cinder's own Direct3D device, which Cinder's own thread draws the egui
-    pages into (`egui_d3d`: shaders compiled with `D3DCompile`), so Discord's
-    device and render state are never used. The visual is added, moved and
-    removed right before Discord's own `Commit` of its window, so it changes
-    in the same frame as Discord's page. To know which visual shows Discord's
-    surface, the hooks must be in before Discord builds its window: `DllMain`
-    points Discord's imports of `DCompositionCreateDevice3` and
-    `DCompositionCreateDevice` (found by name in its import table) at Cinder,
-    and the hooks go in as Discord creates its first device.
-  - Closing: Esc (seen by a message hook on Discord's UI thread), the header's
-    X, or a click outside the settings hides the page in Discord's next frame.
-  - Input: Discord's window is subclassed. Mouse messages over the page go to
-    Cinder's page; everything else goes to Discord.
-  - Takes effect at the next start. Switches itself off if Discord doesn't
-    close normally twice in a row (a Windows shutdown counts as normal).
-
-### Plugins
-
-**Writing a plugin:** see [docs/plugin-api.md](docs/plugin-api.md), the full API
-reference with a worked example ([docs/examples/ghost-hour](docs/examples/ghost-hour)).
-
-Plugins are folders in `%LocalAppData%\Cinder\plugins`, each with a
-`plugin.json` and a WebAssembly component (`plugin.wasm`). Switch them on in
-Cinder's Plugins page; they start within a few seconds and restart when their
-files change. The launcher copies plugins shipped in a `plugins\` folder next
-to it into that folder if they aren't there yet (never overwriting); they start
-switched off.
+Pick a theme in **Settings → Cinder → Themes**. Nine are built in: Ember,
+Abyss, Amethyst, Verdant, Neon Dusk, Crimson and Obsidian (dark), and
+Rosewater and Sandstone (light). To make your own, use **Create a theme**, or
+**Customise** on a built-in theme. You can also drop a `.json` file into
+`%LocalAppData%\Cinder\themes`:
 
 ```json
 {
-  "name": "My plugin",
-  "version": "0.1.0",
-  "author": "you",
-  "description": "What it does.",
-  "api": "0.1",
-  "main": "plugin.wasm",
-  "events": ["cinder.theme-changed"],
-  "permissions": []
+  "name": "My theme",
+  "mode": "dark",
+  "palette": { "tint": "#1b1f2a", "accent": "#ff8a3d", "strength": 0.85 },
+  "colors": { "text-link": "#ffb27a" }
 }
 ```
 
-- The interface is `crates/cinder-plugin-api/wit/plugin.wit`: plugins export
-  `start`, `on-event`, `on-timer` and `stop`, and can log, keep their own
-  storage (`plugin-data\<id>.json`), set timers and read the time.
-- Plugins can also change Discord through the `discord` interface. Changes
-  end when the plugin stops.
-  - `hide-typing`: Discord stops sending "… is typing" for you. Cinder finds
-    Discord's typing op by its panic records in `client/src\ops\typing.rs` and
-    makes it return early.
-  - `show-hidden-channels`: channels you can't view are listed. Cinder hooks
-    Discord's channel-permission calculation (the only function that loads
-    `0x1_0231_0400`) and adds View Channel to the bitmask it returns. Discord's
-    servers send hidden channels without their names, so they show as "No
-    Access"; their messages stay out of reach.
-  - `log-messages`: a log of deleted and edited messages ("View message log"
-    on the plugin's page; "Save log to file" writes a text copy to Downloads). Cinder finds Discord's gateway event handlers by
-    name in its event table and hooks them: each handler gets the event's
-    JSON, which Cinder copies before Discord's code runs as normal.
-    `MESSAGE_CREATE` is remembered in memory (the last 20,000), so a later
-    `MESSAGE_DELETE`/`_BULK` or `MESSAGE_UPDATE` can be matched with what the
-    message said. Phoenix resumes its session at start-up (no READY), so
-    channel names are read from Discord's own channel store when a message
-    arrives (the lookup found in the `MESSAGE_CREATE` handler, the layout from
-    Discord's channel serializer). Only deleted/edited messages go into the
-    log (up to 2,000), kept in memory, or in `message-log.json` if the user
-    switches on "Save log to disk". Message text never goes into
-    Cinder's log file.
+`tint` becomes the main background, and all of Discord's greys follow it.
+`accent` replaces Discord's blurple. `colors` sets single tokens by the names
+Discord's own themes use. [More in the theme docs](docs/how-it-works.md#cinder-settings).
 
-    Deleted messages can also stay in the chat, in red ("Keep deleted
-    messages in chat", on by default): instead of letting
-    Discord's delete handler run, Cinder hands Discord's own `MESSAGE_UPDATE`
-    handler the message with its text in a red `ansi` code block, and returns
-    the delete handler's "Ok" (read from that handler) without running it.
-    Messages you delete yourself are deleted as usual: Cinder observes the
-    request behind Discord's delete dialog (found from its panic records and
-    the single-message route) and notes the ids in it. Deleting a message
-    shown in red, or removing it from the log, takes it out of the chat,
-    through Discord's own delete handler on Discord's thread.
-  - `anonymise-uploads`: files you send get random names (letters and digits,
-    same length, extension kept). The message Discord sends is written out
-    by the one serializer with an `enforce_nonce` field; within three calls
-    of it (tail jumps count) is the one function writing both `filename` and
-    `uploaded_filename` (Discord's local cache has another, not reached from
-    the message). Cinder hooks it and rewrites `filename`'s text in place
-    just before it's written; `filename`'s offset comes from that writer, the
-    text's pointer and length from the field writer it calls. While it's on,
-    a toggle next to the composer's gift/GIF/sticker/emoji buttons switches
-    it off and on (remembered in `settings.json` as `anonymise_paused`).
-  - `read-all-button`: a bell button in the top bar, right of back and
-    forward (over the server rail), marks every server read with Discord's own `guild_rail_view::ops::mark_guilds_read`
-    (behind a folder's "Mark As Read"): found from the name of the task it
-    starts, its arguments from Discord's UI context (`{app, workspace id}`,
-    learnt by hooking the `cx → workspace` helper the folder menu calls
-    first; the lookup it calls, which every one of hundreds of places in
-    Discord's UI uses, is hooked so they're known before any click). The
-    server ids are every server with a channel in Discord's
-    channel store, read on Discord's thread at a gateway event; the call
-    runs on Discord's UI thread from a message posted to its window.
-  - `watch-friends`: a Windows notification when someone removes you as a
-    friend, with their avatar; clicking it opens their profile
-    (`discord://-/users/<id>`, or "Open in browser"). The gateway hooks above
-    also pass on `READY` (the whole friend list) and `RELATIONSHIP_ADD` /
-    `_REMOVE` / `_UPDATE`. The list is saved per account in
-    `%LocalAppData%\Cinder\relations\<account id>.json` (ids, names and avatar
-    hashes only) and compared at the next `READY`, so removals while Discord
-    was closed are found too. Your own unfriends and blocks aren't reported:
-    every request builder on Discord's `/users/@me/relationships/{id}` route
-    is hooked and the ids in its arguments noted, and a removal waits three
-    seconds in case your own block follows it. Toasts go through WinRT under
-    the app id `Cinder.Client` (name and icon registered in
-    `HKCU\Software\Classes\AppUserModelId`); avatars come from Discord's CDN.
-  - `custom-sounds`: Discord plays the sounds picked on the plugin's page
-    instead of its own. Phoenix embeds its sounds (`sounds/<name>.mp3`) as
-    static `{name, data}` records in `.rdata`; they're found by shape (name
-    pointer and length, data pointer and length, data that starts like an
-    mp3) and each name has to match exactly one record. A swap points a
-    record's data half at Cinder's buffer, and turning it off points it back.
-    The pages are made writable just for those two stores, and the order of
-    the stores keeps a reader in bounds. Buffers are never freed. At startup
-    the swap runs from the per-build cache inside `DllMain`, before Discord
-    loads a sound. Built-in sounds are synthesised at runtime (original
-    tones, 16-bit WAV); imported files are checked (an mp3 frame header, or
-    WAV re-written as plain 16-bit PCM) and copied to
-    `%LocalAppData%\Cinder\sounds`. Previews use `PlaySound`/MCI. After two
-    unclean exits in a row with swaps live, the next start leaves Discord's
-    sounds alone.
-  - The buttons are small layered windows of Cinder's, owned by Discord's
-    window and never activated. Their places come from Discord's own
-    layout: `ComposerView` and the rail's views (`RailActionView`,
-    `RailTileView`, …; the highest item is the logo) are found like the
-    settings views, and while a button is shown every `layout_bounds`
-    answer is seen. The toggle goes left of the composer's row of small
-    square buttons; Read All right of the top bar's back and forward buttons
-    (two buttons the same size, side by side, above the rail), their size
-    and spacing, held where it is while Discord lays out bits of the bar. The welcome tour's card is the
-    same kind of window, drawn with GDI.
-- Any language that builds components works: Rust (`wit-bindgen`, see
-  `plugins/invisible-typing`, `plugins/show-hidden-channels`,
-  `plugins/message-logger`, `plugins/anonymise-file-names`,
-  `plugins/read-all-notifications`, `plugins/relations-manager` and
-  `plugins/custom-sounds`), or TypeScript/JavaScript (`jco componentize`
-  against the same WIT).
-- Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
-  call (5 s for `start`, 250 ms for events and timers). WASI is there for
-  language runtimes but has no files, environment or network behind it. A
-  plugin that traps or runs out of time is stopped, and the Plugins page says
-  why; Discord and the other plugins carry on.
-- Events so far: `cinder.theme-changed` (`{"theme": id or null}`).
+## How it works
 
-### After a Discord update
+Byte-pattern signatures break with every Phoenix build, so Cinder uses
+**structural locators** instead. It resolves each hook at runtime from things
+that rarely change: string literals, panic-location paths, type names, tables
+and the call graph. A locator must resolve to **exactly one** place, and any
+ambiguity counts as a miss, never a guess. Results are cached per Discord
+build.
 
-Phoenix updates itself. Locators are structural, so most survive; when one
-doesn't, the feature turns itself off (the log says which and why) and Discord
-carries on. To repair one: run the `real_` tests against the new exe
-(`CINDER_PHOENIX_EXE`, above) to see which locator broke, then use
-`cinder-analyze` on the new build to see what changed.
+The full technical write-up, covering every hook and how to repair Cinder
+after a Discord update, is in **[docs/how-it-works.md](docs/how-it-works.md)**.
 
-## Safety rules (enforced in code and in review)
+<details>
+<summary><b>Project layout</b></summary>
+
+| Crate | Kind | Role |
+|-------|------|------|
+| [`cinder-locator`](crates/cinder-locator) | lib | PE parsing (on disk **and** live-mapped), string and xref scanning with `iced-x86`, `.pdata` unwind walk to function starts. |
+| [`cinder-analyze`](crates/cinder-analyze) | bin | Offline tool for a Phoenix exe: sections, strings, xrefs, disassembly, panic records and call paths. **This is how locators are written, and how Cinder is repaired after a Discord update.** |
+| [`cinder-launcher`](crates/cinder-launcher) | bin | Finds Phoenix, starts it suspended, injects `cinder_core.dll` with `QueueUserAPC(LoadLibraryW)` and resumes it. Updates itself first and installs bundled plugins. |
+| [`cinder-core`](crates/cinder-core) | cdylib | The injected payload: themes, the settings section and pages, the plugin runtime, and the hooks that plugins can switch on. |
+| [`cinder-plugin-api`](crates/cinder-plugin-api) | lib | The plugin interface ([`wit/plugin.wit`](crates/cinder-plugin-api/wit/plugin.wit)). |
+
+The bundled plugins live in [`plugins/`](plugins), and each one builds on its
+own for WebAssembly.
+
+</details>
+
+## Building from source
+
+**You need** a recent stable Rust toolchain (MSVC host) with the
+`x86_64-pc-windows-msvc` target, the MSVC build tools and Windows SDK, and for
+plugins the `wasm32-wasip2` target (`rustup target add wasm32-wasip2`).
+
+```powershell
+# Build Cinder
+cargo build --release
+
+# Lint and test
+cargo clippy --workspace --all-targets
+cargo test --workspace
+
+# Test against a real Phoenix build (read-only)
+$env:CINDER_PHOENIX_EXE = "$env:LOCALAPPDATA\Discord\phoenix-<version>\Discord.exe"
+cargo test -p cinder-core -- --ignored
+
+# Build a plugin
+cd plugins\message-logger
+cargo build --release --target wasm32-wasip2
+```
+
+The launcher and `cinder_core.dll` end up in `target\release`.
+[`packaging/make-package.ps1`](packaging/make-package.ps1) builds a
+release zip with the plugins included.
+
+## Contributing
+
+Cinder is open source, and **contributions are very welcome**: bug reports,
+fixes, new plugins, themes, docs, or help repairing a locator after a Discord
+update.
+
+- 🐛 **Found a bug?** [Open an issue](https://github.com/Cinder-Client/CinderClient/issues/new).
+  Include your Discord build and the relevant lines from
+  `%LocalAppData%\Cinder\logs\cinder-core.log`.
+- 💡 **Have an idea?** Open an issue or bring it to the [Discord server](https://discord.gg/y2WJh4XTsK).
+- 🔧 **Sending code?** Fork the repo, make your change on a branch, and open a
+  pull request. Make sure `cargo clippy` and `cargo test` pass.
+
+Every change must follow these rules, which are enforced in code and in review:
 
 - **No hardcoded offsets.** Everything is resolved at runtime by locators.
-- **Never log or send** auth tokens, message contents, or `Authorization`
-  headers. The logger redacts them. (The message logger keeps message text
-  for the user, in memory unless they choose to save it, never in logs.)
-- **Never write into Discord's install folder.** Never commit Discord binaries.
-- A locator miss, a panic, or an unexpected payload disables **only that
-  feature** and keeps Phoenix's original behaviour (`catch_unwind` at every
-  FFI boundary).
+- **Never log or send** auth tokens, message contents or `Authorization`
+  headers.
+- **Never write into Discord's install folder**, and never commit Discord
+  binaries.
+- **Fail safe.** A locator miss, a panic or an unexpected payload turns off
+  only that feature, and Discord keeps its normal behaviour.
+
+## Community
+
+Come say hi, get help, or share your themes and plugins:
+
+<a href="https://discord.gg/y2WJh4XTsK"><img alt="Join the Cinder Discord" src="https://img.shields.io/badge/Join%20the%20Cinder%20Discord-5865F2?style=for-the-badge&logo=discord&logoColor=white"></a>
+
+## Disclaimer
+
+> [!WARNING]
+> Using a client mod may break Discord's Terms of Service, and accounts can be
+> actioned for it. Use Cinder at your own risk, and consider trying it on a
+> second account first.
+
+Cinder is an independent project, not affiliated with or endorsed by Discord.
+It changes only your own client, on your own machine. Automating accounts or
+tampering with other users' clients is out of scope and unwelcome.
 
 ## License
 
-Licensed under either of Apache-2.0 or MIT at your option.
+Cinder is free software, licensed under the
+**[GNU General Public License v3.0](LICENSE)**. You may use, study, share and
+change it. If you distribute a modified version, you must publish its source
+under the same license.
 
-## Legal / ethics
-
-Cinder is an independent project, not affiliated with or endorsed by Discord.
-It modifies only your own client, on your own machine. Automating accounts or
-tampering with other users' clients is out of scope and unwelcome. Using a
-client mod may violate Discord's Terms of Service; use at your own risk, and
-prefer an alternate account for testing.
+<div align="center">
+<br>
+<a href="https://cinderclient.xyz"><img src=".github/assets/logo-256.png" width="64" alt="Cinder logo"></a>
+<br>
+<sub>Made with 🔥 by the Cinder contributors</sub>
+</div>
