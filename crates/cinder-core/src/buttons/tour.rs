@@ -21,7 +21,7 @@ enum Icon {
     Gear,
     Puzzle,
     Palette,
-    DoubleCheck,
+    Bell,
     Done,
 }
 
@@ -55,9 +55,9 @@ const STEPS: [(Icon, &str, &str); 6] = [
          built in, and you can make your own.",
     ),
     (
-        Icon::DoubleCheck,
+        Icon::Bell,
         "Two new buttons",
-        "Read All Notifications adds a double-check button in the top bar, right of back \
+        "Read All Notifications adds a bell button in the top bar, right of back \
          and forward: one click marks every server as read. Anonymise File Names adds an \
          eye next to the emoji button, to switch random names for the files you upload \
          on or off.",
@@ -382,7 +382,7 @@ impl Canvas {
 
     /// `src` (same size) painted over this, moved `dx` to the right, at
     /// `alpha`; only rows `rows` of it.
-    fn over(&mut self, src: &Canvas, dx: i32, alpha: f32, rows: std::ops::Range<i32>) {
+    pub(super) fn over(&mut self, src: &Canvas, dx: i32, alpha: f32, rows: std::ops::Range<i32>) {
         if alpha <= 0.0 || src.w != self.w || src.h != self.h {
             return;
         }
@@ -715,12 +715,24 @@ fn icon(c: &mut Canvas, icon: Icon, centre: [f32; 2], size: f32, s: f32, colour:
             dots.extend([(8.0, 9.5, 1.6), (12.0, 6.8, 1.6), (16.0, 9.5, 1.6), (15.5, 15.5, 2.3)]);
             circle(12.0, 12.0, 9.5, 32)
         }
-        Icon::DoubleCheck => vec![
-            [2.0, 12.5, 6.5, 17.0],
-            [10.9, 12.6, 16.0, 7.5],
-            [8.0, 12.5, 12.5, 17.0],
-            [12.5, 17.0, 22.0, 7.5],
-        ],
+        Icon::Bell => {
+            // A bell with a check mark in it (the Read All button's icon).
+            let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
+                (0..=14)
+                    .map(|i| {
+                        let a = (from + (to - from) * i as f32 / 14.0).to_radians();
+                        (cx + r * a.cos(), cy + r * a.sin())
+                    })
+                    .collect()
+            };
+            let mut body = vec![(3.75, 18.0), (6.0, 15.75)];
+            body.extend(arc(12.0, 9.75, 6.0, 180.0, 360.0));
+            body.extend([(18.0, 15.75), (20.25, 18.0), (3.75, 18.0)]);
+            let mut v = polyline(&body);
+            v.extend(polyline(&arc(12.0, 18.0, 2.7, 0.0, 180.0)));
+            v.extend(polyline(&[(9.0, 11.1), (11.1, 13.2), (15.15, 9.0)]));
+            v
+        }
         Icon::Done => {
             let mut v = circle(12.0, 12.0, 9.8, 32);
             v.extend(polyline(&[(7.5, 12.3), (10.7, 15.5), (16.8, 9.0)]));

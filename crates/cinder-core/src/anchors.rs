@@ -193,8 +193,8 @@ struct State {
     logo_kind: Option<usize>,
     /// The most rail items one frame laid out (a whole rail).
     most_rail: usize,
-    /// The top bar's buttons above the rail, left to right, built up over
-    /// frames (see [`merge_row`]).
+    /// The top bar's back and forward buttons, over the rail (see
+    /// [`back_forward`] and [`merge_pair`]).
     top_buttons: Vec<Bounds>,
     /// Where Read All is, held steady (see [`Settle`]).
     read_all: Settle,
@@ -448,9 +448,8 @@ impl State {
             }
         }
 
-        if let (Some(logo), Some(top)) = (self.logo, self.logo_top) {
-            let row = top_row(&f.top, logo[0], logo[0] + logo[2], top);
-            if !row.is_empty() {
+        if let Some(logo) = self.logo {
+            if let Some(row) = back_forward(&f.top, logo[0], logo[0] + logo[2]) {
                 if !self.told_top {
                     self.told_top = true;
                     let at: Vec<String> = row
@@ -463,29 +462,24 @@ impl State {
                         at.join("; ")
                     );
                 }
-                merge_row(&mut self.top_buttons, &row);
+                merge_pair(&mut self.top_buttons, row);
             }
         }
     }
 }
 
-/// Take what a frame laid out of the top bar's row into what's known. A
-/// frame lays out only what changed (a button pointed at), so a frame with
-/// fewer buttons than known only updates the ones it has, where they are
-/// the same size (a hover's bigger backdrop doesn't count); one with as many
-/// or more is the whole row.
-fn merge_row(known: &mut Vec<Bounds>, row: &[Bounds]) {
-    if row.len() >= known.len() {
-        *known = row.to_vec();
-        return;
-    }
-    for b in row {
-        let same_size = |k: &Bounds| (k[2] - b[2]).abs() <= 1.0 && (k[3] - b[3]).abs() <= 1.0;
-        if let Some(k) = known.iter_mut().find(|k| overlap(k, b) && same_size(k)) {
-            *k = *b;
+/// Take a back/forward pair a frame laid out into what's known: a pair
+/// inside the known one (the icons in the buttons) or smaller isn't the
+/// buttons, anything else is (the window was resized, or rescaled).
+fn merge_pair(known: &mut Vec<Bounds>, pair: [Bounds; 2]) {
+    if let [a, b] = known[..] {
+        let icons = inside(&pair[0], &a) && inside(&pair[1], &b);
+        let smaller = pair[0][2] < a[2] - 0.5 && overlap(&pair[0], &a);
+        if icons || smaller {
+            return;
         }
     }
-    known.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    *known = pair.to_vec();
 }
 
 fn overlap(a: &Bounds, b: &Bounds) -> bool {
@@ -539,38 +533,38 @@ fn is_top_button(b: &Bounds) -> bool {
         && b[1] + b[3] <= 72.0
 }
 
-/// The top bar's buttons over the rail (`left`..`right`), above `bottom`
-/// (the logo's top): the outermost elements (a button, not the icon in it),
-/// in the largest row, left to right.
-fn top_row(top: &[Bounds], left: f32, right: f32, bottom: f32) -> Vec<Bounds> {
-    let mut outer: Vec<Bounds> = Vec::new();
-    let mut by_size: Vec<Bounds> = top
+/// How far down the top bar's buttons reach: the bar, above the rail and
+/// the channel list's header (its own elements, a server's banner, badges).
+const TOP_BAR: f32 = 36.0;
+
+/// The top bar's back and forward buttons over the rail (`left`..`right`):
+/// two buttons the same size, side by side, at the top of the window. Of
+/// pairs (a button and the icon in it count as two), the biggest. A hover's
+/// backdrop, the rail's logo and a server's badges have no twin there.
+fn back_forward(top: &[Bounds], left: f32, right: f32) -> Option<[Bounds; 2]> {
+    let near: Vec<Bounds> = top
         .iter()
         .copied()
-        .filter(|b| b[0] >= left - 0.5 && b[0] + b[2] <= right + 0.5 && b[1] + b[3] <= bottom + 0.5)
+        .filter(|b| {
+            b[0] >= left - 0.5
+                && b[0] + b[2] <= right + 0.5
+                && b[1] + b[3] <= TOP_BAR
+                && (16.0..=32.0).contains(&b[2])
+        })
         .collect();
-    by_size.sort_by(|a, b| (b[2] * b[3]).total_cmp(&(a[2] * a[3])));
-    for b in by_size {
-        if !outer.iter().any(|o| inside(&b, o) || inside(o, &b)) {
-            outer.push(b);
+    let mut best: Option<[Bounds; 2]> = None;
+    for a in &near {
+        for b in &near {
+            let twin = (a[2] - b[2]).abs() <= 1.0
+                && (a[3] - b[3]).abs() <= 1.0
+                && (center(a).1 - center(b).1).abs() <= 2.0;
+            let gap = b[0] - (a[0] + a[2]);
+            if twin && (0.0..=16.0).contains(&gap) && best.is_none_or(|p| a[2] > p[0][2]) {
+                best = Some([*a, *b]);
+            }
         }
     }
-    // The row: the most elements on one line.
-    let best = outer
-        .iter()
-        .map(|a| outer.iter().filter(|b| (center(a).1 - center(b).1).abs() <= 3.0).count())
-        .enumerate()
-        .max_by_key(|&(_, n)| n)
-        .map(|(i, _)| center(&outer[i]).1);
-    let Some(cy) = best else {
-        return Vec::new();
-    };
-    let mut row: Vec<Bounds> = outer
-        .into_iter()
-        .filter(|b| (center(b).1 - cy).abs() <= 3.0)
-        .collect();
-    row.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    row
+    best
 }
 
 /// Read All's place: right after the top bar's buttons over the rail
@@ -595,6 +589,8 @@ fn read_all_place(buttons: &[Bounds], logo: &Bounds, logo_top: f32) -> Option<Bo
             .clamp(2.0, 12.0);
         return Some([last[0] + last[2] + spacing, last[1], last[2], last[3]]);
     }
+    // A logo seen lower than the top bar is a rail scrolled, not its top.
+    let logo_top = logo_top.min(TOP_BAR - 4.0);
     let size = (logo_top * 0.75).clamp(16.0, 28.0);
     (logo_top >= size).then(|| [logo[0] + 8.0, ((logo_top - size) / 2.0).max(0.0), size, size])
 }
@@ -882,8 +878,8 @@ mod tests {
         let back = [12.0, 4.0, 24.0, 24.0];
         let fwd = [40.0, 4.0, 24.0, 24.0];
         let seen = [back, [16.0, 8.0, 16.0, 16.0], fwd, [44.0, 8.0, 16.0, 16.0], [700.0, 4.0, 24.0, 24.0]];
-        let row = top_row(&seen, logo[0], logo[0] + logo[2], logo[1]);
-        assert_eq!(row, vec![back, fwd]);
+        let row = back_forward(&seen, logo[0], logo[0] + logo[2]).unwrap();
+        assert_eq!(row, [back, fwd]);
         let r = read_all_place(&row, &logo, 32.0).unwrap();
         assert_eq!(r, [68.0, 4.0, 24.0, 24.0]);
         // With a bigger element behind the first (seen too): the same.
@@ -994,24 +990,44 @@ mod tests {
 
     #[test]
     fn a_partial_frame_doesnt_move_read_all() {
-        let (logo_left, back, fwd) = ([0.0, 0.0, 32.0, 32.0], [12.0, 4.0, 24.0, 24.0], [44.0, 4.0, 24.0, 24.0]);
-        let mut known = Vec::new();
-        merge_row(&mut known, &[logo_left, back, fwd]);
+        let (back, fwd) = ([12.0, 4.0, 24.0, 24.0], [44.0, 4.0, 24.0, 24.0]);
         let logo = [0.0, 32.0, 80.0, 40.0];
+        let (l, r) = (logo[0], logo[0] + logo[2]);
+        let mut known = Vec::new();
+        let pair = back_forward(&[[0.0, 0.0, 32.0, 32.0], back, fwd], l, r).unwrap();
+        merge_pair(&mut known, pair);
         let at = read_all_place(&known, &logo, 32.0);
-        // Back pointed at: only it (or its bigger backdrop) is laid out.
-        merge_row(&mut known, &[back]);
-        merge_row(&mut known, &[[10.0, 2.0, 28.0, 28.0]]);
-        merge_row(&mut known, &[logo_left]);
-        assert_eq!(known, vec![logo_left, back, fwd]);
+        assert_eq!(at, Some([76.0, 4.0, 24.0, 24.0]));
+        // What Discord laid out of the top bar while servers and DMs were
+        // switched (from a log): none of it is a back/forward pair.
+        let frames: [&[Bounds]; 5] = [
+            &[[20.0, 32.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0]],
+            &[[8.0, 0.0, 32.0, 32.0], [44.0, 4.0, 24.0, 24.0]],
+            &[[20.0, 32.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0], [61.0, 44.0, 16.0, 16.0]],
+            &[[20.0, 10.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0], [61.0, 55.0, 16.0, 16.0]],
+            &[back],
+        ];
+        for f in frames {
+            if let Some(p) = back_forward(f, l, r) {
+                merge_pair(&mut known, p);
+            }
+        }
+        assert_eq!(known, vec![back, fwd]);
         assert_eq!(read_all_place(&known, &logo, 32.0), at);
-        // A whole row that moved is taken as it is.
-        let moved = [[0.0, 0.0, 32.0, 32.0], [12.0, 6.0, 24.0, 24.0], [44.0, 6.0, 24.0, 24.0]];
-        merge_row(&mut known, &moved);
+        // The icons inside the buttons are a pair too, but not the buttons.
+        merge_pair(&mut known, [[16.0, 8.0, 16.0, 16.0], [48.0, 8.0, 16.0, 16.0]]);
+        assert_eq!(known, vec![back, fwd]);
+        // A pair that moved is taken as it is.
+        let moved = [[12.0, 6.0, 24.0, 24.0], [44.0, 6.0, 24.0, 24.0]];
+        merge_pair(&mut known, moved);
         assert_eq!(known, moved.to_vec());
         // A backdrop near the arrows doesn't change the spacing.
         let with_backdrop = [[8.0, 0.0, 32.0, 32.0], back, fwd];
         assert_eq!(read_all_place(&with_backdrop, &logo, 32.0), at);
+        // A logo seen far down (a scrolled rail) doesn't drag the default
+        // place out of the top bar.
+        let r = read_all_place(&[], &[0.0, 483.0, 80.0, 50.0], 483.0).unwrap();
+        assert!(r[1] + r[3] <= TOP_BAR);
     }
 
     #[test]

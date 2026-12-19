@@ -148,9 +148,45 @@ impl Canvas {
     /// Line segments `segs` (`[x0, y0, x1, y1]`), `width` thick with round
     /// ends, anti-aliased, in `c` (where they cross is painted once).
     fn strokes(&mut self, segs: &[[f32; 4]], width: f32, c: Rgba) {
+        for (i, cover) in self.stroke_cover(segs, width) {
+            self.blend(i, c, cover);
+        }
+    }
+
+    /// Takes away what [`Canvas::strokes`] would paint (makes it clear).
+    fn cut_strokes(&mut self, segs: &[[f32; 4]], width: f32) {
+        for (i, cover) in self.stroke_cover(segs, width) {
+            self.cut(i, cover);
+        }
+    }
+
+    /// Takes away a rounded rectangle (makes it clear).
+    fn cut_round_rect(&mut self, r: [f32; 4], radius: f32) {
+        let (x0, y0, x1, y1) = bbox(self, r, 1.0);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let d = sdf(r, radius, x as f32 + 0.5, y as f32 + 0.5);
+                self.cut((y * self.w + x) as usize, (0.5 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+
+    /// Clears pixel `i` by `a` (0..=1).
+    fn cut(&mut self, i: usize, a: f32) {
+        if a > 0.0 {
+            let keep = 1.0 - a.min(1.0);
+            for v in &mut self.px[i] {
+                *v = (*v as f32 * keep).round() as u8;
+            }
+        }
+    }
+
+    /// The pixels segments `segs`, `width` thick, cover, and by how much.
+    fn stroke_cover(&self, segs: &[[f32; 4]], width: f32) -> Vec<(usize, f32)> {
         let r = width / 2.0;
+        let mut out = Vec::new();
         if segs.is_empty() {
-            return;
+            return out;
         }
         let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
         for s in segs {
@@ -173,10 +209,11 @@ impl Canvas {
                     .fold(f32::MAX, f32::min);
                 let cover = (r - d + 0.5).clamp(0.0, 1.0);
                 if cover > 0.0 {
-                    self.blend((y * self.w + x) as usize, c, cover);
+                    out.push(((y * self.w + x) as usize, cover));
                 }
             }
         }
+        out
     }
 
     /// `text`, centred in the canvas, in `face` at `size` pixels.
@@ -713,6 +750,8 @@ fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) 
 
 const UI_FONT: &str = "Segoe UI";
 const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
+/// Segoe's "Ringer" (a bell), under Read All's check.
+const BELL: &str = "\u{EA8F}";
 /// Segoe's "Hide" (an eye, crossed out) and "View" (an eye).
 const EYE_CROSSED: &str = "\u{ED1A}";
 const EYE: &str = "\u{E890}";
@@ -727,7 +766,7 @@ fn icon_font() -> &'static str {
     })
 }
 
-/// Read All: a double check mark, in the gray of the top bar's own
+/// Read All: a bell with a check, in the gray of the top bar's own
 /// buttons; on blurple when pointed at, green when done, red if it failed.
 fn draw_read_all(l: &Look) -> Canvas {
     let mut c = Canvas::new(l.w, l.h);
@@ -747,20 +786,27 @@ fn draw_read_all(l: &Look) -> Canvas {
         (None, 1) => MUTED,
         (None, _) => ICON,
     };
-    // Two check marks, the second over the first (on a 24-unit grid).
-    let m = w.min(h) * 0.86;
-    let u = m / 24.0;
-    let (ox, oy) = ((w - m) / 2.0, (h - m) / 2.0 + 0.5 * u);
-    let seg = |a: [f32; 4]| [ox + a[0] * u, oy + a[1] * u, ox + a[2] * u, oy + a[3] * u];
-    let segs = [
-        // The back one: its long arm starts past the front one's short arm.
-        seg([2.0, 12.5, 6.5, 17.0]),
-        seg([10.9, 12.6, 16.0, 7.5]),
-        // The front one.
-        seg([8.0, 12.5, 12.5, 17.0]),
-        seg([12.5, 17.0, 22.0, 7.5]),
-    ];
-    c.strokes(&segs, (2.6 * u).max(1.5), ink);
+    // A bell with a check mark in a badge at its lower right, drawn on its
+    // own (the badge's gap is cut out of the bell, not the background).
+    let mut icon = Canvas::new(l.w, l.h);
+    let m = w.min(h);
+    let size = (m * 0.66).round() as i32;
+    let shift = (m * 0.06).round() as i32;
+    icon.text_in(BELL, icon_font(), size, 400, [-shift, -shift, l.w, l.h], CENTRED, ink);
+    let d = m * 0.44;
+    let (bx, by) = (w / 2.0 + m * 0.5 - d - m * 0.02, h / 2.0 + m * 0.5 - d - m * 0.02);
+    let gap = (1.3 * scale).max(m * 0.06);
+    icon.cut_round_rect([bx - gap, by - gap, d + 2.0 * gap, d + 2.0 * gap], d / 2.0 + gap);
+    icon.round_rect([bx, by, d, d], d / 2.0, ink);
+    let u = d / 12.0;
+    icon.cut_strokes(
+        &[
+            [bx + 3.4 * u, by + 6.2 * u, bx + 5.3 * u, by + 8.1 * u],
+            [bx + 5.3 * u, by + 8.1 * u, bx + 8.8 * u, by + 4.3 * u],
+        ],
+        (1.7 * u).max(1.2),
+    );
+    c.over(&icon, 0, 1.0, 0..l.h);
     c
 }
 
@@ -1043,14 +1089,14 @@ mod tests {
             let px = |v: f32| (v * scale).round() as i32;
             {
                 for (state, hover) in [(0, false), (0, true), (2, false), (3, false)] {
-                    let mut col = Canvas::new(px(80.0), px(80.0));
+                    let mut col = Canvas::new(px(108.0), px(80.0));
                     col.round_rect([0.0, 0.0, col.w as f32, col.h as f32], 0.0, rail);
                     // The logo under the top bar, and back / forward.
                     let s40 = px(40.0) as f32;
                     col.round_rect([px(20.0) as f32, px(32.0) as f32, s40, s40], px(14.0) as f32, BLURPLE);
-                    let bw = px(20.0);
-                    for (x0, dir) in [(px(36.0), -1.0_f32), (px(58.0), 1.0)] {
-                        let (cx, cy, a) = (x0 as f32 + bw as f32 / 2.0, px(6.0) as f32 + bw as f32 / 2.0, 4.0 * scale);
+                    let bw = px(24.0);
+                    for (x0, dir) in [(px(12.0), -1.0_f32), (px(44.0), 1.0)] {
+                        let (cx, cy, a) = (x0 as f32 + bw as f32 / 2.0, px(4.0) as f32 + bw as f32 / 2.0, 4.0 * scale);
                         col.strokes(
                             &[
                                 [cx - a * 1.4, cy, cx + a * 1.4, cy],
@@ -1071,7 +1117,7 @@ mod tests {
                         state,
                         text: String::new(),
                     });
-                    let (x0, y0) = (px(14.0), px(6.0));
+                    let (x0, y0) = (px(76.0), px(4.0));
                     for y in 0..h {
                         for x in 0..w {
                             let p = chip.px[(y * w + x) as usize];
@@ -1123,3 +1169,4 @@ mod tests {
         std::fs::write(out, bmp).unwrap();
     }
 }
+

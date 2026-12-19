@@ -238,8 +238,8 @@ switched off.
     text's pointer and length from the field writer it calls. While it's on,
     a toggle next to the composer's gift/GIF/sticker/emoji buttons switches
     it off and on (remembered in `settings.json` as `anonymise_paused`).
-  - `read-all-button`: a double-check button in the top bar, left of back
-    and forward (over the server rail), marks every server read with Discord's own `guild_rail_view::ops::mark_guilds_read`
+  - `read-all-button`: a bell button in the top bar, right of back and
+    forward (over the server rail), marks every server read with Discord's own `guild_rail_view::ops::mark_guilds_read`
     (behind a folder's "Mark As Read"): found from the name of the task it
     starts, its arguments from Discord's UI context (`{app, workspace id}`,
     learnt by hooking the `cx → workspace` helper the folder menu calls
@@ -254,8 +254,9 @@ switched off.
     `RailTileView`, …; the highest item is the logo) are found like the
     settings views, and while a button is shown every `layout_bounds`
     answer is seen. The toggle goes left of the composer's row of small
-    square buttons; Read All left of the top bar's small square buttons
-    above the rail, their size and spacing. The welcome tour's card is the
+    square buttons; Read All right of the top bar's back and forward buttons
+    (two buttons the same size, side by side, above the rail), their size
+    and spacing, held where it is while Discord lays out bits of the bar. The welcome tour's card is the
     same kind of window, drawn with GDI.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,

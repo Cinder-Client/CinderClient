@@ -79,7 +79,7 @@ INCLUDED PLUGINS (all start switched off)
   of the message box turns it off and on (blue crossed eye = random names).
 
 
-* Read All Notifications - a double-check button at the top left, next to
+* Read All Notifications - a bell button at the top left, next to
   the back and forward arrows: one click marks every server read.
 
 

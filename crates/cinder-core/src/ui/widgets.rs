@@ -604,7 +604,7 @@ pub enum Icon {
     Keyboard,
     Chat,
     Check,
-    DoubleCheck,
+    Bell,
     Lock,
     Puzzle,
     Palette,
@@ -626,7 +626,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "anonymise-file-names" => Icon::FileName,
         "invisible-typing" => Icon::Keyboard,
         "message-logger" => Icon::Chat,
-        "read-all-notifications" => Icon::DoubleCheck,
+        "read-all-notifications" => Icon::Bell,
         "show-hidden-channels" => Icon::Lock,
         _ => Icon::Puzzle,
     }
@@ -670,10 +670,23 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(5.0, 8.5), (9.0, 8.5)]);
         }
         Icon::Check => line(&[(2.5, 8.5), (6.0, 12.0), (13.5, 4.0)]),
-        Icon::DoubleCheck => {
-            line(&[(0.8, 8.5), (3.8, 11.5)]);
-            line(&[(7.3, 8.0), (10.8, 4.5)]);
-            line(&[(5.0, 8.5), (8.0, 11.5), (15.2, 4.3)]);
+        Icon::Bell => {
+            // A bell (its dome, sides and rim, the clapper under it), with a
+            // check mark in it.
+            let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
+                (0..=12)
+                    .map(|i| {
+                        let a = (from + (to - from) * i as f32 / 12.0).to_radians();
+                        (cx + r * a.cos(), cy + r * a.sin())
+                    })
+                    .collect()
+            };
+            let mut body = vec![(2.5, 12.0), (4.0, 10.5)];
+            body.extend(arc(8.0, 6.5, 4.0, 180.0, 360.0));
+            body.extend([(12.0, 10.5), (13.5, 12.0), (2.5, 12.0)]);
+            line(&body);
+            line(&arc(8.0, 12.0, 1.8, 0.0, 180.0));
+            line(&[(6.0, 7.4), (7.4, 8.8), (10.1, 6.0)]);
         }
         Icon::Lock => {
             rect(2.5, 7.0, 11.0, 7.5, 2.0);
