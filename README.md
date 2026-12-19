@@ -34,7 +34,6 @@
 
 ## About
 
-=======
 Cinder is a client mod for **Discord Phoenix**, Discord's new native desktop
 app. It works in the spirit of [Vencord](https://github.com/Vendicated/Vencord),
 but Phoenix gives it nothing to patch in JavaScript.
