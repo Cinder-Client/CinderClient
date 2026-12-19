@@ -5,7 +5,17 @@ $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $assets = Join-Path $root "crates\cinder-launcher\assets"
-$src = [System.Drawing.Bitmap]::FromFile((Join-Path $assets "cinder.png"))
+$orig = [System.Drawing.Bitmap]::FromFile((Join-Path $assets "cinder.png"))
+# a big source gets scaled down first, a per pixel scan of 5120x5120 takes ages
+$work = [Math]::Min(1024, $orig.Width)
+$src = New-Object System.Drawing.Bitmap $work, $work, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+$g = [System.Drawing.Graphics]::FromImage($src)
+$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+$g.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+$g.Clear([System.Drawing.Color]::Transparent)
+$g.DrawImage($orig, 0, 0, $work, $work)
+$g.Dispose()
+$orig.Dispose()
 
 # bounds of the non transparent pixels
 $minX = $src.Width; $minY = $src.Height; $maxX = -1; $maxY = -1

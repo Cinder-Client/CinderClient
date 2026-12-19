@@ -13,12 +13,13 @@ pub const SIZE: [f32; 2] = [420.0, 340.0];
 /// how long "discord is starting" stays up
 const DONE_LINGER: Duration = Duration::from_millis(1600);
 
-const BG: Color32 = Color32::from_rgb(0x1a, 0x17, 0x19);
-const EMBER: Color32 = Color32::from_rgb(0xff, 0x55, 0x1f);
-const AMBER: Color32 = Color32::from_rgb(0xff, 0xb0, 0x38);
+const BG: Color32 = Color32::from_rgb(0x17, 0x16, 0x1b);
+// the logo's red and coral
+const RED: Color32 = Color32::from_rgb(0xe2, 0x45, 0x3a);
+const CORAL: Color32 = Color32::from_rgb(0xff, 0x7a, 0x5c);
 const TEXT: Color32 = Color32::from_rgb(0xf3, 0xee, 0xec);
-const MUTED: Color32 = Color32::from_rgb(0xa6, 0x9c, 0x9c);
-const TRACK: Color32 = Color32::from_rgb(0x2e, 0x29, 0x2b);
+const MUTED: Color32 = Color32::from_rgb(0xa3, 0x9f, 0xab);
+const TRACK: Color32 = Color32::from_rgb(0x2b, 0x29, 0x31);
 const ERROR: Color32 = Color32::from_rgb(0xff, 0x7a, 0x66);
 
 /// what a click asked for
@@ -102,7 +103,7 @@ impl View {
                         );
                     }
                     None => {
-                        p.rect_filled(logo.shrink(10.0), 18, EMBER);
+                        p.rect_filled(logo.shrink(10.0), 18, RED);
                     }
                 }
 
@@ -222,11 +223,11 @@ fn elide(s: &str, max: usize) -> String {
     }
 }
 
-/// soft ember glow from the top, slowly breathing
+/// soft red glow from the top, slowly breathing
 fn glow(p: &egui::Painter, center: egui::Pos2, radius: egui::Vec2, t: f32) {
     let alpha = 46.0 + 10.0 * (t * 0.9).sin();
     let mut mesh = egui::Mesh::default();
-    let inner = Color32::from_rgba_unmultiplied(0xff, 0x55, 0x1f, alpha as u8);
+    let inner = Color32::from_rgba_unmultiplied(0xff, 0x6a, 0x4d, alpha as u8);
     mesh.colored_vertex(center, inner);
     const N: u32 = 64;
     for i in 0..=N {
@@ -242,7 +243,7 @@ fn glow(p: &egui::Painter, center: egui::Pos2, radius: egui::Vec2, t: f32) {
     p.add(egui::Shape::mesh(mesh));
 }
 
-/// ember to amber, or a sliding piece while there's no number yet
+/// red to coral, or a sliding piece while there's no number yet
 fn progress_bar(p: &egui::Painter, r: Rect, value: Option<f32>, t: f32) {
     p.rect_filled(r, 3, TRACK);
     let (from, to) = match value {
@@ -262,16 +263,16 @@ fn progress_bar(p: &egui::Painter, r: Rect, value: Option<f32>, t: f32) {
         pos2(inner.left() + inner.width() * to, r.bottom()),
     );
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(fill.left_top(), EMBER);
-    mesh.colored_vertex(fill.right_top(), AMBER);
-    mesh.colored_vertex(fill.right_bottom(), AMBER);
-    mesh.colored_vertex(fill.left_bottom(), EMBER);
+    mesh.colored_vertex(fill.left_top(), RED);
+    mesh.colored_vertex(fill.right_top(), CORAL);
+    mesh.colored_vertex(fill.right_bottom(), CORAL);
+    mesh.colored_vertex(fill.left_bottom(), RED);
     mesh.add_triangle(0, 1, 2);
     mesh.add_triangle(0, 2, 3);
     p.add(egui::Shape::mesh(mesh));
     // round the ends
-    p.circle_filled(pos2(fill.left(), fill.center().y), 3.0, EMBER);
-    p.circle_filled(pos2(fill.right(), fill.center().y), 3.0, AMBER);
+    p.circle_filled(pos2(fill.left(), fill.center().y), 3.0, RED);
+    p.circle_filled(pos2(fill.right(), fill.center().y), 3.0, CORAL);
 }
 
 fn button(ui: &egui::Ui, p: &egui::Painter, r: Rect, label: &str, primary: bool) -> bool {
@@ -279,9 +280,9 @@ fn button(ui: &egui::Ui, p: &egui::Painter, r: Rect, label: &str, primary: bool)
     let hover = resp.hovered();
     if primary {
         let c = if hover {
-            Color32::from_rgb(0xff, 0x6a, 0x38)
+            Color32::from_rgb(0xef, 0x58, 0x4b)
         } else {
-            EMBER
+            RED
         };
         p.rect_filled(r, 8, c);
     } else {
