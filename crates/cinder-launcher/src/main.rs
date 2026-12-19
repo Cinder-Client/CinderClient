@@ -6,11 +6,19 @@
 //!   3. QueueUserAPC(LoadLibraryW, main thread, remote path)
 //!   4. ResumeThread, the apc fires early in thread init before phoenix's own code
 //!
-//! nothing ever gets copied into discord's folder, the dll loads from next to the launcher
+//! nothing ever gets copied into discord's folder, the dll loads from
+//! %LocalAppData%\Cinder\bin (or next to the launcher for dev builds)
+//!
+//! it's a windows app, not a console one: a small window shows what it's doing. started
+//! from a terminal it still prints there
+
+#![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod find_phoenix;
+mod report;
 mod running;
 mod update;
+mod window;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -35,7 +43,7 @@ struct Cli {
     #[arg(long)]
     target: Option<PathBuf>,
 
-    /// Path to the Cinder DLL (defaults to cinder.dll next to this launcher). Turns off updates
+    /// Path to the Cinder DLL (defaults to the installed one). Turns off updates
     #[arg(long)]
     core: Option<PathBuf>,
 
@@ -58,56 +66,99 @@ struct Cli {
     /// Launch even if Phoenix is already running, without closing it first
     #[arg(long)]
     force: bool,
+
+    /// No window, output only goes to the console
+    #[arg(long)]
+    no_window: bool,
 }
 
 /// long enough for a hand-off to a running copy or the electron fallback to exit
 const ALIVE_CHECK: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn main() {
-    if let Err(e) = run() {
-        eprintln!("Error: {e:#}");
-        pause_if_double_clicked();
-        std::process::exit(1);
-    }
-}
-
-/// started by double click (alone in its console): keep the window open to read it
-fn pause_if_double_clicked() {
-    use windows_sys::Win32::System::Console::GetConsoleProcessList;
-    let mut ids = [0u32; 4];
-    let n = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
-    if n == 1 {
-        eprintln!("\nPress Enter to close this window.");
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
-    }
-}
-
-fn run() -> Result<()> {
+    attach_console();
     let cli = Cli::parse();
-    if let Some(pid) = cli.updated_from {
-        update::finish_self_update(pid);
+    if cli.no_window || cli.smoke_test {
+        let r = run(cli);
+        report::finish(&r);
+        if r.is_err() {
+            std::process::exit(1);
+        }
+        return;
     }
+    let worker = std::thread::spawn(move || {
+        let r = run(cli);
+        report::finish(&r);
+        r.is_ok()
+    });
+    let shown = window::show();
+    // closing the window never stops a launch halfway, it just finishes without it
+    let ok = worker.join().unwrap_or(false);
+    if !ok && matches!(shown, window::Shown::Not) {
+        let msg = match report::get().end {
+            Some(report::End::Failed(m)) => m,
+            _ => "Cinder's launcher stopped unexpectedly.".into(),
+        };
+        window::message_box(&msg);
+    }
+    std::process::exit(if ok { 0 } else { 1 });
+}
+
+/// started from a terminal: print there. a double click has no console, that's fine
+fn attach_console() {
+    use windows_sys::Win32::System::Console::{
+        AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
+    };
+    unsafe {
+        // already has somewhere to write (a pipe, a console app build)
+        if !GetStdHandle(STD_OUTPUT_HANDLE).is_null() {
+            return;
+        }
+        AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
+fn run(cli: Cli) -> Result<()> {
     let exe = std::env::current_exe().context("finding my own path")?;
     let dir = exe.parent().context("finding my folder")?.to_path_buf();
-    let updates = cli.core.is_none()
-        && !cli.no_update
-        && !cli.smoke_test
-        && std::env::var_os("CINDER_NO_UPDATE").is_none()
-        && !update::is_dev_build(&exe);
-    // may not return: a newer injector takes over
-    let pending = if updates {
-        update::check(&dir, cli.updated_from.is_some())
+    let bin = update::bin_dir().unwrap_or_else(|| dir.clone());
+    if let Some(pid) = cli.updated_from {
+        update::finish_self_update(pid, &bin, &exe);
+    }
+    let dev = update::is_dev_build(&exe);
+    let off = if cli.core.is_some() {
+        Some("--core was given")
+    } else if cli.no_update {
+        Some("--no-update was given")
+    } else if cli.smoke_test {
+        Some("smoke test")
+    } else if std::env::var_os("CINDER_NO_UPDATE").is_some() {
+        Some("CINDER_NO_UPDATE is set")
+    } else if dev {
+        Some("this copy runs from cargo's target folder")
     } else {
         None
+    };
+    if let Some(why) = off {
+        report::log(&format!("update : off, {why}"));
+    }
+    let updates = off.is_none();
+    if !dev {
+        update::move_old_install(&dir, &bin);
+    }
+    // may not return: a newer injector takes over
+    let (pending, problem) = if updates {
+        let c = update::check(&bin, &exe, cli.updated_from.is_some());
+        (c.pending, c.problem)
+    } else {
+        (None, None)
     };
     install_bundled_plugins();
 
     let target = match cli.target {
         Some(t) => t,
-        None => {
-            find_phoenix::find().context("auto-detecting Phoenix (pass --target to override)")?
-        }
+        None => find_phoenix::find()
+            .context("couldn't find Discord's new desktop app (--target points at it)")?,
     };
     if !target.is_file() {
         bail!("target does not exist: {}", target.display());
@@ -115,13 +166,14 @@ fn run() -> Result<()> {
 
     let mut core = match cli.core {
         Some(c) => c,
-        None => default_core_path(&dir),
+        None => default_core_path(&bin, &dir, dev),
     };
     if !core.is_file() && pending.is_none() {
         if updates {
             bail!(
-                "Cinder's DLL isn't installed yet and the update server couldn't be reached. \
-                 Check the internet connection and start Cinder again."
+                "Cinder isn't installed yet and couldn't be downloaded{}.\nCheck the internet \
+                 connection and try again.",
+                problem.map(|p| format!(": {p}")).unwrap_or_default()
             );
         }
         bail!(
@@ -130,14 +182,14 @@ fn run() -> Result<()> {
         );
     }
 
-    println!("target : {}", target.display());
-    println!("core   : {}", core.display());
+    report::log(&format!("target : {}", target.display()));
+    report::log(&format!("core   : {}", core.display()));
 
     let multi_instance = cli.passthrough.iter().any(|a| a == "--multi-instance");
     if !cli.force && !multi_instance {
         let running = running::running_phoenix(&target);
         if !running.is_empty() {
-            println!("Discord is already running. Shutting it down and relaunching with Cinder...");
+            report::step("Closing Discord");
             running::shut_down(&running, &target).map_err(anyhow::Error::msg)?;
             // closed on purpose, not a crash as far as the safety switches go
             let pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
@@ -146,24 +198,32 @@ fn run() -> Result<()> {
             {
                 running::forget_crash_markers(&root, &pids);
             }
-            println!("Discord closed.");
+            report::log("Discord closed.");
         }
     }
 
     // discord is closed by now, so the old dll isn't held
     if let Some(p) = &pending {
-        match update::install_dll(&dir, p) {
+        report::step("Installing the update");
+        match update::install_dll(&bin, p) {
             Ok(path) => {
-                println!("update : now on Cinder DLL {}", p.version.label());
+                report::log(&format!("update : now on Cinder DLL {}", p.version.label()));
                 core = path;
             }
-            Err(e) if core.is_file() => println!("update : {e}, starting with the old DLL"),
+            Err(e) if core.is_file() => {
+                report::log(&format!("update : {e}, starting with the old DLL"))
+            }
             Err(e) => bail!("{e}"),
         }
     }
 
+    report::step("Starting Discord");
+    report::clear_notes();
     let pi = launch_suspended(&target, &cli.passthrough)?;
-    println!("spawned Phoenix suspended (pid {})", pi.dwProcessId);
+    report::log(&format!(
+        "spawned Phoenix suspended (pid {})",
+        pi.dwProcessId
+    ));
 
     // from here on any failure kills the suspended process, never leave a half-injected phoenix
     let guard = ProcGuard(pi.hProcess);
@@ -182,8 +242,8 @@ fn run() -> Result<()> {
         close(pi.hThread);
         bail!("ResumeThread failed");
     }
-    println!("resumed; Cinder injected via APC");
-    println!("check the log at %LocalAppData%\\Cinder\\logs\\cinder-core.log");
+    report::log("resumed; Cinder injected via APC");
+    report::log("check the log at %LocalAppData%\\Cinder\\logs\\cinder-core.log");
 
     guard.release(); // success: let Phoenix keep running
     close(pi.hThread);
@@ -192,10 +252,10 @@ fn run() -> Result<()> {
     let alive = process_alive(pi.hProcess);
 
     if cli.smoke_test {
-        println!(
+        report::log(&format!(
             "smoke-test: process alive after {}s = {alive}",
             ALIVE_CHECK.as_secs()
-        );
+        ));
         unsafe { TerminateProcess(pi.hProcess, 0) };
         close(pi.hProcess);
         if !alive {
@@ -216,7 +276,10 @@ fn run() -> Result<()> {
             ALIVE_CHECK.as_secs()
         );
     }
-    println!("Phoenix still running after {}s", ALIVE_CHECK.as_secs());
+    report::log(&format!(
+        "Phoenix still running after {}s",
+        ALIVE_CHECK.as_secs()
+    ));
 
     Ok(())
 }
@@ -331,7 +394,9 @@ fn install_bundled_plugins() {
         std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Cinder").join("plugins"));
     if let (Some(src), Some(dst)) = (src, dst) {
         for id in install_plugins(&src, &dst) {
-            println!("plugin : installed {id} (switch it on in Cinder's Plugins page)");
+            report::log(&format!(
+                "plugin : installed {id} (switch it on in Cinder's Plugins page)"
+            ));
         }
     }
 }
@@ -365,15 +430,18 @@ fn install_plugins(src: &std::path::Path, dst: &std::path::Path) -> Vec<String> 
     installed
 }
 
-/// cinder.dll as installed and updated, cinder_core.dll as cargo builds it
-fn default_core_path(dir: &std::path::Path) -> PathBuf {
-    let installed = dir.join(update::DLL_NAME);
+/// dev builds: cinder_core.dll as cargo builds it. otherwise the installed one in bin,
+/// then whatever sits next to the exe (the zip package)
+fn default_core_path(bin: &std::path::Path, dir: &std::path::Path, dev: bool) -> PathBuf {
     let built = dir.join("cinder_core.dll");
-    if !installed.is_file() && built.is_file() {
-        built
-    } else {
-        installed
+    if dev && built.is_file() {
+        return built;
     }
+    let installed = bin.join(update::DLL_NAME);
+    [installed.clone(), dir.join(update::DLL_NAME), built]
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or(installed)
 }
 
 fn process_alive(h: HANDLE) -> bool {

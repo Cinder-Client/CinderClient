@@ -109,6 +109,15 @@ fn failed(what: &str) -> String {
 
 /// GET with a size cap. redirects get followed, never from https down to http
 pub fn get(url: &str, max: usize) -> Result<Response, String> {
+    get_with(url, max, &mut |_| {})
+}
+
+/// same, telling `progress` how many bytes are in so far
+pub fn get_with(
+    url: &str,
+    max: usize,
+    progress: &mut dyn FnMut(usize),
+) -> Result<Response, String> {
     let u = Url::parse(url)?;
     let agent = wide(concat!("Cinder-Injector/", env!("CARGO_PKG_VERSION")));
     unsafe {
@@ -205,6 +214,7 @@ pub fn get(url: &str, max: usize) -> Result<Response, String> {
                 return Err(failed("downloading"));
             }
             body.truncate(start + read as usize);
+            progress(body.len());
         }
         Ok(Response {
             status,

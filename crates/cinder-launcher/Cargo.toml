@@ -22,6 +22,12 @@ clap.workspace = true
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
+# the window (same versions cinder-core builds)
+eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts"] }
+raw-window-handle = "0.6"
+
+[dev-dependencies]
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
 
 [dependencies.windows-sys]
 workspace = true
@@ -35,4 +41,7 @@ features = [
     "Win32_Security",
     "Win32_System_Console",
     "Win32_Networking_WinHttp",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
 ]

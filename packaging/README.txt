@@ -16,9 +16,9 @@ READ THIS FIRST
   working until Cinder is updated. When that happens, the feature simply
   switches itself off; Discord keeps working normally.
 * Cinder updates itself: each time the launcher starts it checks
-  cinderclient.xyz and downloads a newer version if there is one. Your
-  plugins, themes and settings are kept. To skip the check, start it with
-  --no-update.
+  cinderclient.xyz and downloads a newer version if there is one. The
+  downloaded files live in %LocalAppData%\Cinder\bin. Your plugins, themes
+  and settings are kept. To skip the check, start it with --no-update.
 * Windows may warn you the first time you open cinder-launcher.exe, because
   it isn't signed. Click "More info", then "Run anyway". Some antivirus
   programs flag tools that load code into other programs; that's what
@@ -29,7 +29,8 @@ INSTALL
 -------
 1. Unzip this folder anywhere you like, for example on your Desktop or in
    Documents. Don't put it inside Discord's own folder.
-2. Double-click cinder-launcher.exe. Discord starts with Cinder in it.
+2. Double-click cinder-launcher.exe. A small Cinder window shows what it's
+   doing, then Discord starts with Cinder in it.
    If Discord is already running (also in the tray), the launcher closes
    it and starts it again with Cinder.
 3. The first time, a short tour shows you around. You can see it again

@@ -23,7 +23,6 @@ pub struct Release {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Change {
-    pub version: String,
     pub changelog: String,
 }
 
@@ -173,7 +172,12 @@ pub fn verify(rel: &Release, want: Kind, r: &http::Response) -> Result<(), Strin
 }
 
 /// downloads one release and checks it. nothing is written to disk here
-pub fn download(base: &str, rel: &Release, want: Kind) -> Result<Vec<u8>, String> {
+pub fn download(
+    base: &str,
+    rel: &Release,
+    want: Kind,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<Vec<u8>, String> {
     let component = if want == Kind::Exe { "injector" } else { "dll" };
     if rel.component != component {
         return Err(format!(
@@ -195,7 +199,8 @@ pub fn download(base: &str, rel: &Release, want: Kind) -> Result<Vec<u8>, String
         return Err("the download address isn't on the update server".into());
     }
     let url = format!("{}{}", Url::parse(base)?.origin(), rel.download_path);
-    let r = http::get(&url, MAX_FILE)?;
+    let total = rel.size;
+    let r = http::get_with(&url, MAX_FILE, &mut |n| progress(n as u64, total))?;
     verify(rel, want, &r)?;
     Ok(r.body)
 }
@@ -333,10 +338,10 @@ mod tests {
         );
         let mut far = rel.clone();
         far.download_path = "//evil.example/x".into();
-        assert!(download(BASE, &far, Kind::Dll)
+        assert!(download(BASE, &far, Kind::Dll, &mut |_, _| {})
             .unwrap_err()
             .contains("isn't on the update server"));
-        assert!(download(BASE, &rel, Kind::Exe)
+        assert!(download(BASE, &rel, Kind::Exe, &mut |_, _| {})
             .unwrap_err()
             .contains("expected a injector"));
     }

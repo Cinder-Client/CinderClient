@@ -385,11 +385,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "eframe",
  "embed-resource",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "sha2",
  "windows-sys 0.59.0",
+ "winit",
 ]
 
 [[package]]
