@@ -13,6 +13,7 @@
 
 mod app;
 mod style;
+mod theme_builder;
 mod widgets;
 
 pub(crate) use app::SettingsApp;

@@ -55,6 +55,10 @@ pub struct SettingsApp {
     query: String,
     filter: Filter,
     show_format: bool,
+    /// the theme builder replaces the themes page while open
+    builder: Option<super::theme_builder::Builder>,
+    /// builder preview switch in flight
+    preview_pending: Option<Receiver<LiveOutcome>>,
 }
 
 type LiveOutcome = Result<crate::themes::LiveResult, String>;
@@ -79,6 +83,8 @@ impl SettingsApp {
             query: String::new(),
             filter: Filter::All,
             show_format: false,
+            builder: None,
+            preview_pending: None,
         }
     }
 
@@ -1114,6 +1120,10 @@ impl SettingsApp {
     // themes
 
     fn themes_page(&mut self, ui: &mut egui::Ui) {
+        if self.builder.is_some() {
+            self.builder_page(ui);
+            return;
+        }
         let (mut open, mut refresh) = (false, false);
         w::page_header(
             ui,
@@ -1158,10 +1168,13 @@ impl SettingsApp {
             cards.push((t, selected.as_deref() == Some(t.id.as_str()), !busy));
         }
         let mut clicked = None;
+        let mut edit = None;
         grid(ui, cards.len(), 250.0, THEME_CARD_H, |ui, i, rect| {
             let (t, sel, enabled) = cards[i];
-            if theme_card(ui, rect, t, sel, enabled) {
-                clicked = Some(i);
+            match theme_card(ui, rect, t, sel, enabled) {
+                ThemeClick::Apply => clicked = Some(i),
+                ThemeClick::Edit => edit = Some(t.id.clone()),
+                ThemeClick::None => {}
             }
         });
         if let Some(i) = clicked {
@@ -1186,8 +1199,10 @@ impl SettingsApp {
         let mut create = false;
         grid(ui, cards.len() + 1, 250.0, THEME_CARD_H, |ui, i, rect| {
             if let Some(&(t, sel, enabled)) = cards.get(i) {
-                if theme_card(ui, rect, t, sel, enabled) {
-                    clicked = Some(i);
+                match theme_card(ui, rect, t, sel, enabled) {
+                    ThemeClick::Apply => clicked = Some(i),
+                    ThemeClick::Edit => edit = Some(t.id.clone()),
+                    ThemeClick::None => {}
                 }
             } else {
                 let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
@@ -1195,7 +1210,7 @@ impl SettingsApp {
                     &mut child,
                     rect.size(),
                     "Create a theme",
-                    "Writes an example theme to start from.",
+                    "Pick colours in the theme builder and save it with a name.",
                 )
                 .clicked();
             }
@@ -1204,20 +1219,12 @@ impl SettingsApp {
             selected = Some(self.themes[i].id.clone());
         }
         if create {
-            match crate::paths::themes_dir().map(|d| catalog::write_example_theme(&d)) {
-                Some(Ok(path)) => {
-                    self.message =
-                        Some((format!("Example theme at {}", path.display()), style::OK));
-                    self.rescan();
-                }
-                Some(Err(e)) => {
-                    self.message = Some((
-                        format!("Couldn't write the example theme: {e}"),
-                        style::DANGER,
-                    ))
-                }
-                None => {}
-            }
+            self.open_builder(None);
+            return;
+        }
+        if let Some(id) = edit {
+            self.open_builder(Some(&id));
+            return;
         }
 
         // active theme whose file is gone
@@ -1289,6 +1296,168 @@ impl SettingsApp {
         if toggle {
             self.show_format = !self.show_format;
         }
+    }
+
+    // theme builder
+
+    /// `id`: edit that theme (a copy for built-ins). None: a new one from the active theme
+    fn open_builder(&mut self, id: Option<&str>) {
+        use super::theme_builder::Builder;
+        let dir = crate::paths::themes_dir().unwrap_or_default();
+        let b = match id {
+            Some(id) => match catalog::load_draft(&dir, id) {
+                Ok(mut d) if id.starts_with(crate::themes::builtin::PREFIX) => {
+                    d.name = format!("{} (custom)", d.name);
+                    d.author = None;
+                    Builder::from_draft(&d, None)
+                }
+                Ok(d) => Builder::from_draft(&d, Some(id.to_string())),
+                Err(e) => {
+                    self.message = Some((format!("Couldn't open that theme: {e}"), style::DANGER));
+                    return;
+                }
+            },
+            None => {
+                let base = self
+                    .settings
+                    .active_theme
+                    .as_deref()
+                    .and_then(|a| catalog::load_draft(&dir, a).ok());
+                Builder::new(base.as_ref())
+            }
+        };
+        self.builder = Some(b);
+    }
+
+    fn builder_page(&mut self, ui: &mut egui::Ui) {
+        use super::theme_builder::Action;
+        self.poll_live();
+        self.poll_preview();
+        let busy = self.live_pending.is_some() || self.preview_pending.is_some();
+        let names: Vec<(String, String)> = self
+            .builtins
+            .iter()
+            .map(|t| (t.id.clone(), t.name.clone()))
+            .collect();
+        let Some(b) = self.builder.as_mut() else {
+            return;
+        };
+        match b.show(ui, busy, &names) {
+            Action::None => {}
+            Action::Close => self.close_builder(ui.ctx()),
+            Action::StopPreview => self.restore_theme(ui.ctx()),
+            Action::Preview(spec) => self.start_preview(ui.ctx(), spec),
+            Action::Save => self.save_builder(ui.ctx()),
+            Action::Delete => self.delete_builder(ui.ctx()),
+        }
+    }
+
+    /// back to what settings say, after any preview still running lands
+    fn restore_theme(&mut self, ctx: &egui::Context) {
+        if let Some(rx) = self.preview_pending.take() {
+            let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+        let active = self.settings.active_theme.clone();
+        self.start_live(ctx, active);
+    }
+
+    fn close_builder(&mut self, ctx: &egui::Context) {
+        if let Some(b) = self.builder.take() {
+            if b.previewed {
+                self.restore_theme(ctx);
+            }
+        }
+    }
+
+    fn start_preview(&mut self, ctx: &egui::Context, spec: crate::themes::ThemeSpec) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("cinder-theme-preview".into())
+            .spawn(move || {
+                let result =
+                    crate::breaker::guard("themes.preview", || crate::themes::preview_live(&spec))
+                        .unwrap_or_else(|()| {
+                            Err("Cinder hit an internal error; see the log".into())
+                        });
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            });
+        match spawned {
+            Ok(_) => self.preview_pending = Some(rx),
+            Err(e) => {
+                if let Some(b) = self.builder.as_mut() {
+                    b.fail(format!("Couldn't show it in Discord: {e}"));
+                }
+            }
+        }
+    }
+
+    fn poll_preview(&mut self) {
+        let Some(rx) = &self.preview_pending else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(_)) => self.preview_pending = None,
+            Ok(Err(e)) => {
+                self.preview_pending = None;
+                if let Some(b) = self.builder.as_mut() {
+                    b.fail(format!("Couldn't show it in Discord: {e}"));
+                }
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => self.preview_pending = None,
+        }
+    }
+
+    fn save_builder(&mut self, ctx: &egui::Context) {
+        let Some(dir) = crate::paths::themes_dir() else {
+            return;
+        };
+        let Some(b) = self.builder.as_mut() else {
+            return;
+        };
+        let d = b.draft();
+        match catalog::save_draft(&dir, b.editing.as_deref(), &d) {
+            Ok(stem) => {
+                if let Some(rx) = self.preview_pending.take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(3));
+                }
+                self.builder = None;
+                self.rescan();
+                self.settings.active_theme = Some(stem.clone());
+                self.save();
+                self.start_live(ctx, Some(stem));
+                self.message = Some((format!("Saved \"{}\" and applied it.", d.name), style::OK));
+            }
+            Err(e) => b.fail(format!("Couldn't save the theme: {e}")),
+        }
+    }
+
+    fn delete_builder(&mut self, ctx: &egui::Context) {
+        let Some(dir) = crate::paths::themes_dir() else {
+            return;
+        };
+        let Some(stem) = self.builder.as_ref().and_then(|b| b.editing.clone()) else {
+            return;
+        };
+        if let Err(e) = catalog::delete_theme(&dir, &stem) {
+            if let Some(b) = self.builder.as_mut() {
+                b.fail(format!("Couldn't delete it: {e}"));
+            }
+            return;
+        }
+        let previewed = self.builder.take().is_some_and(|b| b.previewed);
+        let name = self.theme_name(&stem);
+        self.rescan();
+        if self.settings.active_theme.as_deref() == Some(stem.as_str()) {
+            self.settings.active_theme = None;
+            self.save();
+            self.restore_theme(ctx);
+        } else if previewed {
+            self.restore_theme(ctx);
+        }
+        self.message = Some((format!("Deleted \"{name}\"."), style::OK));
     }
 
     /// switch theme on a worker, result picked up in poll_live
@@ -1763,13 +1932,19 @@ fn plugin_card(
 }
 
 /// theme card with a tiny discord in its colours, returns clicked
+enum ThemeClick {
+    None,
+    Apply,
+    Edit,
+}
+
 fn theme_card(
     ui: &mut egui::Ui,
     rect: Rect,
     t: &ThemeEntry,
     selected: bool,
     enabled: bool,
-) -> bool {
+) -> ThemeClick {
     let id = egui::Id::new(("cinder-theme-card", t.id.as_str(), t.builtin));
     let sense = if enabled {
         Sense::click()
@@ -1847,6 +2022,33 @@ fn theme_card(
     let line_y = inner.bottom() - 30.0;
     painter.hline(inner.x_range(), line_y, Stroke::new(1.0_f32, w::border()));
     let fy = inner.bottom() - 10.0;
+    // edit mine, customise a copy of a built-in
+    let mut edit = false;
+    let edit_label = match (t.id.is_empty(), t.builtin) {
+        (true, _) => None,
+        (false, true) => Some("Customise"),
+        (false, false) => Some("Edit"),
+    };
+    if let Some(label) = edit_label {
+        let size = painter
+            .layout_no_wrap(label.into(), w::semibold(13.5), style::text_muted())
+            .size();
+        let er = Rect::from_min_size(
+            pos2(inner.right() - size.x - 8.0, fy - size.y / 2.0 - 4.0),
+            size + vec2(8.0, 8.0),
+        );
+        let r = ui
+            .interact(er, id.with("edit"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let c = if r.hovered() {
+            w::heading_color()
+        } else {
+            style::text_muted()
+        };
+        let g = painter.layout_no_wrap(label.into(), w::semibold(13.5), c);
+        painter.galley(er.min + vec2(4.0, 4.0), g, c);
+        edit = r.clicked();
+    }
     if selected {
         let c = style::OK;
         painter.circle_filled(pos2(inner.left() + 8.0, fy), 8.0, c.gamma_multiply(0.25));
@@ -1881,7 +2083,13 @@ fn theme_card(
             style::text_muted(),
         );
     }
-    enabled && resp.clicked()
+    if edit {
+        ThemeClick::Edit
+    } else if enabled && resp.clicked() {
+        ThemeClick::Apply
+    } else {
+        ThemeClick::None
+    }
 }
 
 /// mini discord: server icons, channel list, a few messages
@@ -2133,7 +2341,7 @@ mod tests {
             frames: u32,
             out: PathBuf,
         }
-        const SHOTS: [(&str, Page, Option<&str>, bool); 5] = [
+        const SHOTS: [(&str, Page, Option<&str>, bool); 8] = [
             ("plugins", Page::Plugins, None, false),
             (
                 "plugin-logger",
@@ -2143,6 +2351,15 @@ mod tests {
             ),
             ("message-log", Page::Plugins, None, true),
             ("themes", Page::Themes, None, false),
+            ("theme-builder", Page::Themes, Some("builder"), false),
+            // zoomed out to see all of it
+            ("theme-builder-all", Page::Themes, Some("builder"), true),
+            (
+                "plugin-relations",
+                Page::Plugins,
+                Some("relations-manager"),
+                false,
+            ),
             ("about", Page::About, None, false),
         ];
         impl eframe::App for Preview {
@@ -2165,8 +2382,23 @@ mod tests {
                 }
                 let (_, page, plugin, log) = SHOTS[self.step];
                 self.app.go_to(page);
-                self.app.plugin_open = plugin.map(String::from);
-                self.app.log_open = log;
+                if plugin == Some("builder") {
+                    if self.app.builder.is_none() {
+                        let mut d = catalog::load_draft(std::path::Path::new("."), "builtin:ember")
+                            .unwrap();
+                        d.name = "Sunset Glow".into();
+                        d.colors.insert("text-link".into(), "#ffb199".into());
+                        let mut b = super::super::theme_builder::Builder::from_draft(&d, None);
+                        b.live = false;
+                        self.app.builder = Some(b);
+                    }
+                } else {
+                    self.app.builder = None;
+                    self.app.plugin_open = plugin.map(String::from);
+                }
+                let zoomed = plugin == Some("builder") && log;
+                ctx.set_zoom_factor(if zoomed { 0.55 } else { 1.0 });
+                self.app.log_open = log && !zoomed;
                 self.app.frame(ctx);
                 self.frames += 1;
                 if self.frames == 30 {

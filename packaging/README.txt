@@ -43,6 +43,10 @@ new "Cinder" section:
 
 * Themes - pick one and Discord recolours right away. Nine are built in;
   light ones turn Discord light even if it's set to dark.
+  Make your own with "Create a theme": pick a background and an accent
+  colour, watch Discord change as you go, give it a name and save it.
+  "Customise" on a built-in theme starts from its colours, "Edit" changes
+  one of yours. Themes are saved in %LocalAppData%\Cinder\themes.
 * Plugins - switch plugins on and off. They start within a few seconds.
 
 You can also press Ctrl+Shift+Comma (the comma key, next to M) in Discord

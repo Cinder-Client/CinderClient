@@ -6,7 +6,7 @@
 //!
 //! broken files still get listed with their problems so it's clear why they do nothing
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -205,13 +205,100 @@ pub const EXAMPLE_THEME: &str = r##"{
   }
 }
 "##;
-pub fn write_example_theme(dir: &Path) -> io::Result<PathBuf> {
-    fs::create_dir_all(dir)?;
-    let path = dir.join("example.json");
-    if !path.exists() {
-        fs::write(&path, EXAMPLE_THEME)?;
+
+// theme builder
+
+/// a theme as the builder edits it, same shape as the files
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ThemeDraft {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<PaletteDraft>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaletteDraft {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f32>,
+}
+
+impl ThemeDraft {
+    pub fn to_json(&self) -> String {
+        let mut s = serde_json::to_string_pretty(self).unwrap_or_else(|_| "{}".into());
+        s.push('\n');
+        s
     }
-    Ok(path)
+}
+
+/// builtin:<id> or a file stem
+pub fn load_draft(dir: &Path, id: &str) -> Result<ThemeDraft, String> {
+    let bytes = match crate::themes::builtin::get(id) {
+        Some(json) => json.as_bytes().to_vec(),
+        None => fs::read(dir.join(format!("{id}.json"))).map_err(|e| e.to_string())?,
+    };
+    serde_json::from_slice(&bytes).map_err(|e| format!("not valid theme JSON: {e}"))
+}
+
+/// file stem from a theme name: lowercase letters, digits and dashes
+pub fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.len() >= 48 {
+            break;
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.is_empty() {
+        "my-theme".into()
+    } else {
+        out
+    }
+}
+
+/// writes the draft. `stem` keeps an existing file, else a free one from the name.
+/// returns the stem
+pub fn save_draft(dir: &Path, stem: Option<&str>, d: &ThemeDraft) -> io::Result<String> {
+    fs::create_dir_all(dir)?;
+    let stem = match stem {
+        Some(s) => s.to_string(),
+        None => {
+            let base = slug(&d.name);
+            let mut s = base.clone();
+            let mut n = 2;
+            while dir.join(format!("{s}.json")).exists() {
+                s = format!("{base}-{n}");
+                n += 1;
+            }
+            s
+        }
+    };
+    let path = dir.join(format!("{stem}.json"));
+    let tmp = dir.join(format!("{stem}.json.tmp"));
+    fs::write(&tmp, d.to_json())?;
+    fs::rename(&tmp, &path)?;
+    Ok(stem)
+}
+
+pub fn delete_theme(dir: &Path, stem: &str) -> io::Result<()> {
+    fs::remove_file(dir.join(format!("{stem}.json")))
 }
 
 // plugins
@@ -430,7 +517,7 @@ mod tests {
     #[test]
     fn scan_finds_json_themes_only() {
         let dir = TempDir::new("themes-scan");
-        write_example_theme(dir.path()).unwrap();
+        fs::write(dir.path().join("example.json"), EXAMPLE_THEME).unwrap();
         fs::write(dir.path().join("notes.txt"), "hi").unwrap();
         fs::write(
             dir.path().join("b.JSON"),
@@ -443,12 +530,48 @@ mod tests {
     }
 
     #[test]
-    fn example_theme_is_not_overwritten() {
-        let dir = TempDir::new("themes-example");
-        let p = dir.path().join("example.json");
-        fs::write(&p, "mine").unwrap();
-        write_example_theme(dir.path()).unwrap();
-        assert_eq!(fs::read_to_string(&p).unwrap(), "mine");
+    fn slugs_are_file_safe() {
+        assert_eq!(slug("  Sunset Glow!! v2 "), "sunset-glow-v2");
+        assert_eq!(slug("Ünïcode ☕"), "n-code");
+        assert_eq!(slug("***"), "my-theme");
+        assert!(slug(&"a".repeat(200)).len() <= 48);
+    }
+
+    #[test]
+    fn drafts_save_load_and_get_free_names() {
+        let dir = TempDir::new("themes-drafts");
+        let d = ThemeDraft {
+            name: "Sunset Glow".into(),
+            author: Some("me".into()),
+            mode: Some("dark".into()),
+            palette: Some(PaletteDraft {
+                tint: Some("#201418".into()),
+                accent: Some("#ff7a59".into()),
+                strength: Some(0.8),
+            }),
+            colors: [("text-link".to_string(), "#ffb199".to_string())].into(),
+            ..ThemeDraft::default()
+        };
+        let a = save_draft(dir.path(), None, &d).unwrap();
+        let b = save_draft(dir.path(), None, &d).unwrap();
+        assert_eq!((a.as_str(), b.as_str()), ("sunset-glow", "sunset-glow-2"));
+        assert_eq!(load_draft(dir.path(), &a).unwrap(), d);
+        // the saved file is a normal theme
+        let t = parse_theme(&a, &fs::read(dir.path().join("sunset-glow.json")).unwrap());
+        assert!(t.problems.is_empty(), "{:?}", t.problems);
+        assert!(t.palette);
+        // editing keeps the file
+        let mut e = d.clone();
+        e.name = "Renamed".into();
+        assert_eq!(save_draft(dir.path(), Some(&a), &e).unwrap(), a);
+        assert_eq!(load_draft(dir.path(), &a).unwrap().name, "Renamed");
+        delete_theme(dir.path(), &b).unwrap();
+        assert!(!dir.path().join("sunset-glow-2.json").exists());
+        // built-ins load as drafts too
+        assert_eq!(
+            load_draft(dir.path(), "builtin:ember").unwrap().name,
+            "Ember"
+        );
     }
 
     #[test]

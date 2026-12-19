@@ -114,8 +114,18 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   Status colours (red, green, yellow) are kept. `colors` sets single tokens
   by the names Phoenix's own themes use (`background-base-lowest`, …), as
   `#rrggbb` or `#rrggbbaa`. `mode` says which of Discord's themes (dark or
-  light) the theme is made from. *Create example theme* in the window writes a
-  starting point.
+  light) the theme is made from.
+
+  The **theme builder** (Themes → *Create a theme*, *Edit* on your own themes,
+  *Customise* on a built-in) makes these files without touching JSON: name,
+  author and description, background and accent pickers, strength, mode,
+  *Start from* a built-in or a random palette, and single colours picked by
+  name from the tokens of the running Discord build. A small Discord drawn in
+  the colours the theme would give (computed from Phoenix's own table) updates
+  as you edit, and Discord itself recolours too (about half a second after the
+  last change; leaving without saving puts your theme back). *Save* writes
+  `themes\<name>.json` (editing keeps the file) and applies it; *Copy as JSON*
+  is for sharing.
 
   How it works: at start-up Cinder rewrites the colour values in Phoenix's
   embedded theme document before Phoenix reads it. While Discord runs, Cinder

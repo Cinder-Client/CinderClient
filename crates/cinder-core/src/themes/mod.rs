@@ -56,7 +56,12 @@ pub fn load_spec(id: &str) -> Result<ThemeSpec, String> {
             std::fs::read(&path).map_err(|e| format!("can't read {}: {e}", path.display()))?
         }
     };
-    let src = catalog::read_theme_source(&bytes)?;
+    spec_from_bytes(&bytes)
+}
+
+/// a theme file's json as a spec, also for unsaved ones from the builder
+pub fn spec_from_bytes(bytes: &[u8]) -> Result<ThemeSpec, String> {
+    let src = catalog::read_theme_source(bytes)?;
     let palette = src
         .palette
         .map(|p| palette::Palette {
@@ -417,34 +422,96 @@ pub struct LiveResult {
     pub unknown: Vec<String>,
 }
 
+/// what effective_theme says while the builder shows an unsaved theme
+pub const PREVIEW_ID: &str = "cinder:preview";
+
 /// None = discord's own colours, no restart
 pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
+    let spec = id.map(load_spec).transpose()?;
+    apply_spec(id, spec.as_ref())
+}
+
+/// an unsaved theme from the builder, live. settings stay as they are
+pub fn preview_live(spec: &ThemeSpec) -> Result<LiveResult, String> {
+    apply_spec(Some(PREVIEW_ID), Some(spec))
+}
+
+/// nothing applied at startup means the doc is still original, read it now
+fn ensure_original(st: &mut State) -> Result<(), String> {
+    if st.original.is_some() {
+        return Ok(());
+    }
+    let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
+    let pe = module
+        .parse()
+        .map_err(|e| format!("can't parse Discord's image: {e}"))?;
+    let rva = locate_document(&pe)?;
+    let (buf, doc) = read_document(&pe, rva)?;
+    let original = Original::from_doc(buf, &doc)?;
+    st.current = Some(original.table());
+    st.original = Some(original);
+    Ok(())
+}
+
+/// discord's colour names (dark theme's, document order). None outside discord
+pub fn token_names() -> Option<Vec<String>> {
+    let mut st = STATE.lock().ok()?;
+    ensure_original(&mut st).ok()?;
+    let o = st.original.as_ref()?;
+    let t = o
+        .themes
+        .iter()
+        .find(|t| t.id == "dark")
+        .or(o.themes.first())?;
+    Some(t.tokens.clone())
+}
+
+/// what `tokens` would be under `spec` (None = discord's own), light or dark.
+/// None outside discord
+pub fn derived_colors(
+    spec: Option<&ThemeSpec>,
+    light: bool,
+    tokens: &[&str],
+) -> Option<Vec<Option<u32>>> {
+    let mut st = STATE.lock().ok()?;
+    ensure_original(&mut st).ok()?;
+    let o = st.original.as_ref()?;
+    let computed = compute(o, spec);
+    let n = o
+        .themes
+        .iter()
+        .position(|t| t.id == if light { "light" } else { "dark" })?;
+    let theme = &o.themes[n];
+    let row = computed.table.get(n)?;
+    Some(
+        tokens
+            .iter()
+            .map(|tok| {
+                theme
+                    .tokens
+                    .iter()
+                    .position(|t| t == tok)
+                    .and_then(|i| row.get(i).copied())
+            })
+            .collect(),
+    )
+}
+
+fn apply_spec(id: Option<&str>, spec: Option<&ThemeSpec>) -> Result<LiveResult, String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME
         .lock()
         .map_err(|_| "a previous theme switch failed badly; restart Discord")?;
 
-    let spec = id.map(load_spec).transpose()?;
     let mut st = STATE
         .lock()
         .map_err(|_| "theme state is unavailable; restart Discord")?;
-    if st.original.is_none() {
-        // nothing applied at startup so the doc is still original
-        let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
-        let pe = module
-            .parse()
-            .map_err(|e| format!("can't parse Discord's image: {e}"))?;
-        let rva = locate_document(&pe)?;
-        let (buf, doc) = read_document(&pe, rva)?;
-        let original = Original::from_doc(buf, &doc)?;
-        st.current = Some(original.table());
-        st.original = Some(original);
-    }
+    ensure_original(&mut st)?;
     let (Some(original), Some(current)) = (st.original.as_ref(), st.current.as_ref()) else {
         return Err("theme state is incomplete; restart Discord".into());
     };
 
-    let computed = compute(original, spec.as_ref());
+    let computed = compute(original, spec);
     // my own palette copies must never be taken for phoenix's
     let mut ours: Vec<(usize, usize)> = Vec::new();
     for v in original
@@ -461,7 +528,7 @@ pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
     st.current = Some(computed.table);
     set_effective(id);
     drop(st);
-    changed(spec.as_ref().and_then(|s| s.mode.clone()));
+    changed(spec.and_then(|s| s.mode.clone()));
     Ok(LiveResult {
         tokens: computed.changed_tokens,
         themes: computed.themes,
