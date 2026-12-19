@@ -182,6 +182,9 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
 
 ### Plugins
 
+**Writing a plugin:** see [docs/plugin-api.md](docs/plugin-api.md), the full API
+reference with a worked example ([docs/examples/ghost-hour](docs/examples/ghost-hour)).
+
 Plugins are folders in `%LocalAppData%\Cinder\plugins`, each with a
 `plugin.json` and a WebAssembly component (`plugin.wasm`). Switch them on in
 Cinder's Plugins page; they start within a few seconds and restart when their

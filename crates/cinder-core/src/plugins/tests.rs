@@ -324,3 +324,36 @@ fn the_anonymise_file_names_plugin_runs() {
     );
     assert!(lines.lock().unwrap().is_empty());
 }
+
+/// the docs' example plugin, no discord here so starting it fails after it set up its hour
+#[test]
+#[ignore = "needs docs/examples/ghost-hour built for wasm32-wasip2"]
+fn the_ghost_hour_example_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/ghost-hour/target/wasm32-wasip2/release/ghost_hour.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build docs/examples/ghost-hour first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "ghost-hour",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't hide typing in this version of Discord"),
+        "{e}"
+    );
+    let until: u64 = p.storage_get("until").unwrap().parse().unwrap();
+    assert!(until > 1_700_000_000_000, "an hour from now in ms");
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["ghost-hour Level::Info ghost hour started"]
+    );
+}

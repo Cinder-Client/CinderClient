@@ -35,7 +35,7 @@ interface host {
 }
 
 /// changing what discord does. each change ends when the plugin stops (switched off,
-/// failed, or discord closing)
+/// failed or restarted) or discord closes
 interface discord {
     /// true = stop sending the typing indicator, false = back to normal
     /// fails if this discord build's typing code can't be found
@@ -80,6 +80,6 @@ world plugin {
 
     export on-timer: func(id: u32);
 
-    /// switched off or discord closing
+    /// switched off or restarted. may not run when discord closes, save as you go
     export stop: func();
 }

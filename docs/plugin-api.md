@@ -1,0 +1,1136 @@
+# Cinder plugin API
+
+This is the reference for writing Cinder plugins: what a plugin is, how Cinder loads
+and runs it, every function it can call, the limits it runs under, and a complete
+example you can build and try.
+
+Plugin API version: **0.1** (WIT package `cinder:plugin@0.1.0`)
+
+## Contents
+
+1. [What a plugin is](#1-what-a-plugin-is)
+2. [Quick start](#2-quick-start)
+3. [The plugin folder and `plugin.json`](#3-the-plugin-folder-and-pluginjson)
+4. [Lifecycle](#4-lifecycle)
+5. [Exports: what your plugin provides](#5-exports-what-your-plugin-provides)
+6. [The `host` interface](#6-the-host-interface)
+7. [The `discord` interface](#7-the-discord-interface)
+8. [Events](#8-events)
+9. [Permissions](#9-permissions)
+10. [Sandbox and limits](#10-sandbox-and-limits)
+11. [Logging and debugging](#11-logging-and-debugging)
+12. [Worked example: Ghost Hour](#12-worked-example-ghost-hour)
+13. [Other languages](#13-other-languages)
+14. [Versioning and compatibility](#14-versioning-and-compatibility)
+15. [Error messages](#15-error-messages)
+16. [What plugins can't do (yet)](#16-what-plugins-cant-do-yet)
+17. [Sharing your plugin](#17-sharing-your-plugin)
+18. [The full WIT file](#18-the-full-wit-file)
+
+---
+
+## 1. What a plugin is
+
+A Cinder plugin is a **WebAssembly component**: a `.wasm` file built against the
+interface in [`crates/cinder-plugin-api/wit/plugin.wit`](../crates/cinder-plugin-api/wit/plugin.wit).
+Next to it sits a small `plugin.json` that names the plugin and says which API it was
+built for.
+
+Cinder runs every plugin inside a sandbox (wasmtime). A plugin:
+
+- **can** write to Cinder's log, keep up to 1 MiB of its own data across restarts, set
+  timers, receive events from Cinder, and switch on the Discord changes Cinder offers
+  (invisible typing, hidden channels, the message logger and the rest; see
+  [section 7](#7-the-discord-interface));
+- **can't** touch files, the network, environment variables, other plugins, Discord's
+  memory, or anything else on the computer. It only gets what the interface offers.
+
+A plugin never runs inside Discord's own threads. Everything it asks for goes
+through Cinder, and Cinder does the actual work in Discord. If a plugin crashes, hangs
+or misbehaves, Cinder stops it, undoes the Discord changes it made, and shows why
+on the Plugins page. Discord and the other plugins carry on.
+
+Any language that can build a WebAssembly component works. This guide uses **Rust**,
+which is what Cinder's own plugins are written in. [Section 13](#13-other-languages)
+covers the others.
+
+---
+
+## 2. Quick start
+
+This builds a plugin that turns on invisible typing and logs a line.
+
+### What you need
+
+- Rust 1.82 or newer ([rustup.rs](https://rustup.rs))
+- The WebAssembly target:
+
+  ```
+  rustup target add wasm32-wasip2
+  ```
+
+- Cinder installed, so you can try the plugin in Discord.
+
+`wasm32-wasip2` builds a component directly. No extra tools (like `wasm-tools` or
+`cargo-component`) are needed.
+
+### 1. Make the crate
+
+```
+cargo new --lib my-plugin
+cd my-plugin
+mkdir wit
+```
+
+Copy [`plugin.wit`](../crates/cinder-plugin-api/wit/plugin.wit) into `wit/plugin.wit`.
+That file is the whole contract between your plugin and Cinder.
+
+### 2. `Cargo.toml`
+
+```toml
+[package]
+name = "my-plugin"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+```
+
+`crate-type = ["cdylib"]` is required, because a plugin is a library that Cinder
+loads, not a program. The release profile keeps the `.wasm` small; it isn't required.
+
+### 3. `src/lib.rs`
+
+```rust
+wit_bindgen::generate!({
+    world: "plugin",
+    path: "wit",
+});
+
+use cinder::plugin::discord;
+use cinder::plugin::host::{self, Level};
+
+struct MyPlugin;
+
+impl Guest for MyPlugin {
+    fn start() -> Result<(), String> {
+        discord::hide_typing(true)?;
+        host::log(Level::Info, "hello from my plugin, typing is hidden");
+        Ok(())
+    }
+
+    fn on_event(_name: String, _data: String) {}
+
+    fn on_timer(_id: u32) {}
+
+    fn stop() {
+        host::log(Level::Info, "bye");
+    }
+}
+
+export!(MyPlugin);
+```
+
+`wit_bindgen::generate!` reads `wit/plugin.wit` and creates:
+
+- the `Guest` trait: the four functions your plugin must provide;
+- the modules `cinder::plugin::host` and `cinder::plugin::discord`: the functions you
+  can call;
+- the `export!` macro, which connects your type to the component's exports.
+
+### 4. `plugin.json`
+
+```json
+{
+  "name": "My Plugin",
+  "version": "0.1.0",
+  "author": "you",
+  "description": "Hides typing and says hello.",
+  "api": "0.1"
+}
+```
+
+### 5. Build
+
+```
+cargo build --release --target wasm32-wasip2
+```
+
+The result is `target/wasm32-wasip2/release/my_plugin.wasm` (dashes in the crate name
+become underscores).
+
+### 6. Install
+
+1. Make a folder `%LocalAppData%\Cinder\plugins\my-plugin\`. The folder name is the
+   plugin's id.
+2. Copy `plugin.json` into it.
+3. Copy `my_plugin.wasm` into it **as `plugin.wasm`**.
+
+Cinder looks at the plugins folder every 3 seconds. Open Cinder's settings (the Cinder
+section in Discord's settings, or Ctrl+Shift+Comma) and go to **Plugins**. "My Plugin"
+shows up there, switched off. Switch it on.
+
+Your log line appears in `%LocalAppData%\Cinder\logs\cinder-core.log`:
+
+```
+[INFO ] cinder_core::plugins::runtime: plugin[my-plugin]: hello from my plugin, typing is hidden
+```
+
+From now on, every time you copy a new `plugin.wasm` over the old one, Cinder stops
+the plugin and starts the new build within about 3 seconds. You don't need to restart
+Discord.
+
+---
+
+## 3. The plugin folder and `plugin.json`
+
+### Where plugins live
+
+```
+%LocalAppData%\Cinder\plugins\
+    my-plugin\            <- folder name = plugin id
+        plugin.json
+        plugin.wasm
+```
+
+The **folder name is the plugin's id**. Cinder uses it in the log, in settings, and
+for the plugin's storage file. Rules:
+
+- letters, digits, `-`, `_` and `.` only;
+- 1 to 64 characters;
+- can't start with `.`.
+
+A folder that breaks these rules still shows on the Plugins page, with the problem
+listed, but it won't run.
+
+### `plugin.json` fields
+
+| Field | Required | Type | Meaning |
+|---|---|---|---|
+| `api` | **yes** | string | The plugin API version the plugin was built for. Must be `"0.1"`. |
+| `name` | no | string | Name shown on the Plugins page. Defaults to the folder name. |
+| `version` | no | string | Shown on the plugin's page. Free text; `"1.2.0"` style is recommended. |
+| `author` | no | string | Shown on the plugin's page. |
+| `description` | no | string | Shown in the plugin's About card. Write it for the people using the plugin. |
+| `main` | no | string | The `.wasm` file to run. Defaults to `"plugin.wasm"`. Must be a plain path inside the plugin folder: no `..`, no drive letters, no absolute paths. |
+| `permissions` | no | list of strings | Permissions the plugin asks for. See [section 9](#9-permissions). |
+| `events` | no | list of strings | Events the plugin wants to receive. `"*"` means all. See [section 8](#8-events). |
+
+Unknown fields are ignored. A `plugin.json` that isn't valid JSON, or that doesn't
+say `"api": "0.1"`, is listed as a problem on the Plugins page and the plugin isn't
+started.
+
+Full example:
+
+```json
+{
+  "name": "Ghost Hour",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "For one hour after you switch it on, nobody sees you typing and the files you send get random names.",
+  "api": "0.1",
+  "main": "plugin.wasm",
+  "permissions": [],
+  "events": ["cinder.theme-changed"]
+}
+```
+
+---
+
+## 4. Lifecycle
+
+### Who runs what
+
+All plugins run on **one Cinder thread**. Cinder calls into a plugin, waits for that
+call to return, then moves on. So:
+
+- calls into your plugin **never overlap**: `start`, `on_event`, `on_timer` and
+  `stop` never run at the same time, so you never need locks;
+- a slow call holds up every other plugin. Return quickly and use timers for anything
+  that happens later.
+
+### Discovery and syncing
+
+Every 3 seconds, and right away when settings change, Cinder:
+
+1. scans `%LocalAppData%\Cinder\plugins\`;
+2. starts plugins that are switched on and not running yet;
+3. stops plugins that were switched off or deleted;
+4. restarts plugins whose files changed.
+
+A plugin is **restarted** (stopped, then started again) when any of these change:
+
+- the size or modified time of its `.wasm` file;
+- the size or modified time of its `plugin.json`;
+- the set of permissions granted to it.
+
+### States
+
+| State | Meaning |
+|---|---|
+| Off | Switched off in settings. |
+| Starting | Being loaded; `start` is running. |
+| Running | `start` returned `Ok`. Events and timers are delivered. |
+| Failed | Something went wrong. The reason is shown on the plugin's page. |
+
+### Starting
+
+1. Cinder reads the `.wasm` file, compiles it, and instantiates it with the host
+   functions linked in.
+2. Cinder calls `start()`.
+3. `Ok(())` means **Running**. `Err(message)` means **Failed**, and the plugin's page
+   shows "It stopped: it didn't start: *message*".
+
+Compiling, instantiating and `start` together have **5 seconds**.
+
+### Running
+
+While running, the plugin gets:
+
+- `on_event(name, data)` for each event listed in `plugin.json`;
+- `on_timer(id)` for each timer that comes due.
+
+Each of these calls has **250 ms**.
+
+### Stopping
+
+`stop()` is called when the plugin is switched off, restarted (its files changed or
+its permissions changed), or restarted with the **Restart plugin** button. It has
+**1 second**.
+
+After `stop()` returns, Cinder also:
+
+- turns off every Discord change the plugin switched on, even if `stop` didn't;
+- clears all of the plugin's timers;
+- drops the plugin's memory. The next start begins from scratch.
+
+> **`stop()` is not guaranteed to run when Discord closes.** When Discord quits, the
+> process ends and plugins may not get a final call. Save anything important when it
+> changes (with `storage-set`), not in `stop`.
+
+### Failing
+
+A plugin is stopped and marked **Failed** when:
+
+- `start` returns an error;
+- any call traps: a Rust `panic!`, an out-of-bounds access, `unreachable`, running
+  out of memory, and so on;
+- any call takes longer than its time budget.
+
+When a plugin fails, Cinder undoes its Discord changes and shows the reason on its
+page. A failed plugin **is not retried** until:
+
+- it's switched off and on again;
+- its files change (you copy a new build in);
+- someone presses **Restart plugin** on its page.
+
+---
+
+## 5. Exports: what your plugin provides
+
+Every plugin exports these four functions (`world plugin` in the WIT). In Rust, they
+are the methods of the `Guest` trait.
+
+### `start() -> result<_, string>`
+
+Called once when the plugin is switched on, and when Discord starts with the plugin
+already on. Set things up here: switch on Discord changes, read storage, start
+timers.
+
+- Return `Ok(())` to run.
+- Return `Err("reason")` to refuse to start. The reason is shown to the user, so
+  write it for them, for example `"can't hide typing in this version of Discord"`.
+  The functions in the `discord` interface already return messages like that, so
+  passing their errors on with `?` works well.
+
+Budget: 5 s, shared with compiling and loading.
+
+### `on-event(name: string, data: string)`
+
+Called for each event the plugin listed in `plugin.json` under `"events"`. `name` is
+the event name and `data` is JSON. See [section 8](#8-events).
+
+Budget: 250 ms.
+
+### `on-timer(id: u32)`
+
+Called when a timer set with `set-timer` comes due. `id` is the number you chose.
+
+Budget: 250 ms.
+
+### `stop()`
+
+Called when the plugin is switched off or restarted (see [Stopping](#stopping)). You
+don't have to undo Discord changes here; Cinder does that anyway. It's still good
+practice, and a good place to log.
+
+Budget: 1 s.
+
+---
+
+## 6. The `host` interface
+
+`cinder:plugin/host@0.1.0`. Every plugin gets these; no permission needed.
+
+In Rust: `use cinder::plugin::host;`. WIT names use dashes and Rust names use
+underscores: `storage-get` is `host::storage_get`.
+
+### `log(level: level, message: string)`
+
+Writes a line to Cinder's log, tagged with the plugin's id.
+
+```rust
+host::log(Level::Info, "started");
+host::log(Level::Warn, &format!("couldn't do X: {e}"));
+```
+
+`level` is one of `Level::Debug`, `Level::Info`, `Level::Warn`, `Level::Error`.
+
+- Up to **120 lines per minute**. Lines past that are dropped and counted, and a
+  warning says how many were dropped.
+- Lines longer than **2000 bytes** are cut and end in `…`.
+- Control characters (newlines included) are removed; tabs are kept.
+- **Never log personal data**: message text, tokens, passwords, email addresses. The
+  log is plain text that users share when asking for help.
+
+### Storage
+
+Each plugin has its own small key/value store of strings. It survives restarts,
+updates and Discord restarts. It's saved in
+`%LocalAppData%\Cinder\plugin-data\<plugin id>.json`.
+
+| Limit | Value |
+|---|---|
+| Key length | up to 256 bytes |
+| Value length | up to 64 KiB |
+| Total (all keys + values) | up to 1 MiB |
+
+Storage is **plain text on disk**. Don't keep secrets in it.
+
+Need structured data? Store JSON in a value (with `serde_json`, for example) or use
+several keys.
+
+#### `storage-get(key: string) -> option<string>`
+
+The value for `key`, or `None` if there isn't one.
+
+```rust
+let count: u32 = host::storage_get("count")
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(0);
+```
+
+#### `storage-set(key: string, value: string) -> result<_, string>`
+
+Sets `key` to `value` and saves to disk right away. Fails when a limit would be
+broken, or when the file can't be written; the error says which.
+
+```rust
+host::storage_set("count", &(count + 1).to_string())?;
+```
+
+#### `storage-delete(key: string)`
+
+Removes `key`. A missing key is fine. If saving fails, a warning is logged.
+
+#### `storage-keys() -> list<string>`
+
+All keys, sorted.
+
+### Timers
+
+#### `set-timer(id: u32, delay-ms: u32, repeat: bool) -> result<_, string>`
+
+Calls `on_timer(id)` after `delay-ms` milliseconds. With `repeat`, it keeps calling
+every `delay-ms` until cleared.
+
+- `id` is any number you pick. Setting a timer with an id that's already set
+  **replaces** it.
+- Delays under **50 ms** are raised to 50 ms.
+- Up to **32 timers** at once. Setting a 33rd new id fails. Replacing an existing one
+  always works.
+- If a repeating timer falls behind (for example while another plugin was busy),
+  missed ticks are **skipped**, not delivered in a burst.
+- Timers are cleared when the plugin stops. They don't survive a restart: set them
+  again in `start`.
+- The longest delay is `u32::MAX` ms, about 49 days.
+
+```rust
+const TIMER_SAVE: u32 = 1;
+host::set_timer(TIMER_SAVE, 30_000, true)?; // every 30 s
+```
+
+#### `clear-timer(id: u32)`
+
+Cancels timer `id`. Unknown ids are ignored.
+
+### `now-ms() -> u64`
+
+The current time in milliseconds since 1970-01-01 UTC. There is no time zone
+information.
+
+### `has-permission(permission: string) -> bool`
+
+`true` if the permission is listed in `plugin.json` **and** the user granted it on the
+plugin's page. See [section 9](#9-permissions).
+
+---
+
+## 7. The `discord` interface
+
+`cinder:plugin/discord@0.1.0`. These functions switch on the changes Cinder can make to
+Discord. In Rust: `use cinder::plugin::discord;`.
+
+### How they behave
+
+- **Shared switches.** A change stays on while at least one plugin wants it on. If two
+  plugins both call `hide_typing(true)` and one later calls `hide_typing(false)`,
+  typing stays hidden until the other one also lets go. `false` only ever withdraws
+  **your** plugin's request.
+- **Undone automatically.** When a plugin stops for any reason (switched off, failed,
+  restarted), every change it switched on is withdrawn for it.
+- **Can fail.** Cinder finds the code it changes in each Discord build at runtime.
+  If a Discord update moved something Cinder can't find, the call returns an error
+  such as `"can't hide typing in this version of Discord: ..."`. Pass it on from
+  `start` with `?` so the user sees it, or log it and carry on if your plugin can do
+  without that change.
+- **Idempotent.** Calling `hide_typing(true)` twice is the same as once.
+- **Settings pages come along.** Some changes have their own controls on the
+  Plugins page (the message log, the friend list, the sounds picker). Those controls
+  show on **your** plugin's page while your plugin has that change on.
+
+### `hide-typing(hidden: bool) -> result<_, string>`
+
+`true`: Discord stops sending the "is typing…" indicator to other people. You still
+see other people typing. `false`: back to normal.
+
+### `show-hidden-channels(show: bool) -> result<_, string>`
+
+`true`: the channel list also shows channels the account can't view, so you can see
+they exist. Their messages stay out of reach; Discord's servers refuse to send them.
+
+### `log-messages(on: bool) -> result<_, string>`
+
+`true`: Cinder keeps a log of deleted and edited messages, shown on the plugin's page.
+
+- Messages are remembered only while this is on.
+- By default, deleted messages stay visible in the chat, in red, until Discord reloads
+  the channel. The user can turn that off on the page.
+- Saving the log to disk is a setting on the page (off by default; when on, it's
+  `%LocalAppData%\Cinder\message-log.json`).
+
+The plugin itself never receives message contents. The log lives in Cinder and is
+shown only to the user.
+
+### `anonymise-uploads(on: bool) -> result<_, string>`
+
+`true`: files the user sends get random names: letters and digits, the same length,
+extension kept. `Screenshot of my desktop.png` becomes something like
+`k3P9xQ2mT7aB1zR8wE4yU6iO.png`.
+
+While on, an eye button next to the message box's gift/GIF/sticker/emoji buttons lets
+the user pause it.
+
+### `read-all-button(show: bool) -> result<_, string>`
+
+`true`: a bell button in Discord's top bar, next to the back and forward arrows. One
+click marks every server as read, like each server's own "Mark As Read".
+
+### `watch-friends(on: bool) -> result<_, string>`
+
+`true`: a Windows notification, with their avatar, when someone removes the user from
+their friend list. That includes removals while Discord was closed, which are found at
+the next start. Clicking the notification opens their profile.
+
+The friend list is saved per account in `%LocalAppData%\Cinder\relations\` (ids,
+names and avatar hashes only). The user's own unfriends and blocks aren't reported.
+
+### `custom-sounds(on: bool) -> result<_, string>`
+
+`true`: Discord plays the sounds the user picked on the Custom Sounds page (built-in
+ones, or imported mp3/wav files) instead of its own. `false`: Discord's own sounds
+come back.
+
+Most changes are heard right away. Some may only apply after a Discord restart.
+
+---
+
+## 8. Events
+
+Events are how Cinder tells plugins that something happened.
+
+### Subscribing
+
+List the event names in `plugin.json`:
+
+```json
+"events": ["cinder.theme-changed"]
+```
+
+`"*"` subscribes to every event, including ones added in later Cinder versions. Only
+events you listed are delivered. Only **running** plugins get events; nothing is
+queued for a plugin that's starting or stopped.
+
+### Receiving
+
+```rust
+fn on_event(name: String, data: String) {
+    if name == "cinder.theme-changed" {
+        host::log(Level::Info, &format!("theme: {data}"));
+    }
+}
+```
+
+`data` is always a JSON document. Parse it with `serde_json` (add
+`serde_json = "1"` to `Cargo.toml`) if you need the fields:
+
+```rust
+#[derive(serde::Deserialize)]
+struct ThemeChanged {
+    theme: Option<String>,
+}
+
+let ev: ThemeChanged = serde_json::from_str(&data).unwrap_or(ThemeChanged { theme: None });
+```
+
+### Event list
+
+#### `cinder.theme-changed`
+
+Discord's colours changed: the user picked another theme, went back to Discord's
+own colours, or is previewing a theme in the theme builder.
+
+```json
+{ "theme": "builtin:ember" }
+```
+
+| `theme` value | Meaning |
+|---|---|
+| `null` | Discord's own colours, no Cinder theme. |
+| `"builtin:<id>"` | One of Cinder's built-in themes, for example `"builtin:amethyst"`. |
+| `"<file name>"` | A theme from `%LocalAppData%\Cinder\themes\`, without `.json`. |
+| `"cinder:preview"` | The theme builder is showing a live preview. Another event follows when the preview ends. |
+
+The theme Discord starts with is applied before plugins run, so there's no event for
+it at startup.
+
+More events will be added in later versions. Existing ones keep their names and
+fields, though new fields may be added.
+
+---
+
+## 9. Permissions
+
+Permissions are for things that need the user's say-so. They work like this:
+
+1. The plugin lists what it wants in `plugin.json`:
+
+   ```json
+   "permissions": ["example:thing"]
+   ```
+
+2. The plugin's page shows a **Permissions** card with a switch for each one. All of
+   them start **off**.
+3. The user switches on the ones they're fine with.
+4. The plugin checks with `has-permission("example:thing")` before using that feature.
+
+A permission counts only when it's **both** listed in `plugin.json` and granted by
+the user. Granting or revoking one restarts the plugin, so `start` always sees the
+current state.
+
+**API 0.1 defines no permissions yet.** Every function in this document works without
+one. The mechanism is in place for features that will need consent (such as reading
+messages or sending them, if those are ever added). Asking for a permission that
+doesn't exist does nothing harmful: the user can grant it, and `has-permission`
+reports it, but it unlocks nothing.
+
+---
+
+## 10. Sandbox and limits
+
+| What | Limit |
+|---|---|
+| Memory | 128 MiB per plugin |
+| Load + `start` | 5 s |
+| `on-event`, `on-timer` | 250 ms per call |
+| `stop` | 1 s |
+| Timers | 32 per plugin, minimum delay 50 ms |
+| Storage | key 256 B, value 64 KiB, total 1 MiB |
+| Log | 120 lines/minute, 2000 bytes/line |
+| stdout/stderr | 64 KiB buffered per call, written to the log line by line |
+| Instances / tables / memories | 64 / 64 / 16 |
+
+Time budgets are checked about every 10 ms, so an endless loop is stopped within a
+few milliseconds of running out of time.
+
+### WASI
+
+Plugins target **WASI preview 2** (`wasm32-wasip2`), because language runtimes and
+standard libraries expect it. In Cinder it's an empty room:
+
+- **Files:** none. No folders are shared with the plugin; any attempt to open a file fails.
+- **Network:** off. TCP, UDP and DNS lookups are refused.
+- **Environment variables and arguments:** empty.
+- **Clocks:** work. `std::time::SystemTime::now()` is the same as `host::now_ms()`.
+- **Random numbers:** work (`getrandom`, `rand` and so on).
+- **stdout / stderr:** go to Cinder's log. Each complete line of stdout becomes an
+  `Info` line and each line of stderr a `Warn` line. So `println!` and `eprintln!`
+  work for quick debugging. Panics print their message to stderr, so a panic's message
+  ends up in the log just before the plugin is marked Failed.
+
+---
+
+## 11. Logging and debugging
+
+### Where to look
+
+- **The plugin's page** in Cinder's settings shows its state, and why it failed if it
+  did. It also has **Restart plugin** and **Open plugin folder** buttons.
+- **The log:** `%LocalAppData%\Cinder\logs\cinder-core.log`. Plugin lines look like:
+
+  ```
+  2026-12-19 18:02:11.512 [INFO ] cinder_core::plugins::runtime: plugin[ghost-hour]: ghost hour started
+  ```
+
+  Cinder's own lines about plugins (`cinder_core::plugins:`) say when a plugin starts,
+  stops, restarts or fails, and why:
+
+  ```
+  [INFO ] cinder_core::plugins: plugins: started Ghost Hour (ghost-hour) in 14 ms
+  [WARN ] cinder_core::plugins: plugins: ghost-hour failed in timer 1: it took longer than 250 ms; stopped
+  ```
+
+Tip: in PowerShell, `Get-Content "$env:LOCALAPPDATA\Cinder\logs\cinder-core.log" -Wait -Tail 20`
+follows the log live.
+
+### A fast edit-build-try loop
+
+Build and copy in one go (PowerShell, from your crate's folder):
+
+```powershell
+cargo build --release --target wasm32-wasip2
+Copy-Item target\wasm32-wasip2\release\my_plugin.wasm "$env:LOCALAPPDATA\Cinder\plugins\my-plugin\plugin.wasm"
+```
+
+Cinder notices the new file within about 3 seconds and restarts the plugin.
+
+### Common mistakes
+
+- **Built for the wrong target.** `wasm32-unknown-unknown` and `wasm32-wasip1` build
+  plain modules, not components. Use `wasm32-wasip2`.
+- **Forgot `crate-type = ["cdylib"]`.** There's no `.wasm` in `target/`, or it has no
+  exports.
+- **Copied with the crate's file name.** Cinder looks for `plugin.wasm` unless
+  `plugin.json` says otherwise with `"main"`.
+- **Doing slow work in a call.** Anything over 250 ms in `on_event`/`on_timer` stops the
+  plugin. Split work across timer ticks.
+- **Saving only in `stop`.** It may never run when Discord closes. Save as you go.
+
+---
+
+## 12. Worked example: Ghost Hour
+
+The complete, buildable source is in
+[`docs/examples/ghost-hour/`](examples/ghost-hour/). Cinder's test suite loads it to
+check it keeps working.
+
+**What it does:** when switched on, nobody sees you typing and the files you send get
+random names, for one hour. After the hour both go back to normal. If Discord restarts
+during the hour, it picks up where it left off.
+
+It uses most of the API:
+
+- `start` and `stop`;
+- two `discord` switches, one required and one optional;
+- storage, to remember when the hour ends across Discord restarts;
+- a one-shot timer and a repeating timer;
+- `now-ms` and logging;
+- an event subscription.
+
+### `plugin.json`
+
+```json
+{
+  "name": "Ghost Hour",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "For one hour after you switch it on, nobody sees you typing and the files you send get random names. Then everything goes back to normal.",
+  "api": "0.1",
+  "events": ["cinder.theme-changed"]
+}
+```
+
+### `src/lib.rs`
+
+```rust
+wit_bindgen::generate!({
+    world: "plugin",
+    path: "wit",
+});
+
+use cinder::plugin::discord;
+use cinder::plugin::host::{self, Level};
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+const KEY_UNTIL: &str = "until";
+/// one shot, when the hour is over
+const TIMER_END: u32 = 1;
+/// repeating, logs how long is left
+const TIMER_STATUS: u32 = 2;
+const STATUS_EVERY_MS: u32 = 15 * 60 * 1000;
+
+struct GhostHour;
+
+fn minutes_left(until: u64) -> u64 {
+    until.saturating_sub(host::now_ms()).div_ceil(60_000)
+}
+
+fn saved_until() -> Option<u64> {
+    host::storage_get(KEY_UNTIL)?.parse().ok()
+}
+
+fn ghost(on: bool) -> Result<(), String> {
+    // typing is the point of the plugin, without it there's no reason to run
+    discord::hide_typing(on)?;
+    // uploads are a bonus, a build where that can't be found still gets the rest
+    if let Err(e) = discord::anonymise_uploads(on) {
+        host::log(Level::Warn, &format!("uploads stay as they are: {e}"));
+    }
+    Ok(())
+}
+
+impl Guest for GhostHour {
+    fn start() -> Result<(), String> {
+        let now = host::now_ms();
+        let until = match saved_until() {
+            Some(t) if t > now => {
+                host::log(Level::Info, &format!("back with {} min left", minutes_left(t)));
+                t
+            }
+            _ => {
+                let t = now + HOUR_MS;
+                host::storage_set(KEY_UNTIL, &t.to_string())?;
+                host::log(Level::Info, "ghost hour started");
+                t
+            }
+        };
+        ghost(true)?;
+        let left = u32::try_from(until - now).unwrap_or(u32::MAX);
+        host::set_timer(TIMER_END, left, false)?;
+        host::set_timer(TIMER_STATUS, STATUS_EVERY_MS, true)?;
+        Ok(())
+    }
+
+    fn on_timer(id: u32) {
+        match id {
+            TIMER_END => {
+                host::clear_timer(TIMER_STATUS);
+                match ghost(false) {
+                    Ok(()) => host::log(
+                        Level::Info,
+                        "hour is over, typing and uploads are back to normal",
+                    ),
+                    Err(e) => host::log(Level::Error, &format!("couldn't switch back: {e}")),
+                }
+            }
+            TIMER_STATUS => {
+                if let Some(t) = saved_until() {
+                    host::log(Level::Info, &format!("{} min left", minutes_left(t)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_event(name: String, data: String) {
+        // data is json, {"theme":"builtin:ember"} or {"theme":null}
+        if name == "cinder.theme-changed" {
+            host::log(Level::Debug, &format!("theme changed: {data}"));
+        }
+    }
+
+    fn stop() {
+        // switched off: the next switch on starts a fresh hour
+        host::storage_delete(KEY_UNTIL);
+        let _ = ghost(false);
+        host::log(Level::Info, "ghost hour stopped");
+    }
+}
+
+export!(GhostHour);
+```
+
+(In the repository the `path` points at Cinder's own copy of the WIT file. In your
+own project it's `"wit"`, as in the quick start.)
+
+### Walkthrough
+
+**`start`**
+
+1. Reads `until` from storage, the time the hour ends.
+   - If it's still in the future, Discord was restarted during the hour, so the plugin
+     carries on with the time that's left.
+   - Otherwise (first run, or the last hour is over) it starts a new hour and saves
+     the end time **right away**. `stop` might not run when Discord closes, so the
+     end time has to be saved now, not later.
+2. Switches on the changes with `ghost(true)`. `hide_typing` failing is an error,
+   passed on with `?`: the plugin refuses to start and the user sees why. Failing
+   `anonymise_uploads` only logs a warning, because the plugin is still useful without it.
+3. Sets two timers: `TIMER_END` once, when the hour is over, and `TIMER_STATUS` every
+   15 minutes.
+
+**`on_timer`**
+
+- `TIMER_END`: switches both changes off and cancels the status timer. The plugin
+  keeps running but does nothing more until it's switched off and on again.
+- `TIMER_STATUS`: logs the minutes left.
+
+Both calls are tiny, far inside the 250 ms budget.
+
+**`on_event`**
+
+Logs theme changes at debug level, just to show events. A real plugin might switch
+something on or off when the user picks a particular theme.
+
+**`stop`**
+
+Deletes `until`, so switching the plugin on again starts a fresh hour. It also switches
+the changes off; Cinder would do that anyway, but it's clearer. Since `stop` also runs
+when the plugin is restarted (for example when you copy in a new build), a restart
+starts a new hour too.
+
+### Try it
+
+```
+cd docs/examples/ghost-hour
+cargo build --release --target wasm32-wasip2
+```
+
+Then copy `plugin.json`, and `target/wasm32-wasip2/release/ghost_hour.wasm` as
+`plugin.wasm`, into `%LocalAppData%\Cinder\plugins\ghost-hour\`, and switch it on.
+
+---
+
+## 13. Other languages
+
+Cinder doesn't care what language a plugin is written in, as long as the result is a
+WebAssembly component for the `plugin` world in `plugin.wit`. The WIT file is the
+contract. Point your language's bindings generator at it.
+
+The rules for every language:
+
+- The component **imports** `cinder:plugin/host@0.1.0` and
+  `cinder:plugin/discord@0.1.0` (only the functions it uses), plus whatever WASI
+  preview 2 interfaces its runtime needs.
+- It **exports** `start`, `on-event`, `on-timer` and `stop`.
+- WIT `result<_, string>` means: return success, or return an error string.
+
+### JavaScript / TypeScript
+
+Use [`jco`](https://github.com/bytecodealliance/jco) (`jco componentize`). The
+imports come in as ES modules named after the WIT interfaces, and the exports are
+functions with camel-cased names. A sketch:
+
+```js
+import { log } from "cinder:plugin/host@0.1.0";
+import { hideTyping } from "cinder:plugin/discord@0.1.0";
+
+export function start() {
+  hideTyping(true); // throws if it fails, which jco turns into the error result
+  log("info", "hello from js");
+}
+export function onEvent(name, data) {}
+export function onTimer(id) {}
+export function stop() {}
+```
+
+```
+jco componentize plugin.js --wit plugin.wit --world-name plugin --out plugin.wasm
+```
+
+JavaScript plugins embed a JS engine, so they're several MB and take longer to start.
+The 5-second start budget covers that comfortably. We haven't tested this path as
+thoroughly as Rust; check jco's documentation for how it maps `result`, `enum` and
+`option` in the version you use.
+
+### Others
+
+Go (TinyGo with `wasip2`), C/C++ (`wit-bindgen c` with wasi-sdk), C# and Python all
+have component toolchains. Any of them that can build a `wasip2` component for
+`plugin.wit` will run.
+
+---
+
+## 14. Versioning and compatibility
+
+- `"api": "0.1"` in `plugin.json` means WIT package `cinder:plugin@0.1.0`. A plugin
+  that says another version isn't started, and its page says why.
+- Within 0.1, Cinder only **adds** things: new functions in the `discord` interface,
+  new events. Nothing that exists is removed or changed. Plugins built against an
+  older copy of the 0.1 WIT keep working.
+- A plugin built against a **newer** 0.1 WIT that uses a function this Cinder doesn't
+  have yet fails to start with an error like `` instance export `custom-sounds` has the
+  wrong type: function implementation is missing ``. Updating Cinder fixes it. To
+  support older Cinder versions, build against the oldest WIT that has what you need.
+- A breaking change would come as a new API version (0.2), and Cinder would say so on
+  the Plugins page.
+
+---
+
+## 15. Error messages
+
+What the Plugins page or the log says, and what to do.
+
+| Message | Cause | Fix |
+|---|---|---|
+| `missing plugin.json` | The folder has no `plugin.json`. | Add one. |
+| `plugin.json is not valid: …` | JSON syntax error, or a field has the wrong type. | Fix the JSON; the message says where. |
+| `plugin.json doesn't say which plugin API it uses ("api": "0.1")` | No `api` field. | Add `"api": "0.1"`. |
+| `made for plugin API X; this Cinder runs 0.1` | Wrong `api` value. | Build for 0.1, or update Cinder. |
+| `missing plugin.wasm` | No `.wasm` file under that name. | Copy your build in as `plugin.wasm`, or set `"main"`. |
+| `"main" must be a file in the plugin's folder, not …` | `main` points outside the folder. | Use a plain file name. |
+| `the folder name may only use letters, digits, '-', '_' and '.'` | Invalid plugin id. | Rename the folder. |
+| `not a WebAssembly component Cinder can run: …` | Built as a plain module, or a corrupt file. | Build for `wasm32-wasip2`. |
+| `… matching implementation was not found in the linker …` | Uses a host function this Cinder doesn't have. | Update Cinder, or build against an older WIT. |
+| `it didn't start: <your message>` | `start` returned `Err`. | Read your own message. |
+| `it took longer than 5000 ms` | Loading + `start` too slow. | Do less in `start`; move work to a timer. |
+| `failed in event <name>: it took longer than 250 ms` | `on_event` too slow. | Make it faster or defer work. |
+| `failed in timer <id>: …` | `on_timer` trapped or was too slow. | Check the log line before it for a panic message. |
+| `can't … in this version of Discord: …` | A `discord` function can't find its code in this Discord build. | Not your bug. Cinder needs an update for that Discord version. |
+| `a plugin can have up to 32 timers` | 33rd timer id. | Reuse ids or clear old timers. |
+| `keys can be up to 256 bytes` / `values can be up to 64 KiB` / `a plugin can store up to 1 MiB` | Storage limit. | Store less. |
+
+---
+
+## 16. What plugins can't do (yet)
+
+API 0.1 is deliberately small. These aren't possible today:
+
+- **Reading or sending messages, or slash commands.** Plugins never see message
+  contents, and can't send messages or add commands to the message box.
+- **Their own UI.** No settings panels, buttons or windows. A plugin's page shows its
+  `plugin.json` details, its permissions, and the built-in controls of the Discord
+  changes it has on.
+- **Network access.** No HTTP, no sockets.
+- **Files.** Storage is the only way to keep data.
+- **Calling Discord's API** or reading Discord's data (servers, channels, users).
+- **Talking to other plugins.**
+
+Some of these are planned. Anything that touches messages or personal data will need
+a permission the user grants per plugin.
+
+---
+
+## 17. Sharing your plugin
+
+A plugin is just a folder. To share one, zip the folder with `plugin.json` and
+`plugin.wasm` in it. To install it, the user unzips it into
+`%LocalAppData%\Cinder\plugins\` and switches it on under **Plugins**.
+
+The plugin's page says what it asks for. Users should only install plugins from people
+they trust. The sandbox limits what a plugin can do, but the Discord changes are
+real.
+
+---
+
+## 18. The full WIT file
+
+This is `crates/cinder-plugin-api/wit/plugin.wit` for API 0.1. Copy it into your
+plugin's `wit/` folder.
+
+```wit
+/// interface between cinder and its plugins
+///
+/// a plugin is a wasm component targeting the `plugin` world below, any language that
+/// builds components works (js/ts with jco componentize, rust with wit-bindgen...)
+///
+/// sandboxed: only what this file offers. wasi is there because runtimes expect it but
+/// with no files, env or network. anything sensitive needs a permission declared in
+/// plugin.json and granted in settings
+package cinder:plugin@0.1.0;
+
+/// what every plugin gets
+interface host {
+    enum level { debug, info, warn, error }
+
+    /// a log line under the plugin's name
+    log: func(level: level, message: string);
+
+    /// own storage, small text values that survive restarts
+    /// keys up to 256 bytes, values up to 64 KiB, 1 MiB total
+    storage-get: func(key: string) -> option<string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+    storage-delete: func(key: string);
+    storage-keys: func() -> list<string>;
+
+    /// on-timer(id) after `delay-ms` (min 50), then every `delay-ms` if `repeat`
+    /// same id again replaces it, max 32 timers
+    set-timer: func(id: u32, delay-ms: u32, repeat: bool) -> result<_, string>;
+    clear-timer: func(id: u32);
+
+    /// ms since the unix epoch
+    now-ms: func() -> u64;
+
+    /// granted in settings (also has to be listed under "permissions" in plugin.json)
+    has-permission: func(permission: string) -> bool;
+}
+
+/// changing what discord does. each change ends when the plugin stops (switched off,
+/// failed or restarted) or discord closes
+interface discord {
+    /// true = stop sending the typing indicator, false = back to normal
+    /// fails if this discord build's typing code can't be found
+    hide-typing: func(hidden: bool) -> result<_, string>;
+
+    /// true = list channels the account can't view (messages stay out of reach, the servers
+    /// refuse them). fails if the permission check can't be found
+    show-hidden-channels: func(show: bool) -> result<_, string>;
+
+    /// true = keep a log of deleted + edited messages (shown on the plugins page). messages
+    /// are only remembered while on, saving to disk is a setting there. fails if the message
+    /// event handling can't be found
+    log-messages: func(on: bool) -> result<_, string>;
+
+    /// true = random names for uploaded files (letters/digits, same length, extension kept)
+    /// fails if the attachment writer can't be found
+    anonymise-uploads: func(on: bool) -> result<_, string>;
+
+    /// true = show a read all button in the top bar next to back/forward that marks every
+    /// server read (like each server's "Mark As Read"). fails if that code can't be found
+    read-all-button: func(show: bool) -> result<_, string>;
+
+    /// true = windows notification when someone removes me as a friend, live or while
+    /// discord was closed (friend list saved locally per account, ids/names/avatars).
+    /// clicking opens their profile. fails if discord's friend events can't be found
+    watch-friends: func(on: bool) -> result<_, string>;
+
+    /// true = discord plays the sounds picked on the custom sounds page (built in ones or
+    /// imported mp3/wav) instead of its own. false puts discord's back
+    custom-sounds: func(on: bool) -> result<_, string>;
+}
+
+world plugin {
+    import host;
+    import discord;
+
+    /// switched on (or discord started with it on). an error stops it and gets shown
+    export start: func() -> result<_, string>;
+
+    /// something listed under "events" in plugin.json happened, `data` is json
+    export on-event: func(name: string, data: string);
+
+    export on-timer: func(id: u32);
+
+    /// switched off or restarted. may not run when discord closes, save as you go
+    export stop: func();
+}
+```

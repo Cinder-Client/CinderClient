@@ -1,0 +1,8 @@
+{
+  "name": "Ghost Hour",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "For one hour after you switch it on, nobody sees you typing and the files you send get random names. Then everything goes back to normal.",
+  "api": "0.1",
+  "events": ["cinder.theme-changed"]
+}
