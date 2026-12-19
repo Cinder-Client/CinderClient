@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Finds Phoenix, starts it suspended, injects cinder_core.dll via an APC, and resumes it. Never writes into Discord's folder."
+description = "Keeps Cinder up to date, finds Phoenix, starts it suspended, injects the Cinder DLL via an APC, and resumes it. Never writes into Discord's folder."
 
 [[bin]]
 name = "cinder-launcher"
@@ -19,6 +19,9 @@ embed-resource = "3"
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
 
 [dependencies.windows-sys]
 workspace = true
@@ -31,4 +34,5 @@ features = [
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_Security",
     "Win32_System_Console",
+    "Win32_Networking_WinHttp",
 ]

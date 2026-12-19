@@ -35,7 +35,7 @@ results are cached per build. **There are no hardcoded offsets anywhere.**
 |-------|------|------|
 | [`cinder-locator`](crates/cinder-locator) | lib | PE parsing (on-disk **and** live-mapped), string/xref scanning via `iced-x86`, `.pdata` unwind walk to function starts. |
 | [`cinder-analyze`](crates/cinder-analyze) | bin | Offline tool against a Phoenix exe: sections, strings, xrefs, the function containing an address, disassembly, immediates, panic records, call paths. **This is how locators are authored, and how Cinder is repaired after a Discord update.** |
-| [`cinder-launcher`](crates/cinder-launcher) | bin | Finds Phoenix, starts it `CREATE_SUSPENDED`, injects `cinder_core.dll` via a `QueueUserAPC(LoadLibraryW)`, resumes. Installs plugins shipped next to it. Never copies anything into Discord's folder. |
+| [`cinder-launcher`](crates/cinder-launcher) | bin | Finds Phoenix, starts it `CREATE_SUSPENDED`, injects `cinder_core.dll` via a `QueueUserAPC(LoadLibraryW)`, resumes. Updates itself and the DLL from the installer API on cinderclient.xyz first (SHA-256 checked; `--no-update` skips it). Installs plugins shipped next to it. Never copies anything into Discord's folder. |
 | [`cinder-core`](crates/cinder-core) | cdylib | The injected payload: themes, the settings section and pages, the plugin runtime, and the hooks plugins can switch on. |
 | [`cinder-plugin-api`](crates/cinder-plugin-api) | lib | The plugin interface (`wit/plugin.wit`). |
 

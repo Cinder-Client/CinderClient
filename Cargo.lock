@@ -386,6 +386,9 @@ dependencies = [
  "anyhow",
  "clap",
  "embed-resource",
+ "serde",
+ "serde_json",
+ "sha2",
  "windows-sys 0.59.0",
 ]
 

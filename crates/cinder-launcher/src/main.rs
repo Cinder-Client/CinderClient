@@ -1,4 +1,4 @@
-//! cinder-launcher: starts phoenix suspended, injects cinder_core.dll, resumes
+//! cinder-launcher: updates itself + the dll, starts phoenix suspended, injects, resumes
 //!
 //! (proxy dll sideloading doesn't work on phoenix, this does)
 //!   1. CreateProcessW(..., CREATE_SUSPENDED), no code has run yet
@@ -10,6 +10,7 @@
 
 mod find_phoenix;
 mod running;
+mod update;
 
 use anyhow::{bail, Context, Result};
 use clap::Parser;
@@ -34,9 +35,17 @@ struct Cli {
     #[arg(long)]
     target: Option<PathBuf>,
 
-    /// Path to cinder_core.dll (defaults to the one next to this launcher)
+    /// Path to the Cinder DLL (defaults to cinder.dll next to this launcher). Turns off updates
     #[arg(long)]
     core: Option<PathBuf>,
+
+    /// Don't check cinderclient.xyz for updates
+    #[arg(long)]
+    no_update: bool,
+
+    /// Set by the previous injector after it updated itself
+    #[arg(long, hide = true)]
+    updated_from: Option<u32>,
 
     /// Extra arguments passed to Discord (e.g. --multi-instance)
     #[arg(last = true)]
@@ -76,6 +85,22 @@ fn pause_if_double_clicked() {
 
 fn run() -> Result<()> {
     let cli = Cli::parse();
+    if let Some(pid) = cli.updated_from {
+        update::finish_self_update(pid);
+    }
+    let exe = std::env::current_exe().context("finding my own path")?;
+    let dir = exe.parent().context("finding my folder")?.to_path_buf();
+    let updates = cli.core.is_none()
+        && !cli.no_update
+        && !cli.smoke_test
+        && std::env::var_os("CINDER_NO_UPDATE").is_none()
+        && !update::is_dev_build(&exe);
+    // may not return: a newer injector takes over
+    let pending = if updates {
+        update::check(&dir, cli.updated_from.is_some())
+    } else {
+        None
+    };
     install_bundled_plugins();
 
     let target = match cli.target {
@@ -88,13 +113,19 @@ fn run() -> Result<()> {
         bail!("target does not exist: {}", target.display());
     }
 
-    let core = match cli.core {
+    let mut core = match cli.core {
         Some(c) => c,
-        None => default_core_path().context("locating cinder_core.dll (pass --core)")?,
+        None => default_core_path(&dir),
     };
-    if !core.is_file() {
+    if !core.is_file() && pending.is_none() {
+        if updates {
+            bail!(
+                "Cinder's DLL isn't installed yet and the update server couldn't be reached. \
+                 Check the internet connection and start Cinder again."
+            );
+        }
         bail!(
-            "cinder_core.dll not found at {} (build it: cargo build -p cinder-core --release)",
+            "the Cinder DLL wasn't found at {} (build it: cargo build -p cinder-core --release)",
             core.display()
         );
     }
@@ -119,6 +150,18 @@ fn run() -> Result<()> {
         }
     }
 
+    // discord is closed by now, so the old dll isn't held
+    if let Some(p) = &pending {
+        match update::install_dll(&dir, p) {
+            Ok(path) => {
+                println!("update : now on Cinder DLL {}", p.version.label());
+                core = path;
+            }
+            Err(e) if core.is_file() => println!("update : {e}, starting with the old DLL"),
+            Err(e) => bail!("{e}"),
+        }
+    }
+
     let pi = launch_suspended(&target, &cli.passthrough)?;
     println!("spawned Phoenix suspended (pid {})", pi.dwProcessId);
 
@@ -139,7 +182,7 @@ fn run() -> Result<()> {
         close(pi.hThread);
         bail!("ResumeThread failed");
     }
-    println!("resumed; cinder_core.dll injected via APC");
+    println!("resumed; Cinder injected via APC");
     println!("check the log at %LocalAppData%\\Cinder\\logs\\cinder-core.log");
 
     guard.release(); // success: let Phoenix keep running
@@ -322,15 +365,15 @@ fn install_plugins(src: &std::path::Path, dst: &std::path::Path) -> Vec<String> 
     installed
 }
 
-fn default_core_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let dir = exe.parent()?;
-    let candidate = dir.join("cinder_core.dll");
-    if candidate.is_file() {
-        return Some(candidate);
+/// cinder.dll as installed and updated, cinder_core.dll as cargo builds it
+fn default_core_path(dir: &std::path::Path) -> PathBuf {
+    let installed = dir.join(update::DLL_NAME);
+    let built = dir.join("cinder_core.dll");
+    if !installed.is_file() && built.is_file() {
+        built
+    } else {
+        installed
     }
-    // dev: sibling target dir layout
-    Some(candidate)
 }
 
 fn process_alive(h: HANDLE) -> bool {

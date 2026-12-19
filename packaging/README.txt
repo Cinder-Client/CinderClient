@@ -15,6 +15,10 @@ READ THIS FIRST
 * Discord updates itself. After an update some Cinder features may stop
   working until Cinder is updated. When that happens, the feature simply
   switches itself off; Discord keeps working normally.
+* Cinder updates itself: each time the launcher starts it checks
+  cinderclient.xyz and downloads a newer version if there is one. Your
+  plugins, themes and settings are kept. To skip the check, start it with
+  --no-update.
 * Windows may warn you the first time you open cinder-launcher.exe, because
   it isn't signed. Click "More info", then "Run anyway". Some antivirus
   programs flag tools that load code into other programs; that's what

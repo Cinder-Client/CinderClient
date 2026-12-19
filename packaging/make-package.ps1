@@ -53,4 +53,17 @@ foreach ($p in $plugins) {
 $zip = Join-Path $dist "$name-windows-x64.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }
 Compress-Archive -Path $out -DestinationPath $zip
+
+# what gets uploaded to the installer api, under the names it serves
+$upload = Join-Path $dist "upload-$version"
+if (Test-Path $upload) { Remove-Item -Recurse -Force $upload }
+New-Item -ItemType Directory -Force $upload | Out-Null
+Copy-Item (Join-Path $targetDir "release\cinder-launcher.exe") (Join-Path $upload "cinder-injector.exe")
+Copy-Item (Join-Path $targetDir "release\cinder_core.dll") (Join-Path $upload "cinder.dll")
+$sums = Get-ChildItem $upload -File | ForEach-Object {
+    "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+}
+$sums | Set-Content -Encoding ascii (Join-Path $upload "SHA256SUMS.txt")
 Write-Host "Done: $zip"
+Write-Host "Upload: $upload"
+$sums | ForEach-Object { Write-Host "  $_" }
