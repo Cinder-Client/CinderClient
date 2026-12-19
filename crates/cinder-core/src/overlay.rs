@@ -186,13 +186,17 @@ fn arm() -> Arm {
     *ARM.get_or_init(|| {
         let mut settings = Settings::load();
         let marker = marker();
+        let abrupt = marker
+            .as_deref()
+            .map(crate::crash_marker::abrupt_ends)
+            .unwrap_or(0);
         if !settings.experimental_overlay {
             if let Some(m) = &marker {
                 let _ = std::fs::remove_file(m);
             }
             Arm::Off
-        } else if marker.as_ref().is_some_and(|m| m.exists()) {
-            log::warn!("overlay: Discord didn't close normally last time with drawing on; switching it off");
+        } else if abrupt >= crate::crash_marker::LIMIT {
+            log::warn!("overlay: Discord didn't close normally {abrupt} times in a row with drawing on; switching it off");
             settings.experimental_overlay = false;
             if let Err(e) = settings.save() {
                 log::warn!("overlay: couldn't save settings: {e}");
@@ -202,14 +206,12 @@ fn arm() -> Arm {
             }
             Arm::AutoDisabled
         } else {
+            if abrupt > 0 {
+                log::warn!("overlay: Discord didn't close normally last time (shutdown, update or crash); keeping drawing on, another one in a row switches it off");
+            }
             // marker goes down first, a crash while installing counts too
             if let Some(m) = &marker {
-                if let Some(dir) = m.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let _ = std::fs::write(m, std::process::id().to_string());
-                use std::os::windows::ffi::OsStrExt;
-                let _ = MARKER_W.set(m.as_os_str().encode_wide().chain(Some(0)).collect());
+                let _ = MARKER_W.set(crate::crash_marker::put(m, abrupt));
             }
             Arm::On
         }
@@ -360,7 +362,7 @@ fn install_page_area() -> Result<(), String> {
 /// normal exit only, no alloc
 pub fn on_exit() {
     if let Some(w) = MARKER_W.get() {
-        unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(w.as_ptr()) };
+        crate::crash_marker::remove(w);
     }
 }
 

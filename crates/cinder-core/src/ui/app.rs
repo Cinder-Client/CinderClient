@@ -1438,7 +1438,7 @@ impl SettingsApp {
         let sidebar = crate::sidebar::startup_state();
         let overlay = crate::overlay::startup_state();
         let auto_off =
-            "Switched off automatically: Discord didn't close normally last time it was on.";
+            "Switched off automatically: Discord didn't close normally twice in a row while it was on.";
         let (side_note, side_color) = match &sidebar {
             SidebarState::Off => (None, style::text_muted()),
             SidebarState::Applied => (Some("Added at start-up.".to_string()), style::OK),

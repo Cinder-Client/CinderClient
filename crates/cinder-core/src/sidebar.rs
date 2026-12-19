@@ -53,13 +53,17 @@ fn marker() -> Option<std::path::PathBuf> {
 pub fn apply_at_startup() {
     let mut settings = Settings::load();
     let marker = marker();
+    let abrupt = marker
+        .as_deref()
+        .map(crate::crash_marker::abrupt_ends)
+        .unwrap_or(0);
     let state = if !settings.experimental_sidebar {
         if let Some(m) = &marker {
             let _ = std::fs::remove_file(m);
         }
         SidebarState::Off
-    } else if marker.as_ref().is_some_and(|m| m.exists()) {
-        log::warn!("sidebar: Discord didn't close normally last time with the Cinder sidebar on; switching it off");
+    } else if abrupt >= crate::crash_marker::LIMIT {
+        log::warn!("sidebar: Discord didn't close normally {abrupt} times in a row with the Cinder sidebar on; switching it off");
         settings.experimental_sidebar = false;
         if let Err(e) = settings.save() {
             log::warn!("sidebar: couldn't save settings: {e}");
@@ -69,21 +73,21 @@ pub fn apply_at_startup() {
         }
         SidebarState::AutoDisabled
     } else {
+        if abrupt > 0 {
+            log::warn!("sidebar: Discord didn't close normally last time (shutdown, update or crash); keeping the sidebar, another one in a row switches it off");
+        }
         match apply() {
             Ok(()) => {
                 if let Some(m) = &marker {
-                    if let Some(dir) = m.parent() {
-                        let _ = std::fs::create_dir_all(dir);
-                    }
-                    let _ = std::fs::write(m, std::process::id().to_string());
-                    use std::os::windows::ffi::OsStrExt;
-                    let wide: Vec<u16> = m.as_os_str().encode_wide().chain(Some(0)).collect();
-                    let _ = MARKER_W.set(wide);
+                    let _ = MARKER_W.set(crate::crash_marker::put(m, abrupt));
                 }
                 log::info!("sidebar: added the Cinder section to Discord's settings");
                 SidebarState::Applied
             }
             Err(e) => {
+                if let Some(m) = &marker {
+                    let _ = std::fs::remove_file(m);
+                }
                 log::warn!("sidebar: not added: {e}");
                 SidebarState::Failed(e)
             }
@@ -95,7 +99,7 @@ pub fn apply_at_startup() {
 /// normal exit only, no alloc
 pub fn on_exit() {
     if let Some(w) = MARKER_W.get() {
-        unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(w.as_ptr()) };
+        crate::crash_marker::remove(w);
     }
 }
 

@@ -167,7 +167,7 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   - Input: Discord's window is subclassed. Mouse messages over the page go to
     Cinder's page; everything else goes to Discord.
   - Takes effect at the next start. Switches itself off if Discord doesn't
-    close normally.
+    close normally twice in a row (a Windows shutdown counts as normal).
 
 ### Plugins
 

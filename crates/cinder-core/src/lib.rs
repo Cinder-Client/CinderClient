@@ -7,6 +7,7 @@ mod breaker;
 mod buttons;
 mod catalog;
 mod com;
+mod crash_marker;
 mod dcomp_layer;
 mod egui_d3d;
 mod hidden_channels;
@@ -87,6 +88,7 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     logging::init();
     // before discord connects so READY's names get seen
     let _ = breaker::guard("message_log.arm", message_log::arm_at_startup);
+    let _ = breaker::guard("session.watch", crash_marker::watch_session_end);
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);
     let _ = breaker::guard("anchors.arm", anchors::arm_at_startup);
