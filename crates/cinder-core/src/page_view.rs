@@ -5,7 +5,8 @@
 //!   open so the page is ready before the row gets clicked
 //! - overlay puts the swap chain over the page area as part of discord's own frame
 //! - discord's window is subclassed: mouse over the panel goes to egui, everything
-//!   else (keyboard too) goes to discord like before
+//!   else goes to discord like before. keys go to egui only while one of my text boxes
+//!   has the keyboard
 
 use crate::breaker;
 use crate::com::Com;
@@ -14,15 +15,18 @@ use crate::sidebar_click;
 use crate::ui::{self, Page, SettingsApp};
 use eframe::egui;
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
-    VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+    GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24, VK_HOME,
+    VK_INSERT, VK_LEFT, VK_LSHIFT, VK_LWIN, VK_MEDIA_PLAY_PAUSE, VK_MENU, VK_NEXT, VK_NUMLOCK,
+    VK_PRIOR, VK_PROCESSKEY, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SCROLL, VK_SHIFT, VK_SPACE, VK_TAB,
+    VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -88,6 +92,10 @@ pub(crate) enum Input {
 enum Msg {
     View,
     Input(Input),
+    /// keys, text, clipboard
+    Event(egui::Event),
+    /// the text box lets go of the keyboard
+    Blur,
     Repaint,
 }
 
@@ -205,6 +213,17 @@ fn run(rx: Receiver<Msg>) {
                         repaint = true;
                     }
                 }
+                Msg::Event(e) => {
+                    if v.is_some() {
+                        events.push(e);
+                        repaint = true;
+                    }
+                }
+                Msg::Blur => {
+                    ctx.memory_mut(|m| m.stop_text_input());
+                    TYPING.store(false, Ordering::Relaxed);
+                    repaint = true;
+                }
             }
         }
         let Some(v) = v else {
@@ -291,6 +310,13 @@ fn draw(
         .or_default()
         .native_pixels_per_point = Some(ppp);
     let out = ctx.run(input, |ctx| app.embedded(ctx, page));
+    // egui only asks for ime while a text box is being edited
+    TYPING.store(out.platform_output.ime.is_some(), Ordering::Relaxed);
+    for c in &out.platform_output.commands {
+        if let egui::OutputCommand::CopyText(t) = c {
+            crate::clipboard::set(t);
+        }
+    }
     g.painter.set_textures(&out.textures_delta)?;
     let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
     let rtv = g.target.back_buffer(&g.painter.gpu)?;
@@ -389,31 +415,173 @@ fn hook_keyboard(hwnd: HWND) {
             unsafe { windows_sys::Win32::Foundation::GetLastError() }
         );
     } else {
-        log::info!("page: watching Discord's keys for Esc");
+        log::info!("page: watching Discord's keys (Esc, typing into Cinder's boxes)");
     }
 }
 
 unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // HC_ACTION + PM_REMOVE: discord is taking it off the queue
     if code == HC_ACTION as i32 && wp == PM_REMOVE as usize && lp != 0 {
-        let m = &*(lp as *const MSG);
-        if m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN {
-            let (vk, info) = (m.wParam, m.lParam);
-            let _ = std::panic::catch_unwind(|| on_key(vk, info));
+        let m = &mut *(lp as *mut MSG);
+        if matches!(
+            m.message,
+            WM_KEYDOWN | WM_SYSKEYDOWN | WM_KEYUP | WM_CHAR | WM_DEADCHAR
+        ) {
+            let msg = *m;
+            let mine = std::panic::catch_unwind(|| on_key(&msg)).unwrap_or(false);
+            // the hook may change the message, discord then gets nothing
+            if mine {
+                m.message = WM_NULL;
+            }
         }
     }
     CallNextHookEx(std::ptr::null_mut(), code, wp, lp)
 }
 
-/// lp bit 31 clear = pressed
-fn on_key(vk: WPARAM, lp: LPARAM) {
-    if (lp as usize >> 31) & 1 != 0 {
-        return;
+/// a text box on cinder's page has the keyboard (from the last frame)
+static TYPING: AtomicBool = AtomicBool::new(false);
+/// first half of a utf-16 pair from WM_CHAR
+static HIGH_SURROGATE: AtomicU16 = AtomicU16::new(0);
+
+fn typing() -> bool {
+    TYPING.load(Ordering::Relaxed) && panel().is_some()
+}
+
+/// the keyboard goes back to discord right away, egui catches up on its thread
+fn blur() {
+    if TYPING.swap(false, Ordering::Relaxed) {
+        send(Msg::Blur);
     }
-    note_dismissal(WM_KEYDOWN);
-    if vk == VK_ESCAPE as usize && panel().is_some() {
-        settings_closing_by("Esc");
+}
+
+/// true = cinder's, discord doesn't see it
+fn on_key(m: &MSG) -> bool {
+    let down = matches!(m.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+    if !typing() {
+        // lp bit 31 clear = pressed
+        if down && (m.lParam as usize >> 31) & 1 == 0 {
+            note_dismissal(WM_KEYDOWN);
+            if m.wParam == VK_ESCAPE as usize && panel().is_some() {
+                settings_closing_by("Esc");
+            }
+        }
+        return false;
     }
+    match m.message {
+        WM_KEYDOWN => type_key(m),
+        // ups always reach discord too, nothing stays held down there
+        WM_KEYUP => {
+            if let Some(key) = key_of(m.wParam as u16) {
+                send(Msg::Event(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: modifiers(),
+                }));
+            }
+            false
+        }
+        WM_CHAR => {
+            let mut high = HIGH_SURROGATE.load(Ordering::Relaxed);
+            if let Some(t) = utf16_text(&mut high, m.wParam as u16) {
+                send(Msg::Event(egui::Event::Text(t)));
+            }
+            HIGH_SURROGATE.store(high, Ordering::Relaxed);
+            true
+        }
+        WM_DEADCHAR => true,
+        // alt shortcuts (alt+f4...) stay discord's
+        _ => {
+            note_dismissal(m.message);
+            false
+        }
+    }
+}
+
+/// keys that never get typed: modifiers, f keys, media keys, the ime's
+fn passes_through(vk: u16) -> bool {
+    matches!(
+        vk,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_CAPITAL
+            | VK_NUMLOCK
+            | VK_SCROLL
+            | VK_PROCESSKEY
+    ) || (VK_F1..=VK_F24).contains(&vk)
+        || (VK_LSHIFT..=VK_MEDIA_PLAY_PAUSE).contains(&vk)
+}
+
+fn type_key(m: &MSG) -> bool {
+    let vk = m.wParam as u16;
+    if passes_through(vk) {
+        return false;
+    }
+    let mods = modifiers();
+    // ctrl+alt is altgr, that types characters
+    let shortcut = mods.ctrl && !mods.alt;
+    let event = match (shortcut, vk) {
+        (true, 0x56) => crate::clipboard::get().map(egui::Event::Paste),
+        (true, 0x43) => Some(egui::Event::Copy),
+        (true, 0x58) => Some(egui::Event::Cut),
+        _ => key_of(vk).map(|key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: mods,
+        }),
+    };
+    if let Some(e) = event {
+        send(Msg::Event(e));
+    }
+    // posts the WM_CHAR, with the keyboard layout, dead keys and altgr done by windows
+    unsafe { TranslateMessage(m) };
+    true
+}
+
+fn key_of(vk: u16) -> Option<egui::Key> {
+    use egui::Key::*;
+    Some(match vk {
+        VK_BACK => Backspace,
+        VK_TAB => Tab,
+        VK_RETURN => Enter,
+        VK_ESCAPE => Escape,
+        VK_SPACE => Space,
+        VK_PRIOR => PageUp,
+        VK_NEXT => PageDown,
+        VK_END => End,
+        VK_HOME => Home,
+        VK_LEFT => ArrowLeft,
+        VK_UP => ArrowUp,
+        VK_RIGHT => ArrowRight,
+        VK_DOWN => ArrowDown,
+        VK_INSERT => Insert,
+        VK_DELETE => Delete,
+        // for ctrl+a, ctrl+z...
+        0x30..=0x39 | 0x41..=0x5a => {
+            return egui::Key::from_name(&char::from(vk as u8).to_string())
+        }
+        _ => return None,
+    })
+}
+
+/// one WM_CHAR unit to text, holding the first half of a pair. control chars are dropped
+fn utf16_text(high: &mut u16, u: u16) -> Option<String> {
+    let first = std::mem::take(high);
+    let text = match u {
+        0xD800..=0xDBFF => {
+            *high = u;
+            return None;
+        }
+        0xDC00..=0xDFFF => String::from_utf16(&[first, u]).ok()?,
+        _ => char::from_u32(u as u32)?.to_string(),
+    };
+    (!text.chars().any(char::is_control)).then_some(text)
 }
 
 /// without the subclass there's no way to tell, so yes
@@ -634,6 +802,7 @@ fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LR
     note_dismissal(msg);
     let Some(p) = panel() else {
         // page went away, let go of anything held
+        blur();
         if CAPTURE.with(|c| c.replace(false)) {
             unsafe { ReleaseCapture() };
         }
@@ -661,6 +830,15 @@ fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LR
         return None;
     }
     let captured = CAPTURE.with(|c| c.get());
+    // a click anywhere else in discord (its search box...) takes the keyboard back
+    if matches!(
+        msg,
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN
+    ) && !captured
+        && !inside(&p, xy(lp))
+    {
+        blur();
+    }
     let rel = |(x, y): (i32, i32)| (x - p.left, y - p.top);
     match msg {
         WM_MOUSEMOVE => {
@@ -810,6 +988,107 @@ pub(crate) fn set_for_test(view: Option<View>, chain: Option<Com>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_characters_come_through_and_control_ones_dont() {
+        let mut high = 0;
+        assert_eq!(utf16_text(&mut high, 'a' as u16).as_deref(), Some("a"));
+        assert_eq!(
+            utf16_text(&mut high, 0x0103).as_deref(),
+            Some("\u{103}"),
+            "a with breve"
+        );
+        assert_eq!(utf16_text(&mut high, 0x08), None, "backspace");
+        assert_eq!(utf16_text(&mut high, 0x16), None, "ctrl+v");
+        assert_eq!(utf16_text(&mut high, 0x7f), None, "ctrl+backspace");
+        // an emoji comes in two halves
+        assert_eq!(utf16_text(&mut high, 0xD83D), None);
+        assert_eq!(utf16_text(&mut high, 0xDE00).as_deref(), Some("\u{1F600}"));
+        assert_eq!(high, 0);
+        assert_eq!(utf16_text(&mut high, 0xDE00), None, "half a pair");
+    }
+
+    #[test]
+    fn a_focused_text_box_asks_for_the_keyboard_and_takes_typing() {
+        let ctx = egui::Context::default();
+        let mut name = String::new();
+        let id = egui::Id::new("name");
+        let frame = |events: Vec<egui::Event>, name: &mut String| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 300.0),
+                )),
+                focused: true,
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(name).id(id));
+                });
+            })
+        };
+        assert!(
+            frame(vec![], &mut name).platform_output.ime.is_none(),
+            "not focused"
+        );
+        ctx.memory_mut(|m| m.request_focus(id));
+        frame(vec![], &mut name);
+        let out = frame(
+            vec![
+                egui::Event::Text("Sunset".into()),
+                egui::Event::Paste(" Glow\n".into()),
+            ],
+            &mut name,
+        );
+        assert!(out.platform_output.ime.is_some(), "typing");
+        assert_eq!(name, "Sunset Glow ");
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            vec![
+                key(egui::Key::Backspace, true),
+                key(egui::Key::Backspace, false),
+            ],
+            &mut name,
+        );
+        assert_eq!(name, "Sunset Glow");
+        ctx.memory_mut(|m| m.stop_text_input());
+        assert!(
+            frame(vec![], &mut name).platform_output.ime.is_none(),
+            "blurred"
+        );
+    }
+
+    #[test]
+    fn keys_map_to_egui_and_shortcut_keys_stay_with_discord() {
+        assert_eq!(key_of(VK_BACK), Some(egui::Key::Backspace));
+        assert_eq!(key_of(0x41), Some(egui::Key::A));
+        assert_eq!(key_of(0x5a), Some(egui::Key::Z));
+        assert_eq!(key_of(0x30), Some(egui::Key::Num0));
+        assert_eq!(key_of(VK_F1), None);
+        for vk in [
+            VK_SHIFT,
+            VK_CONTROL,
+            VK_MENU,
+            VK_F1,
+            0x74,
+            VK_F24,
+            0xAF,
+            VK_PROCESSKEY,
+        ] {
+            assert!(passes_through(vk), "{vk:#x}");
+        }
+        for vk in [0x41, VK_BACK, VK_RETURN, VK_ESCAPE, VK_SPACE, 0xBC, 0xE7] {
+            assert!(!passes_through(vk), "{vk:#x}");
+        }
+    }
 
     #[test]
     fn esc_the_close_button_and_clicks_outside_close_the_settings() {

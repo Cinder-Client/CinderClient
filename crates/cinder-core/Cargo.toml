@@ -60,4 +60,5 @@ features = [
     "Win32_Media_Audio",
     "Win32_Media_Multimedia",
     "Win32_UI_Controls_Dialogs",
+    "Win32_System_DataExchange",
 ]

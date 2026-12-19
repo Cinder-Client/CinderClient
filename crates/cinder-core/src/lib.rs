@@ -6,6 +6,7 @@ mod anchors;
 mod breaker;
 mod buttons;
 mod catalog;
+mod clipboard;
 mod com;
 mod crash_marker;
 mod dcomp_layer;
