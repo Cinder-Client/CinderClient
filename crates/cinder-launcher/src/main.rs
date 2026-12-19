@@ -1,19 +1,12 @@
-//! `cinder-launcher` — start Phoenix suspended, inject `cinder_core.dll`, resume.
+//! cinder-launcher: starts phoenix suspended, injects cinder_core.dll, resumes
 //!
-//! Injection method (the one reported to work on Phoenix, where proxy-DLL
-//! sideloading does not):
+//! (proxy dll sideloading doesn't work on phoenix, this does)
+//!   1. CreateProcessW(..., CREATE_SUSPENDED), no code has run yet
+//!   2. VirtualAllocEx + WriteProcessMemory the utf-16 dll path into it
+//!   3. QueueUserAPC(LoadLibraryW, main thread, remote path)
+//!   4. ResumeThread, the apc fires early in thread init before phoenix's own code
 //!
-//!   1. `CreateProcessW(..., CREATE_SUSPENDED)` — the process exists but no
-//!      code has run yet.
-//!   2. `VirtualAllocEx` + `WriteProcessMemory` — write the UTF-16 DLL path
-//!      into the target.
-//!   3. `QueueUserAPC(LoadLibraryW, mainThread, remotePath)` — queue the load
-//!      on the main thread.
-//!   4. `ResumeThread` — the APC fires early in thread init and loads our DLL
-//!      before Phoenix's own code gets going.
-//!
-//! We never copy anything into Discord's folder. The DLL is loaded from wherever
-//! the launcher lives (next to the launcher exe by default).
+//! nothing ever gets copied into discord's folder, the dll loads from next to the launcher
 
 mod find_phoenix;
 mod running;
@@ -37,33 +30,28 @@ use windows_sys::Win32::System::Threading::{
 #[derive(Parser)]
 #[command(name = "cinder-launcher", version, about)]
 struct Cli {
-    /// Path to the Phoenix Discord.exe. Auto-detected if omitted.
+    /// Path to the Phoenix Discord.exe (auto-detected if left out)
     #[arg(long)]
     target: Option<PathBuf>,
 
-    /// Path to cinder_core.dll. Defaults to one next to this launcher.
+    /// Path to cinder_core.dll (defaults to the one next to this launcher)
     #[arg(long)]
     core: Option<PathBuf>,
 
-    /// Extra arguments passed through to Discord (e.g. --multi-instance).
+    /// Extra arguments passed to Discord (e.g. --multi-instance)
     #[arg(last = true)]
     passthrough: Vec<String>,
 
-    /// Inject, confirm the process is alive, then terminate it (smoke test).
+    /// Inject, check the process is alive, then end it (smoke test)
     #[arg(long)]
     smoke_test: bool,
 
-    /// Launch even if Phoenix already seems to be running, without closing
-    /// it first. Normally a running Phoenix is closed and started again with
-    /// Cinder: a second launch would hand off to the running copy and exit,
-    /// taking Cinder with it. (Passing `-- --multi-instance` also skips this.)
+    /// Launch even if Phoenix is already running, without closing it first
     #[arg(long)]
     force: bool,
 }
 
-/// How long after resuming we wait before checking Phoenix is still alive.
-/// A hand-off to a running copy, or Phoenix's Electron fallback, both exit
-/// well inside this window.
+/// long enough for a hand-off to a running copy or the electron fallback to exit
 const ALIVE_CHECK: std::time::Duration = std::time::Duration::from_secs(3);
 
 fn main() {
@@ -74,8 +62,7 @@ fn main() {
     }
 }
 
-/// Started by double-clicking (this process is alone in its console window):
-/// keep the window open so the message can be read.
+/// started by double click (alone in its console): keep the window open to read it
 fn pause_if_double_clicked() {
     use windows_sys::Win32::System::Console::GetConsoleProcessList;
     let mut ids = [0u32; 4];
@@ -121,10 +108,11 @@ fn run() -> Result<()> {
         if !running.is_empty() {
             println!("Discord is already running. Shutting it down and relaunching with Cinder...");
             running::shut_down(&running, &target).map_err(anyhow::Error::msg)?;
-            // Closed on purpose: not a crash, as far as Cinder's safety
-            // switches go.
+            // closed on purpose, not a crash as far as the safety switches go
             let pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
-            if let Some(root) = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Cinder")) {
+            if let Some(root) =
+                std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("Cinder"))
+            {
                 running::forget_crash_markers(&root, &pids);
             }
             println!("Discord closed.");
@@ -134,8 +122,7 @@ fn run() -> Result<()> {
     let pi = launch_suspended(&target, &cli.passthrough)?;
     println!("spawned Phoenix suspended (pid {})", pi.dwProcessId);
 
-    // From here on, if anything fails we kill the suspended process so we never
-    // leave a half-injected Phoenix running.
+    // from here on any failure kills the suspended process, never leave a half-injected phoenix
     let guard = ProcGuard(pi.hProcess);
 
     if let Err(e) = inject(pi.hProcess, pi.hThread, &core) {
@@ -145,7 +132,6 @@ fn run() -> Result<()> {
         return Err(e);
     }
 
-    // Resume: the queued APC fires and loads cinder_core.dll.
     let prev = unsafe { ResumeThread(pi.hThread) };
     if prev == u32::MAX {
         unsafe { TerminateProcess(pi.hProcess, 1) };
@@ -159,7 +145,6 @@ fn run() -> Result<()> {
     guard.release(); // success: let Phoenix keep running
     close(pi.hThread);
 
-    // Give Phoenix (and the DLL's worker) a moment, then confirm it stayed up.
     std::thread::sleep(ALIVE_CHECK);
     let alive = process_alive(pi.hProcess);
 
@@ -197,7 +182,6 @@ fn launch_suspended(
     target: &std::path::Path,
     passthrough: &[String],
 ) -> Result<PROCESS_INFORMATION> {
-    // Build a command line: "exe" arg1 arg2 ...
     let mut cmdline = String::new();
     cmdline.push('"');
     cmdline.push_str(&target.to_string_lossy());
@@ -208,7 +192,7 @@ fn launch_suspended(
     }
     let mut cmd_w = to_wide(&cmdline);
 
-    // Start in Phoenix's own directory so relative module loads behave.
+    // phoenix's own dir so relative module loads work
     let workdir = target.parent().map(to_wide);
 
     let mut si: STARTUPINFOW = unsafe { std::mem::zeroed() };
@@ -239,13 +223,11 @@ fn launch_suspended(
 }
 
 fn inject(hproc: HANDLE, hthread: HANDLE, dll: &std::path::Path) -> Result<()> {
-    // Absolute path, UTF-16, NUL-terminated.
     let abs = std::fs::canonicalize(dll)?;
     let path = strip_unc(&abs);
     let wide = to_wide(OsStr::new(&path));
     let bytes = wide.len() * 2;
 
-    // 1. Allocate remote memory for the path.
     let remote = unsafe {
         VirtualAllocEx(
             hproc,
@@ -259,7 +241,6 @@ fn inject(hproc: HANDLE, hthread: HANDLE, dll: &std::path::Path) -> Result<()> {
         bail!("VirtualAllocEx failed (error {})", last_error());
     }
 
-    // 2. Write the path.
     let mut written = 0usize;
     let ok = unsafe {
         WriteProcessMemory(
@@ -275,8 +256,7 @@ fn inject(hproc: HANDLE, hthread: HANDLE, dll: &std::path::Path) -> Result<()> {
         bail!("WriteProcessMemory failed (error {})", last_error());
     }
 
-    // 3. Resolve LoadLibraryW. kernel32 is mapped at the same base in every
-    //    process of a session, so our address is valid in the target.
+    // kernel32 sits at the same base in every process of a session so my address works there
     let kernel32 = to_wide(OsStr::new("kernel32.dll"));
     let hk = unsafe { GetModuleHandleW(kernel32.as_ptr()) };
     if hk.is_null() {
@@ -287,7 +267,6 @@ fn inject(hproc: HANDLE, hthread: HANDLE, dll: &std::path::Path) -> Result<()> {
         bail!("GetProcAddress(LoadLibraryW) failed");
     };
 
-    // 4. Queue the APC on the main thread: LoadLibraryW(remotePath).
     let apc: unsafe extern "system" fn(usize) =
         unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(load_library) };
     let queued = unsafe { QueueUserAPC(Some(apc), hthread, remote as usize) };
@@ -295,15 +274,12 @@ fn inject(hproc: HANDLE, hthread: HANDLE, dll: &std::path::Path) -> Result<()> {
         unsafe { VirtualFreeEx(hproc, remote, 0, MEM_RELEASE) };
         bail!("QueueUserAPC failed (error {})", last_error());
     }
-    // We intentionally leak `remote`: the target needs the path string while
-    // LoadLibraryW runs after ResumeThread, and freeing it here would race.
+    // leaked on purpose, the target still needs the string when LoadLibraryW runs after resume
     Ok(())
 }
 
-/// Plugins shipped next to the launcher (`plugins\<id>\`) are copied into
-/// Cinder's plugins folder (`%LocalAppData%\Cinder\plugins`) if they aren't
-/// there yet. Ones already there are left alone (they may be newer, or the
-/// user's own). They start switched off, like any new plugin.
+/// plugins shipped next to the launcher get copied into %LocalAppData%\Cinder\plugins
+/// if they aren't there yet. existing ones stay (could be newer or self-made), new ones start off
 fn install_bundled_plugins() {
     let src = std::env::current_exe()
         .ok()
@@ -317,8 +293,6 @@ fn install_bundled_plugins() {
     }
 }
 
-/// Copy each plugin folder in `src` (one with a plugin.json) that `dst` doesn't
-/// have yet. Returns the ids copied.
 fn install_plugins(src: &std::path::Path, dst: &std::path::Path) -> Vec<String> {
     let mut installed = Vec::new();
     let Ok(entries) = std::fs::read_dir(src) else {
@@ -340,7 +314,7 @@ fn install_plugins(src: &std::path::Path, dst: &std::path::Path) -> Vec<String> 
         if copied {
             installed.push(e.file_name().to_string_lossy().into_owned());
         } else {
-            // Don't leave a half-copied plugin behind.
+            // don't leave half a plugin behind
             let _ = std::fs::remove_dir_all(&to);
         }
     }
@@ -355,16 +329,16 @@ fn default_core_path() -> Option<PathBuf> {
     if candidate.is_file() {
         return Some(candidate);
     }
-    // Dev convenience: sibling target dir layout.
+    // dev: sibling target dir layout
     Some(candidate)
 }
 
 fn process_alive(h: HANDLE) -> bool {
-    // WaitForSingleObject with 0 timeout: WAIT_TIMEOUT (0x102) means still running.
+    // WAIT_TIMEOUT (0x102) = still running
     unsafe { WaitForSingleObject(h, 0) == 0x0000_0102 }
 }
 
-// ---- small win32 helpers ----
+// win32 helpers
 
 struct ProcGuard(HANDLE);
 impl ProcGuard {
@@ -388,8 +362,7 @@ fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-/// `canonicalize` yields `\\?\C:\...`; LoadLibraryW is happiest without the UNC
-/// prefix for an ordinary path.
+/// LoadLibraryW prefers the path without the \\?\ prefix canonicalize adds
 fn strip_unc(p: &std::path::Path) -> String {
     let s = p.to_string_lossy().into_owned();
     s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s)
@@ -413,7 +386,7 @@ mod plugin_install_tests {
             std::fs::write(src.join(id).join("plugin.wasm"), id).unwrap();
         }
         std::fs::create_dir_all(src.join("not-a-plugin")).unwrap();
-        // The user already has their own "b".
+        // a "b" already there stays
         std::fs::create_dir_all(dst.join("b")).unwrap();
         std::fs::write(dst.join("b").join("plugin.wasm"), "mine").unwrap();
 

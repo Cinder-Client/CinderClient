@@ -1,8 +1,8 @@
-//! Invisible Typing: while it's on, Discord doesn't tell anyone you're typing.
+//! nobody sees the typing indicator while it's on
 //!
-//! Build: `cargo build --release --target wasm32-wasip2`, then copy
-//! `plugin.json` and `target/wasm32-wasip2/release/invisible_typing.wasm`
-//! (as `plugin.wasm`) into `%LocalAppData%\Cinder\plugins\invisible-typing\`.
+//! build: cargo build --release --target wasm32-wasip2, then copy plugin.json and
+//! target/wasm32-wasip2/release/invisible_typing.wasm (as plugin.wasm) into
+//! %LocalAppData%\Cinder\plugins\invisible-typing\
 
 wit_bindgen::generate!({
     world: "plugin",
@@ -26,7 +26,7 @@ impl Guest for InvisibleTyping {
     fn on_timer(_id: u32) {}
 
     fn stop() {
-        // Cinder undoes it anyway when a plugin stops; this is just tidy.
+        // cinder undoes it anyway when a plugin stops, just tidy
         let _ = discord::hide_typing(false);
         host::log(Level::Info, "off: others see you typing again");
     }

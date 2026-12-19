@@ -1,14 +1,10 @@
-//! Discord's import table: where it calls a system DLL's function from.
-//!
-//! The slot is found by name (DLL and function), never by offset. Replacing
-//! the pointer in it routes Discord's calls to that function through Cinder,
-//! leaving the DLL itself and everyone else's calls alone.
+//! discord's import table: the slot it calls a system dll function through
+//! found by name, never by offset. swapping the pointer only reroutes discord's own calls
 
-/// The import address table slot through which the module at `base` calls
-/// `dll!func` (names compared without case), if it imports it by name.
+/// iat slot for `dll!func` (case-insensitive), if imported by name
 ///
 /// # Safety
-/// `base` is the start of a loaded PE image of `size` bytes.
+/// `base` is a loaded pe image of `size` bytes
 pub(crate) unsafe fn slot(
     base: *const u8,
     size: usize,
@@ -60,8 +56,6 @@ pub(crate) unsafe fn slot(
 mod tests {
     use super::*;
 
-    /// This test binary imports `GetProcAddress` from kernel32, and the slot
-    /// holds what the loader resolved.
     #[test]
     fn finds_a_resolved_import_slot() {
         let module = crate::image::MainModule::current().unwrap();
@@ -69,7 +63,7 @@ mod tests {
             .expect("slot");
         let resolved = crate::com::proc_address("kernel32.dll", b"GetProcAddress\0").unwrap();
         let in_slot = unsafe { *slot };
-        // kernel32 may forward to kernelbase; either is the real function.
+        // kernel32 can forward to kernelbase, both are the real thing
         let forwarded = crate::com::proc_address("kernelbase.dll", b"GetProcAddress\0").unwrap();
         assert!(
             in_slot == resolved || in_slot == forwarded,

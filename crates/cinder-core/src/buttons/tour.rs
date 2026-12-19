@@ -1,20 +1,15 @@
-//! The welcome tour: a card over Discord's window the first time Cinder runs
-//! (and from Cinder's About page), a few steps long.
+//! welcome tour: a card over discord's window on first run (and from the about page)
 //!
-//! The card is drawn like Cinder's pages: dark, tinted with the theme's
-//! brand colour, an icon for each step and a row of progress pills. It fades
-//! and slides in, the text slides between steps while the icon pops in, the
-//! buttons fade on hover, and it fades out when done. Everything runs on the
-//! buttons thread; the window procedure only sets [`Cell`]s and atomics, so
-//! it never finds anything here borrowed.
+//! drawn like the pages: dark, tinted with the theme's brand colour, an icon per step
+//! and progress pills. fades/slides in, text slides between steps while the icon pops,
+//! buttons fade on hover, fades out at the end. all on the buttons thread, the wndproc
+//! only touches Cells and atomics so nothing here is ever borrowed when it runs
 
 use super::*;
 
-/// The tour is to be shown, and at which step.
 static TOUR: AtomicBool = AtomicBool::new(false);
 static TOUR_STEP: AtomicUsize = AtomicUsize::new(0);
 
-/// The icon each step shows.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Icon {
     Sparkle,
@@ -25,7 +20,6 @@ enum Icon {
     Done,
 }
 
-/// The tour's steps: icon, title and text.
 const STEPS: [(Icon, &str, &str); 6] = [
     (
         Icon::Sparkle,
@@ -70,7 +64,6 @@ const STEPS: [(Icon, &str, &str); 6] = [
     ),
 ];
 
-/// At start-up: the first time Cinder runs, show the tour.
 pub(crate) fn arm_tour() -> Result<(), String> {
     if crate::settings::Settings::load().tutorial_seen {
         return Ok(());
@@ -79,17 +72,19 @@ pub(crate) fn arm_tour() -> Result<(), String> {
     show_tour()
 }
 
-/// Show the tour from its first step (again).
 pub(crate) fn show_tour() -> Result<(), String> {
     TOUR_STEP.store(0, Ordering::SeqCst);
     TOUR.store(true, Ordering::SeqCst);
     start_thread()
 }
 
-/// The tour was finished or skipped: it doesn't show again.
+/// finished or skipped, doesn't show again
 fn end_tour(how: &str) {
     TOUR.store(false, Ordering::SeqCst);
-    log::info!("tour: {how} at step {}", TOUR_STEP.load(Ordering::SeqCst) + 1);
+    log::info!(
+        "tour: {how} at step {}",
+        TOUR_STEP.load(Ordering::SeqCst) + 1
+    );
     let mut s = crate::settings::Settings::load();
     s.tutorial_seen = true;
     if let Err(e) = s.save() {
@@ -97,9 +92,9 @@ fn end_tour(how: &str) {
     }
 }
 
-// ---------------------------------------------------------------- timing ---
+// timing
 
-/// How long each animation takes (seconds).
+/// seconds
 const APPEAR: f32 = 0.38;
 const CHANGE: f32 = 0.42;
 const CLOSE: f32 = 0.22;
@@ -111,7 +106,7 @@ fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
 }
 
-/// Overshoots a little before settling: for the icon popping in.
+/// overshoots a bit before settling, for the icon pop
 fn ease_out_back(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     let (c1, c3) = (1.70158, 2.70158);
@@ -122,18 +117,21 @@ fn since(t: Instant, now: Instant) -> f32 {
     now.saturating_duration_since(t).as_secs_f32()
 }
 
-// --------------------------------------------------------------- colours ---
+// colours
 
-/// `a` moved `t` of the way to `b`.
 fn mix(a: Rgba, b: Rgba, t: f32) -> Rgba {
     let t = t.clamp(0.0, 1.0);
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Rgba(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), m(a.3, b.3))
 }
 
-/// `c` at `a` of its opacity.
 fn fade(c: Rgba, a: f32) -> Rgba {
-    Rgba(c.0, c.1, c.2, (c.3 as f32 * a.clamp(0.0, 1.0)).round() as u8)
+    Rgba(
+        c.0,
+        c.1,
+        c.2,
+        (c.3 as f32 * a.clamp(0.0, 1.0)).round() as u8,
+    )
 }
 
 const BLACK: Rgba = hex(0x000000);
@@ -141,11 +139,10 @@ const CARD_BASE: Rgba = hex(0x15161e);
 const BODY: Rgba = hex(0xc9cdd6);
 const QUIET: Rgba = hex(0x8e94a3);
 
-/// The card's colours, from the theme's brand colour.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Colors {
     brand: Rgba,
-    /// Lighter: the step label, the current pill.
+    /// step label + current pill
     light: Rgba,
     bg: Rgba,
 }
@@ -160,9 +157,8 @@ fn colors() -> Colors {
     }
 }
 
-// ---------------------------------------------------------------- layout ---
+// layout
 
-/// The card's parts that take clicks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub(super) enum Part {
@@ -171,17 +167,15 @@ pub(super) enum Part {
     Next = 3,
 }
 
-/// Where everything on the card is (pixels, in its window). The card is as
-/// tall as its longest step, so it doesn't change size between steps.
+/// pixels in its window. as tall as the longest step so it never resizes
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) struct Layout {
     w: i32,
     h: i32,
     card: [i32; 4],
     tile: [i32; 4],
-    /// Where the text starts (the step label's top).
     text_y: i32,
-    /// The progress pills: their right end and vertical centre.
+    /// right end + vertical centre
     pills: [i32; 2],
     skip: [i32; 4],
     back: [i32; 4],
@@ -199,7 +193,6 @@ fn px(v: f32, s: f32) -> i32 {
     (v * s).round() as i32
 }
 
-/// A step's label, title and body (rectangles in the card's window).
 fn text_rects(step: usize, l: &Layout, s: f32) -> [[i32; 4]; 3] {
     let (_, title, body) = STEPS[step.min(STEPS.len() - 1)];
     let x = l.tile[0];
@@ -213,7 +206,7 @@ fn text_rects(step: usize, l: &Layout, s: f32) -> [[i32; 4]; 3] {
 }
 
 fn layout(s: f32) -> Layout {
-    // Room around the card for its shadow.
+    // room for the shadow
     let m = px(30.0, s);
     let pad = px(28.0, s);
     let card_w = px(CARD_WIDTH, s);
@@ -229,7 +222,6 @@ fn layout(s: f32) -> Layout {
         back: [0; 4],
         next: [0; 4],
     };
-    // As tall as the longest step.
     let text_bottom = (0..STEPS.len())
         .map(|i| {
             let [_, _, body] = text_rects(i, &l, s);
@@ -240,7 +232,7 @@ fn layout(s: f32) -> Layout {
     let bh = px(38.0, s);
     let by = text_bottom + px(28.0, s);
     let bw = |t: &str| text_width(t, UI_FONT, px(BUTTON_SIZE, s), 600);
-    // Room for the label and its arrow, whichever label it has.
+    // fits either label + its arrow
     let next_w = (bw("Next").max(bw("Finish")) + px(56.0, s)).max(px(104.0, s));
     l.next = [m + card_w - pad - next_w, by, next_w, bh];
     let back_w = bw("Back") + px(40.0, s);
@@ -258,14 +250,14 @@ fn contains(r: &[i32; 4], x: i32, y: i32) -> bool {
 }
 
 thread_local! {
-    /// The card's layout as last shown, for the window procedure.
+    /// for the wndproc
     static LAYOUT: Cell<Option<Layout>> = const { Cell::new(None) };
-    /// The tour was just finished or skipped: the card fades out.
+    /// finished or skipped, fading out
     static CLOSING: Cell<Option<Instant>> = const { Cell::new(None) };
     static ANIM: RefCell<Anim> = RefCell::new(Anim::default());
 }
 
-/// Which part of the card a mouse message's `lp` is over (0 = none).
+/// 0 = none
 pub(super) fn part_at(lp: LPARAM) -> u8 {
     let (x, y) = (
         (lp & 0xffff) as i16 as i32,
@@ -309,15 +301,14 @@ pub(super) fn clicked(part: u8) {
     }
 }
 
-/// The card is up, or still fading out.
+/// up or still fading out
 pub(super) fn wanted() -> bool {
     TOUR.load(Ordering::SeqCst) || CLOSING.with(|c| c.get()).is_some()
 }
 
-// -------------------------------------------------------------- drawing ---
+// drawing
 
 impl Canvas {
-    /// A soft shadow around rounded rectangle `r`, `spread` wide.
     fn shadow(&mut self, r: [f32; 4], radius: f32, spread: f32, c: Rgba) {
         let (x0, y0, x1, y1) = bbox(self, r, spread + 1.0);
         for y in y0..y1 {
@@ -331,7 +322,7 @@ impl Canvas {
         }
     }
 
-    /// The edge of rounded rectangle `r`, `width` wide, inside it.
+    /// inside the edge
     fn outline(&mut self, r: [f32; 4], radius: f32, width: f32, c: Rgba) {
         let (x0, y0, x1, y1) = bbox(self, r, 1.0);
         for y in y0..y1 {
@@ -346,8 +337,6 @@ impl Canvas {
         }
     }
 
-    /// Light from `centre` fading out over `reach`, inside rounded rectangle
-    /// `clip`.
     fn glow(&mut self, clip: [f32; 4], radius: f32, centre: [f32; 2], reach: f32, c: Rgba) {
         let (x0, y0, x1, y1) = bbox(self, clip, 1.0);
         for y in y0..y1 {
@@ -363,15 +352,20 @@ impl Canvas {
         }
     }
 
-    /// A circle's outline.
     fn ring(&mut self, centre: [f32; 2], radius: f32, width: f32, c: Rgba) {
         let reach = radius + width;
-        let r = [centre[0] - reach, centre[1] - reach, 2.0 * reach, 2.0 * reach];
+        let r = [
+            centre[0] - reach,
+            centre[1] - reach,
+            2.0 * reach,
+            2.0 * reach,
+        ];
         let (x0, y0, x1, y1) = bbox(self, r, 1.0);
         for y in y0..y1 {
             for x in x0..x1 {
-                let d = ((x as f32 + 0.5 - centre[0]).powi(2) + (y as f32 + 0.5 - centre[1]).powi(2))
-                    .sqrt();
+                let d = ((x as f32 + 0.5 - centre[0]).powi(2)
+                    + (y as f32 + 0.5 - centre[1]).powi(2))
+                .sqrt();
                 let cover = (width / 2.0 - (d - radius).abs() + 0.5).clamp(0.0, 1.0);
                 if cover > 0.0 {
                     self.blend((y * self.w + x) as usize, c, cover);
@@ -380,8 +374,7 @@ impl Canvas {
         }
     }
 
-    /// `src` (same size) painted over this, moved `dx` to the right, at
-    /// `alpha`; only rows `rows` of it.
+    /// `src` (same size) moved `dx` right at `alpha`, only rows `rows`
     pub(super) fn over(&mut self, src: &Canvas, dx: i32, alpha: f32, rows: std::ops::Range<i32>) {
         if alpha <= 0.0 || src.w != self.w || src.h != self.h {
             return;
@@ -400,14 +393,16 @@ impl Canvas {
                 let a = s[3] as f32 / 255.0 * alpha;
                 let d = &mut self.px[(y * w + x) as usize];
                 for i in 0..4 {
-                    d[i] = (s[i] as f32 * alpha + d[i] as f32 * (1.0 - a)).round().min(255.0) as u8;
+                    d[i] = (s[i] as f32 * alpha + d[i] as f32 * (1.0 - a))
+                        .round()
+                        .min(255.0) as u8;
                 }
             }
         }
     }
 }
 
-/// Text drawn once and kept: how much it covers each pixel of `rect`.
+/// text drawn once: coverage of each pixel of `rect`
 struct Mask {
     rect: [i32; 4],
     cover: Vec<u8>,
@@ -435,14 +430,12 @@ impl Mask {
     }
 }
 
-/// What's drawn once and reused, for one scale and set of colours.
+/// drawn once per scale + colours
 struct Cache {
     scale: f32,
     colors: Colors,
     layout: Layout,
-    /// The card with its shadow and glow, nothing on it.
     base: Canvas,
-    /// Each step's text, and the rows it covers.
     text: Vec<Option<(Canvas, std::ops::Range<i32>)>>,
     skip: Mask,
     back: Mask,
@@ -470,7 +463,12 @@ impl Cache {
             340.0 * s,
             fade(colors.brand, 0.34),
         );
-        base.outline(card, radius, 1.0 * s.max(1.0), fade(mix(colors.brand, WHITE, 0.3), 0.42));
+        base.outline(
+            card,
+            radius,
+            1.0 * s.max(1.0),
+            fade(mix(colors.brand, WHITE, 0.3), 0.42),
+        );
         let bs = px(BUTTON_SIZE, s);
         let label = |t: &str, r: [i32; 4]| Mask::new(t, bs, 600, r, CENTRED);
         let next = ["Next", "Finish"]
@@ -494,34 +492,55 @@ impl Cache {
         }
     }
 
-    /// Step `step`'s label, title and text, drawn once.
     fn text(&mut self, step: usize) -> &(Canvas, std::ops::Range<i32>) {
         let (l, s, colors) = (self.layout, self.scale, self.colors);
         self.text[step].get_or_insert_with(|| {
             let [label, title, body] = text_rects(step, &l, s);
             let mut c = Canvas::new(l.w, l.h);
             let tag = format!("STEP {} OF {}", step + 1, STEPS.len());
-            c.text_in(&tag, UI_FONT, px(LABEL_SIZE, s), 700, label, LEFT_LINE, colors.light);
-            c.text_in(STEPS[step].1, UI_FONT, px(TITLE_SIZE, s), 700, title, WRAPPED, WHITE);
-            c.text_in(STEPS[step].2, UI_FONT, px(BODY_SIZE, s), 400, body, WRAPPED, BODY);
+            c.text_in(
+                &tag,
+                UI_FONT,
+                px(LABEL_SIZE, s),
+                700,
+                label,
+                LEFT_LINE,
+                colors.light,
+            );
+            c.text_in(
+                STEPS[step].1,
+                UI_FONT,
+                px(TITLE_SIZE, s),
+                700,
+                title,
+                WRAPPED,
+                WHITE,
+            );
+            c.text_in(
+                STEPS[step].2,
+                UI_FONT,
+                px(BODY_SIZE, s),
+                400,
+                body,
+                WRAPPED,
+                BODY,
+            );
             (c, label[1]..body[1] + body[3] + 2)
         })
     }
 }
 
-/// One frame's state of everything that moves.
+/// one frame's state of everything that moves
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Frame {
     step: usize,
-    /// The step being left, which way (1 forward, -1 back), and how far
-    /// (0..1) the change is.
+    /// step being left, direction (1 fwd, -1 back), progress 0..1
     from: Option<(usize, f32, f32)>,
-    /// How far the icon has popped in (0..1).
     pop: f32,
-    /// The ring around the icon, 0..1 (None: none).
+    /// None = no ring
     ring: Option<f32>,
     confetti: Option<f32>,
-    /// How hovered Skip, Back and Next are (0..1), and the one pressed.
+    /// skip/back/next hover 0..1, and the one pressed
     hover: [f32; 3],
     pressed: u8,
 }
@@ -530,11 +549,11 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
     let (s, colors, l) = (cache.scale, cache.colors, cache.layout);
     let mut out = cache.base.clone();
 
-    // The text: the old step slides away as the new one slides in.
+    // old step slides out as the new one slides in
     let slide = 26.0 * s;
     match f.from {
         Some((from, dir, t)) if t < 1.0 => {
-            // Out first, then in, overlapping a little.
+            // out first then in, overlapping a little
             let gone = ease_out_cubic(t / 0.42);
             if gone < 1.0 {
                 let (c, rows) = cache.text(from);
@@ -551,7 +570,6 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
         }
     }
 
-    // The icon tile.
     let tile = to_f(l.tile);
     let centre = [tile[0] + tile[2] / 2.0, tile[1] + tile[3] / 2.0];
     if let Some(t) = f.ring {
@@ -570,13 +588,20 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
     );
     out.outline(tile, radius, 1.0 * s.max(1.0), fade(colors.light, 0.5));
     let k = 0.55 + 0.45 * ease_out_back(f.pop);
-    icon(&mut out, STEPS[f.step].0, centre, tile[2] * 0.5 * k, s, fade(WHITE, f.pop.min(1.0) * 0.96));
+    icon(
+        &mut out,
+        STEPS[f.step].0,
+        centre,
+        tile[2] * 0.5 * k,
+        s,
+        fade(WHITE, f.pop.min(1.0) * 0.96),
+    );
 
     if let Some(t) = f.confetti {
         confetti(&mut out, centre, t, s, &colors);
     }
 
-    // Progress: one pill a step, the current one long.
+    // one pill per step, the current one long
     let t = f.from.map_or(1.0, |(_, _, t)| ease_out_cubic(t));
     let width = |step: usize, i: usize| if i == step { 26.0 } else { 8.0 };
     let (h, gap) = (6.0 * s, 6.0 * s);
@@ -598,11 +623,12 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
         x -= gap;
     }
 
-    // The buttons.
     let r = 10.0 * s;
     let [skip_h, back_h, next_h] = f.hover;
     if f.step + 1 < STEPS.len() {
-        cache.skip.paint(&mut out, 0, mix(QUIET, WHITE, skip_h * 0.85), 1.0);
+        cache
+            .skip
+            .paint(&mut out, 0, mix(QUIET, WHITE, skip_h * 0.85), 1.0);
     }
     if f.step > 0 {
         let b = to_f(l.back);
@@ -616,7 +642,7 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
     } else {
         mix(colors.brand, WHITE, 0.14 * next_h)
     };
-    // A soft glow under it when pointed at.
+    // soft glow under it on hover
     if next_h > 0.0 {
         out.shadow(n, r, 12.0 * s, fade(colors.brand, 0.35 * next_h));
     }
@@ -624,7 +650,7 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
     let last = f.step + 1 >= STEPS.len();
     let mask = &cache.next[last as usize];
     mask.paint(&mut out, 0, WHITE, 1.0);
-    // An arrow after the label (a check on the last step), nudged on hover.
+    // arrow after the label (check on the last step), nudged on hover
     let ax = (mask.rect[0] + mask.rect[2]) as f32 + 8.0 * s + 2.5 * s * next_h;
     let ay = n[1] + n[3] / 2.0;
     let u = s;
@@ -644,13 +670,18 @@ fn draw(cache: &mut Cache, f: &Frame) -> Canvas {
     out
 }
 
-/// A circle as line segments (on the icon grid).
+/// circle as segments on the icon grid
 fn circle(cx: f32, cy: f32, r: f32, n: usize) -> Vec<[f32; 4]> {
     (0..n)
         .map(|i| {
             let a0 = std::f32::consts::TAU * i as f32 / n as f32;
             let a1 = std::f32::consts::TAU * (i + 1) as f32 / n as f32;
-            [cx + r * a0.cos(), cy + r * a0.sin(), cx + r * a1.cos(), cy + r * a1.sin()]
+            [
+                cx + r * a0.cos(),
+                cy + r * a0.sin(),
+                cx + r * a1.cos(),
+                cy + r * a1.sin(),
+            ]
         })
         .collect()
 }
@@ -661,7 +692,7 @@ fn polyline(pts: &[(f32, f32)]) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// `icon` (drawn on a 24-unit grid) centred on `centre`, `size` across.
+/// 24-unit grid, centred on `centre`, `size` across
 fn icon(c: &mut Canvas, icon: Icon, centre: [f32; 2], size: f32, s: f32, colour: Rgba) {
     let mut dots: Vec<(f32, f32, f32)> = Vec::new();
     let segs: Vec<[f32; 4]> = match icon {
@@ -712,11 +743,16 @@ fn icon(c: &mut Canvas, icon: Icon, centre: [f32; 2], size: f32, s: f32, colour:
             polyline(&pts)
         }
         Icon::Palette => {
-            dots.extend([(8.0, 9.5, 1.6), (12.0, 6.8, 1.6), (16.0, 9.5, 1.6), (15.5, 15.5, 2.3)]);
+            dots.extend([
+                (8.0, 9.5, 1.6),
+                (12.0, 6.8, 1.6),
+                (16.0, 9.5, 1.6),
+                (15.5, 15.5, 2.3),
+            ]);
             circle(12.0, 12.0, 9.5, 32)
         }
         Icon::Bell => {
-            // A bell with a check mark in it (the Read All button's icon).
+            // bell with a check (read all's icon)
             let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
                 (0..=14)
                     .map(|i| {
@@ -756,25 +792,34 @@ fn icon(c: &mut Canvas, icon: Icon, centre: [f32; 2], size: f32, s: f32, colour:
     }
 }
 
-/// Bits of colour bursting out of the icon (the last step).
+/// last step confetti
 fn confetti(c: &mut Canvas, centre: [f32; 2], t: f32, s: f32, colors: &Colors) {
     let e = ease_out_cubic(t);
     let alpha = (1.0 - t).powf(1.4);
-    let palette = [colors.light, WHITE, hex(0x23a55a), hex(0xf0b232), hex(0xeb459e)];
+    let palette = [
+        colors.light,
+        WHITE,
+        hex(0x23a55a),
+        hex(0xf0b232),
+        hex(0xeb459e),
+    ];
     for i in 0..22 {
         let a = std::f32::consts::TAU * (i as f32 / 22.0) + (i % 3) as f32 * 0.21;
         let reach = (46.0 + 30.0 * ((i * 7 % 5) as f32 / 4.0)) * s;
-        // A little gravity as they slow down.
+        // a little gravity as they slow down
         let x = centre[0] + a.cos() * reach * e;
         let y = centre[1] + a.sin() * reach * e + 22.0 * s * t * t;
         let r = (2.2 + (i % 3) as f32 * 0.8) * s * (1.0 - 0.4 * t);
-        c.round_rect([x - r, y - r, 2.0 * r, 2.0 * r], r, fade(palette[i % palette.len()], alpha));
+        c.round_rect(
+            [x - r, y - r, 2.0 * r, 2.0 * r],
+            r,
+            fade(palette[i % palette.len()], alpha),
+        );
     }
 }
 
-// ---------------------------------------------------------------- frames ---
+// frames
 
-/// The tour's state from frame to frame (on the buttons thread).
 #[derive(Default)]
 struct Anim {
     shown: Option<Instant>,
@@ -784,17 +829,17 @@ struct Anim {
     hover: [f32; 3],
     last: Option<Instant>,
     cache: Option<Cache>,
-    /// The last frame drawn and where (to skip drawing it again).
+    /// skip redrawing the same frame
     drawn: Option<(Frame, [i32; 2], u8)>,
 }
 
-/// Forget the card: it shows from the start next time.
+/// shows from the start next time
 pub(super) fn reset() {
     CLOSING.with(|c| c.set(None));
     LAYOUT.with(|c| c.set(None));
     ANIM.with(|a| {
         if let Ok(mut a) = a.try_borrow_mut() {
-            // Keep what's drawn once.
+            // keep the cached drawing
             let cache = a.cache.take();
             *a = Anim {
                 cache,
@@ -804,12 +849,11 @@ pub(super) fn reset() {
     });
 }
 
-/// Show (or move, or animate) the card over Discord's window.
 pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration) {
     let tour = TOUR.load(Ordering::SeqCst);
     let closing = CLOSING.with(|c| c.get());
     if tour && closing.is_some() {
-        // Shown again while it was fading out.
+        // shown again while fading out
         reset();
     }
     let closing = if tour { None } else { closing };
@@ -833,9 +877,11 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
         };
         let a = &mut *a;
         if a.shown.is_none() {
-            // Theme colours, once each time it shows.
             let colors = colors();
-            if a.cache.as_ref().is_none_or(|c| c.scale != scale || c.colors != colors) {
+            if a.cache
+                .as_ref()
+                .is_none_or(|c| c.scale != scale || c.colors != colors)
+            {
                 a.cache = Some(Cache::new(scale, colors));
             }
             a.shown = Some(now);
@@ -855,7 +901,6 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
         }
         LAYOUT.with(|c| c.set(Some(l)));
 
-        // Steps.
         let step = TOUR_STEP.load(Ordering::SeqCst).min(STEPS.len() - 1);
         if step != a.step {
             let dir = if step > a.step { 1.0 } else { -1.0 };
@@ -865,7 +910,7 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
             }
             a.step = step;
         }
-        // Hover, eased.
+        // eased hover
         let dt = a.last.map_or(0.0, |t| since(t, now)).min(0.1);
         a.last = Some(now);
         let over = CARD_HOVER.with(|h| h.get());
@@ -873,15 +918,24 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
         for (i, h) in a.hover.iter_mut().enumerate() {
             let target = if over == i as u8 + 1 { 1.0 } else { 0.0 };
             let step = dt / HOVER;
-            *h = if *h < target { (*h + step).min(target) } else { (*h - step).max(target) };
+            *h = if *h < target {
+                (*h + step).min(target)
+            } else {
+                (*h - step).max(target)
+            };
             moving |= *h != target;
         }
 
         let appear = since(a.shown.unwrap_or(now), now) / APPEAR;
-        let change = a.change.map(|(from, dir, t)| (from, dir, since(t, now) / CHANGE));
+        let change = a
+            .change
+            .map(|(from, dir, t)| (from, dir, since(t, now) / CHANGE));
         let pop = change.map_or(appear, |c| c.2).min(1.0);
         let ring_t = change.map_or(appear * APPEAR, |c| c.2 * CHANGE) / RING;
-        let confetti = a.confetti.map(|t| since(t, now) / CONFETTI).filter(|t| *t < 1.0);
+        let confetti = a
+            .confetti
+            .map(|t| since(t, now) / CONFETTI)
+            .filter(|t| *t < 1.0);
         let f = Frame {
             step,
             from: change.filter(|c| c.2 < 1.0),
@@ -892,7 +946,7 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
             pressed: CARD_DOWN.with(|d| d.get()),
         };
 
-        // Fading in or out, and sliding.
+        // fade + slide
         let s = scale;
         let (alpha, dy) = match closing {
             Some(t) => {
@@ -923,9 +977,8 @@ pub(super) fn frame(discord: HWND, origin: POINT, client: RECT, up_for: Duration
         Some(Some(Some((canvas, at, alpha))))
     });
     match shown {
-        // It doesn't fit, or the state is busy: not now.
+        // doesn't fit or the state is busy, not now
         None => hide(CARD),
-        // Faded out.
         Some(None) => {
             hide(CARD);
             reset();
@@ -976,7 +1029,10 @@ mod tests {
                     assert!(inside(&r), "step {step}: {r:?}");
                 }
                 assert!(title[3] > 0 && body[3] > 0);
-                assert!(body[1] + body[3] < l.next[1], "step {step}: text runs into the buttons");
+                assert!(
+                    body[1] + body[3] < l.next[1],
+                    "step {step}: text runs into the buttons"
+                );
             }
         }
     }
@@ -986,17 +1042,20 @@ mod tests {
         for e in [ease_out_cubic, ease_out_back] {
             assert!(e(0.0).abs() < 1e-5 && (e(1.0) - 1.0).abs() < 1e-5);
         }
-        // The pop overshoots, then settles.
+        // the pop overshoots then settles
         assert!((0..100).any(|i| ease_out_back(i as f32 / 100.0) > 1.0));
     }
 
     #[test]
     fn a_frame_draws_and_fades_the_old_step_out() {
-        let mut cache = Cache::new(1.0, Colors {
-            brand: BLURPLE,
-            light: mix(BLURPLE, WHITE, 0.42),
-            bg: mix(CARD_BASE, BLURPLE, 0.09),
-        });
+        let mut cache = Cache::new(
+            1.0,
+            Colors {
+                brand: BLURPLE,
+                light: mix(BLURPLE, WHITE, 0.42),
+                bg: mix(CARD_BASE, BLURPLE, 0.09),
+            },
+        );
         let still = Frame {
             step: 1,
             from: None,
@@ -1007,29 +1066,36 @@ mod tests {
             pressed: 0,
         };
         let a = draw(&mut cache, &still);
-        let moving = draw(&mut cache, &Frame { from: Some((0, 1.0, 0.3)), ..still });
+        let moving = draw(
+            &mut cache,
+            &Frame {
+                from: Some((0, 1.0, 0.3)),
+                ..still
+            },
+        );
         assert_eq!((a.w, a.h), (cache.layout.w, cache.layout.h));
-        // The card's middle is opaque; the window's corner is clear.
+        // middle opaque, window corner clear
         let mid = (a.h / 2 * a.w + a.w / 2) as usize;
         assert_eq!(a.px[mid][3], 255);
         assert_eq!(a.px[0][3], 0);
         assert_ne!(a.px, moving.px);
     }
 
-    /// Writes the card at a few moments (steps 2 and 6, one mid-change, one
-    /// pointed at) over a dark background to the BMP named by
-    /// `CINDER_CARD_PREVIEW`.
+    /// writes the card at a few moments (steps 2 and 6, mid change, hovered) to CINDER_CARD_PREVIEW (bmp)
     #[test]
     #[ignore = "writes a picture; set CINDER_CARD_PREVIEW"]
     fn card_preview() {
         let Some(out) = std::env::var_os("CINDER_CARD_PREVIEW") else {
             return;
         };
-        let mut cache = Cache::new(1.0, Colors {
-            brand: BLURPLE,
-            light: mix(BLURPLE, WHITE, 0.42),
-            bg: mix(CARD_BASE, BLURPLE, 0.09),
-        });
+        let mut cache = Cache::new(
+            1.0,
+            Colors {
+                brand: BLURPLE,
+                light: mix(BLURPLE, WHITE, 0.42),
+                bg: mix(CARD_BASE, BLURPLE, 0.09),
+            },
+        );
         let base = Frame {
             step: 1,
             from: None,
@@ -1041,9 +1107,26 @@ mod tests {
         };
         let frames = [
             base,
-            Frame { step: 2, from: Some((1, 1.0, 0.35)), pop: 0.35, ring: Some(0.3), ..base },
-            Frame { step: 4, hover: [0.0, 0.0, 1.0], ..base },
-            Frame { step: 5, from: Some((4, 1.0, 0.6)), pop: 0.6, confetti: Some(0.3), ring: Some(0.4), ..base },
+            Frame {
+                step: 2,
+                from: Some((1, 1.0, 0.35)),
+                pop: 0.35,
+                ring: Some(0.3),
+                ..base
+            },
+            Frame {
+                step: 4,
+                hover: [0.0, 0.0, 1.0],
+                ..base
+            },
+            Frame {
+                step: 5,
+                from: Some((4, 1.0, 0.6)),
+                pop: 0.6,
+                confetti: Some(0.3),
+                ring: Some(0.4),
+                ..base
+            },
         ];
         let cards: Vec<Canvas> = frames.iter().map(|f| draw(&mut cache, f)).collect();
         let (cw, ch) = (cards[0].w as usize, cards[0].h as usize);
@@ -1067,7 +1150,6 @@ mod tests {
                 let c = &cards[(y / ch) * 2 + x / cw];
                 let p = c.px[(y % ch) * cw + x % cw];
                 let a = p[3] as f32 / 255.0;
-                // Premultiplied BGRA over the background (RGB).
                 line.extend([
                     (p[0] as f32 + bg[2] as f32 * (1.0 - a)) as u8,
                     (p[1] as f32 + bg[1] as f32 * (1.0 - a)) as u8,

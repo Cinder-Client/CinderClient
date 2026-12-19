@@ -1,13 +1,8 @@
-//! The interface Cinder plugins are built against: the WIT world
-//! `cinder:plugin` in `wit/plugin.wit`.
-//!
-//! Plugins are WebAssembly components. They export `start`, `on-event`,
-//! `on-timer` and `stop`, and import Cinder's `host` (logging, storage,
-//! timers, time, permissions) and `discord` (the changes a plugin can switch
-//! on) interfaces. Cinder's runtime (`cinder-core`) and the example plugins
-//! generate their bindings from the same file.
+//! the interface plugins build against: the cinder:plugin world in wit/plugin.wit
+//! plugins are wasm components exporting start, on-event, on-timer, stop and importing
+//! host (logging, storage, timers, time, permissions) and discord (what they can switch on).
+//! the runtime and the plugins generate bindings from the same file
 
-/// The interface, as WIT text.
 pub const WIT: &str = include_str!("../wit/plugin.wit");
 
 #[cfg(test)]

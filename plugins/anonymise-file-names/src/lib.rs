@@ -1,8 +1,8 @@
-//! Anonymise File Names: while it's on, files you send get random names.
+//! uploaded files get random names while it's on
 //!
-//! Build: `cargo build --release --target wasm32-wasip2`, then copy
-//! `plugin.json` and `target/wasm32-wasip2/release/anonymise_file_names.wasm`
-//! (as `plugin.wasm`) into `%LocalAppData%\Cinder\plugins\anonymise-file-names\`.
+//! build: cargo build --release --target wasm32-wasip2, then copy plugin.json and
+//! target/wasm32-wasip2/release/anonymise_file_names.wasm (as plugin.wasm) into
+//! %LocalAppData%\Cinder\plugins\anonymise-file-names\
 
 wit_bindgen::generate!({
     world: "plugin",
@@ -26,7 +26,7 @@ impl Guest for AnonymiseFileNames {
     fn on_timer(_id: u32) {}
 
     fn stop() {
-        // Cinder undoes it anyway when a plugin stops; this is just tidy.
+        // cinder undoes it anyway when a plugin stops, just tidy
         let _ = discord::anonymise_uploads(false);
         host::log(Level::Info, "off: files keep their names");
     }

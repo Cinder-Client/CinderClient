@@ -1,6 +1,5 @@
-//! Pieces shared by the changes plugins can switch on in Discord (hidden
-//! typing, hidden channels): who has a change on, and the per-build cache of
-//! where its code is.
+//! shared bits for the discord patches plugins switch on (typing, hidden channels)
+//! who has a patch on + a per-build cache of where its code is
 
 use crate::paths;
 use cinder_locator::Pe;
@@ -9,9 +8,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-/// A change that is on while at least one plugin wants it.
+/// on while at least one plugin wants it
 pub(crate) struct Switch {
-    /// Read by the hook itself.
     on: &'static AtomicBool,
     holders: Mutex<BTreeSet<String>>,
 }
@@ -24,8 +22,7 @@ impl Switch {
         }
     }
 
-    /// Plugin `by` wants the change (or doesn't any more). Returns the new
-    /// state when this flipped it.
+    /// returns the new state if this call flipped it
     pub(crate) fn set(&self, by: &str, on: bool) -> Option<bool> {
         let mut holders = self.holders.lock().unwrap_or_else(|e| e.into_inner());
         if on {
@@ -37,7 +34,6 @@ impl Switch {
         (self.on.swap(now, Ordering::SeqCst) != now).then_some(now)
     }
 
-    /// Whether plugin `by` has the change on.
     pub(crate) fn holds(&self, by: &str) -> bool {
         self.holders
             .lock()
@@ -46,7 +42,6 @@ impl Switch {
     }
 }
 
-/// `.text`: its RVA and bytes.
 pub(crate) fn text<'a>(pe: &Pe<'a>) -> Result<(u32, &'a [u8]), String> {
     let s = pe.section_by_name(".text").ok_or("no .text section")?;
     Ok((
@@ -55,7 +50,7 @@ pub(crate) fn text<'a>(pe: &Pe<'a>) -> Result<(u32, &'a [u8]), String> {
     ))
 }
 
-/// `lea r64, [rip+X]` sites in `code` (at `tva`) with X in `want`: (site, X).
+/// rip-relative lea sites pointing at something in `want`: (site, target)
 pub(crate) fn lea_refs(code: &[u8], tva: u32, want: &HashSet<u32>) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for i in memchr::memchr_iter(0x8d, code) {
@@ -76,7 +71,6 @@ pub(crate) fn lea_refs(code: &[u8], tva: u32, want: &HashSet<u32>) -> Vec<(u32, 
     out
 }
 
-/// `%LocalAppData%\Cinder\cache\<stem>-<build>.txt`.
 fn cache_file(pe: &Pe, stem: &str) -> Option<PathBuf> {
     let build = pe.build_id()?;
     Some(
@@ -86,8 +80,7 @@ fn cache_file(pe: &Pe, stem: &str) -> Option<PathBuf> {
     )
 }
 
-/// What `locate` found, cached per Discord build. The cached answer is used
-/// only if `verify` still accepts it.
+/// cached per discord build, only used if verify still accepts it
 pub(crate) fn cached<T>(
     pe: &Pe,
     stem: &str,

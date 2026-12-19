@@ -1,4 +1,4 @@
-//! Gives the launcher its icon (a Windows resource, see cinder-launcher.rc).
+//! launcher icon (windows resource, see cinder-launcher.rc)
 
 fn main() {
     println!("cargo:rerun-if-changed=cinder-launcher.rc");

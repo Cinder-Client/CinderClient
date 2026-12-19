@@ -1,25 +1,17 @@
-//! Where Cinder's buttons go in Discord's window, every frame.
+//! where cinder's buttons go in discord's window, every frame
 //!
-//! Discord's views anchor them: the composer (`ComposerView`, the message
-//! box) and the server rail's items (`Rail*View`), the highest of which is
-//! the Discord logo. Like the settings views ([`crate::page_area`]), each is
-//! found from its type name, and its bounds are read when it asks
-//! `layout_bounds` for them.
+//! anchored on discord's views: the composer (ComposerView) and the rail items
+//! (Rail*View, the top one is the discord logo). same trick as page_area: found by
+//! type name, bounds read when they ask layout_bounds
 //!
-//! Read All goes in the top bar above the rail, just after the buttons
-//! there (back and forward): small square elements above the logo, within
-//! the rail's width. It takes their size and spacing.
+//! read all goes in the top bar right after back/forward (same size + spacing)
+//! the composer's buttons (gift, gif, stickers, emoji) are small squares in a row on
+//! its right, everything inside it gets seen while it's laid out, the file-name toggle
+//! goes just left of that row
 //!
-//! The composer's own buttons (gift, GIF, stickers, emoji) are small square
-//! elements inside it, in a row on its right: while the composer is laid out,
-//! every element inside it is seen too, and the file-name toggle goes just
-//! left of that row, the same size.
-//!
-//! Discord only lays out what changed, so a view that isn't laid out in a
-//! frame may still be on screen. The composer counts as gone when something
-//! else is laid out over where the toggle is (another page, a pop-up) without
-//! the composer itself; the views that hold it (its "ancestors": laid out
-//! before it, around it) don't count.
+//! discord only lays out what changed so a view missing from a frame can still be on
+//! screen. the composer counts as gone when something else gets laid out over the
+//! toggle without it. the views holding it (its "ancestors") don't count
 
 use crate::page_area::{self, View};
 use crate::switch;
@@ -28,8 +20,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-/// The views, by index.
+/// the rail crate got renamed in 2.0.101989
 const NAMES: [&str; 6] = [
+    "discord_desktop_chat::chat::pane_parts::ComposerView",
+    "discord_desktop_guild_rail_view::rail::tile_view::RailActionView",
+    "discord_desktop_guild_rail_view::rail::tile_view::RailDmView",
+    "discord_desktop_guild_rail_view::rail::tile_view::RailTileView",
+    "discord_desktop_guild_rail_view::rail::tile_view::RailFolderTileView",
+    "discord_desktop_guild_rail_view::rail::tile_view::RailFolderView",
+];
+/// same views in older builds
+const OLD_NAMES: [&str; 6] = [
     "discord_desktop_chat::chat::pane_parts::ComposerView",
     "discord_desktop_guild_rail::rail::tile_view::RailActionView",
     "discord_desktop_guild_rail::rail::tile_view::RailDmView",
@@ -37,6 +38,15 @@ const NAMES: [&str; 6] = [
     "discord_desktop_guild_rail::rail::tile_view::RailFolderTileView",
     "discord_desktop_guild_rail::rail::tile_view::RailFolderView",
 ];
+
+fn names(pe: &Pe) -> &'static [&'static str; 6] {
+    let new = cinder_locator::scan::find_bytes(pe, NAMES[1].as_bytes(), &[".rdata"]);
+    if new.is_empty() {
+        &OLD_NAMES
+    } else {
+        &NAMES
+    }
+}
 const SHORT: [&str; 6] = [
     "ComposerView",
     "RailActionView",
@@ -46,13 +56,12 @@ const SHORT: [&str; 6] = [
     "RailFolderView",
 ];
 const COMPOSER: usize = 0;
-/// Up to 16 rail items are kept per frame.
 const MAX_RAIL: usize = 16;
 
-/// x, y, width, height in GPUI's logical pixels, from the window's top left.
+/// x, y, w, h in logical pixels from the window's top left
 pub(crate) type Bounds = [f32; 4];
 
-// ------------------------------------------------------------- locating ---
+// locating
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Located {
@@ -100,20 +109,18 @@ fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
         pe,
         "anchors",
         || {
-            let (bounds_fn, views) = page_area::locate_views(pe, ptr_base, &NAMES, &SHORT)?;
+            let (bounds_fn, views) = page_area::locate_views(pe, ptr_base, names(pe), &SHORT)?;
             Ok(Located { bounds_fn, views })
         },
-        |l| page_area::views_still_there(pe, ptr_base, l.bounds_fn, &l.views, &NAMES),
+        |l| page_area::views_still_there(pe, ptr_base, l.bounds_fn, &l.views, names(pe)),
         parse,
         format,
     )
 }
 
-/// Return addresses of the views' bounds calls, by index.
 static RETURNS: [AtomicU64; 6] = [const { AtomicU64::new(u64::MAX) }; 6];
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Find the views and start following them (once per process).
 pub(crate) fn install() -> Result<(), String> {
     INSTALLED
         .get_or_init(|| {
@@ -141,7 +148,6 @@ pub(crate) fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Find the views ahead of time (cached per Discord build).
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -152,26 +158,22 @@ pub(crate) fn warm_up() {
     }
 }
 
-// --------------------------------------------------------------- frames ---
+// frames
 
-/// What one frame laid out.
 #[derive(Default)]
 struct Frame {
     id: u64,
     last_note: Option<Instant>,
     done: bool,
     composer: Option<Bounds>,
-    /// Rail items laid out (the logo, DMs, servers, folders), highest first.
+    /// highest first
     rail: Vec<Bounds>,
-    /// Which of the rail's views each of `rail` is.
     rail_kinds: Vec<usize>,
-    /// Small square-ish elements inside the composer (its buttons).
     icons: Vec<Bounds>,
-    /// Small square elements near the top of the window (the top bar's
-    /// buttons among them).
+    /// small squares near the top of the window (the top bar buttons among them)
     top: Vec<Bounds>,
-    /// Elements laid out over the toggle: before the composer was (or without
-    /// it), and after it the ones that hold all of it.
+    /// stuff laid out over the toggle: before the composer (or without it), and after
+    /// it the ones holding all of it
     over_toggle: Vec<Bounds>,
 }
 
@@ -182,23 +184,16 @@ struct State {
     composer: Option<Bounds>,
     toggle: Option<Bounds>,
     toggle_shown: bool,
-    /// Elements that held the composer in any frame since it last moved.
     ancestors: Vec<Bounds>,
-    /// The rail's top item: the Discord logo.
     logo: Option<Bounds>,
-    /// The logo's place before any scrolling.
+    /// before any scrolling
     logo_top: Option<f32>,
-    /// The logo's view (once a whole rail was seen): a server's tile is
-    /// never taken for it.
+    /// set once a whole rail was seen, so a server tile never gets taken for it
     logo_kind: Option<usize>,
-    /// The most rail items one frame laid out (a whole rail).
     most_rail: usize,
-    /// The top bar's back and forward buttons, over the rail (see
-    /// [`back_forward`] and [`merge_pair`]).
     top_buttons: Vec<Bounds>,
-    /// Where Read All is, held steady (see [`Settle`]).
     read_all: Settle,
-    /// Logged once each (geometry only).
+    /// logged once each (geometry only)
     told_toggle: bool,
     told_rail: bool,
     told_top: bool,
@@ -235,7 +230,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     told_top: false,
 });
 
-/// Frames are apart by more than this, if Discord's drawing isn't seen.
+/// frames are further apart than this when discord's drawing isn't seen
 const FRAME_GAP: Duration = Duration::from_millis(4);
 const MAX_LISTED: usize = 256;
 
@@ -264,11 +259,10 @@ fn same(a: &Bounds, b: &Bounds) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.5)
 }
 
-/// Discord asked for an element's bounds (on its UI thread, inside
-/// `layout_bounds`): `ret` is where from, `b` the answer.
+/// `ret` = caller, `b` = the answer. ui thread, inside layout_bounds
 ///
 /// # Safety
-/// `window` is `layout_bounds`' window argument.
+/// `window` is layout_bounds' window arg
 pub(crate) unsafe fn note(ret: u64, b: Bounds, window: *const u8) {
     if b.iter().any(|v| !v.is_finite()) {
         return;
@@ -300,7 +294,7 @@ pub(crate) unsafe fn note(ret: u64, b: Bounds, window: *const u8) {
     }
     match k {
         Some(COMPOSER) => {
-            // The main chat's composer is the widest one.
+            // the main chat's composer is the widest one
             if s.frame.composer.is_none_or(|c| b[2] > c[2]) {
                 s.frame.composer = Some(b);
             }
@@ -322,7 +316,7 @@ pub(crate) unsafe fn note(ret: u64, b: Bounds, window: *const u8) {
                 if small && inside(&b, &c) && s.frame.icons.len() < MAX_LISTED {
                     s.frame.icons.push(b);
                 }
-                // A view that lays itself out after its children.
+                // a view that lays itself out after its children
                 if inside(&c, &b) && s.frame.over_toggle.len() < MAX_LISTED {
                     s.frame.over_toggle.push(b);
                 }
@@ -335,7 +329,6 @@ pub(crate) unsafe fn note(ret: u64, b: Bounds, window: *const u8) {
     }
 }
 
-/// Discord is drawing what it laid out: the frame is complete.
 pub(crate) fn frame_drawn() {
     if let Ok(mut s) = STATE.try_lock() {
         s.finish();
@@ -343,11 +336,9 @@ pub(crate) fn frame_drawn() {
 }
 
 impl State {
-    /// The logo and the top of the item under it, from what frame `f` laid
-    /// out in the rail, if it says where the logo is. A frame lays out only
-    /// what changed: a few tiles (a hover, a folder opening) say nothing,
-    /// unless they're above it (scrolling); the logo moves down (scrolling
-    /// back) only in a frame that laid out a whole rail.
+    /// a frame only lays out what changed: a few tiles (hover, folder opening) say
+    /// nothing unless they're above it (scrolling). the logo only moves down
+    /// (scrolling back) in a frame with a whole rail
     fn logo_from(&mut self, f: &Frame) -> Option<(Bounds, Option<f32>)> {
         let (top, under) = rail_top(&f.rail)?;
         let kind = f
@@ -401,8 +392,7 @@ impl State {
                     }
                 );
             }
-            // A frame lays out only what changed (the caret blinking: the
-            // composer alone), so what held it is kept across frames.
+            // the caret blinking lays out only the composer, so keep what held it across frames
             if self.composer.is_none_or(|old| !same(&old, &c)) {
                 self.ancestors.clear();
             }
@@ -415,9 +405,8 @@ impl State {
             self.toggle = Some(toggle.0);
             self.toggle_shown = true;
         } else if let (true, Some(c)) = (self.toggle_shown, self.composer) {
-            // Gone only when something new is laid out over all of where it
-            // was (another page). What scrolls under it (the messages) and
-            // what's inside it don't count.
+            // gone only when something new covers all of it (another page). stuff scrolling
+            // under it (messages) or inside it doesn't count
             let replaced = f
                 .over_toggle
                 .iter()
@@ -468,9 +457,8 @@ impl State {
     }
 }
 
-/// Take a back/forward pair a frame laid out into what's known: a pair
-/// inside the known one (the icons in the buttons) or smaller isn't the
-/// buttons, anything else is (the window was resized, or rescaled).
+/// a pair inside the known one (the icons in the buttons) or smaller isn't the
+/// buttons, anything else is (resize, rescale)
 fn merge_pair(known: &mut Vec<Bounds>, pair: [Bounds; 2]) {
     if let [a, b] = known[..] {
         let icons = inside(&pair[0], &a) && inside(&pair[1], &b);
@@ -486,8 +474,8 @@ fn overlap(a: &Bounds, b: &Bounds) -> bool {
     a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3]
 }
 
-/// A place that changes only once the new one has held for [`SETTLE`]: a
-/// button doesn't jump about while Discord lays out bits of the top bar.
+/// only moves once the new place held for SETTLE, so it doesn't jump around while
+/// discord lays out bits of the bar
 #[derive(Default)]
 struct Settle {
     at: Option<Bounds>,
@@ -506,7 +494,7 @@ impl Settle {
         if same(&wanted, &self.at) {
             self.next = None;
         } else if self.at.is_none() {
-            // The first place: straight away.
+            // first place: right away
             self.at = wanted;
             self.next = None;
         } else {
@@ -524,7 +512,6 @@ impl Settle {
     }
 }
 
-/// Small and square: might be one of the top bar's buttons.
 fn is_top_button(b: &Bounds) -> bool {
     (12.0..=40.0).contains(&b[2])
         && (12.0..=40.0).contains(&b[3])
@@ -533,14 +520,12 @@ fn is_top_button(b: &Bounds) -> bool {
         && b[1] + b[3] <= 72.0
 }
 
-/// How far down the top bar's buttons reach: the bar, above the rail and
-/// the channel list's header (its own elements, a server's banner, badges).
+/// the bar only, above the rail and the channel list header (its banner, badges)
 const TOP_BAR: f32 = 36.0;
 
-/// The top bar's back and forward buttons over the rail (`left`..`right`):
-/// two buttons the same size, side by side, at the top of the window. Of
-/// pairs (a button and the icon in it count as two), the biggest. A hover's
-/// backdrop, the rail's logo and a server's badges have no twin there.
+/// back/forward: two same-size buttons side by side at the top, over the rail. the
+/// biggest such pair (a button + its icon make two pairs). hover backdrops, the logo
+/// and badges have no twin there
 fn back_forward(top: &[Bounds], left: f32, right: f32) -> Option<[Bounds; 2]> {
     let near: Vec<Bounds> = top
         .iter()
@@ -567,18 +552,15 @@ fn back_forward(top: &[Bounds], left: f32, right: f32) -> Option<[Bounds; 2]> {
     best
 }
 
-/// Read All's place: right after the top bar's buttons over the rail
-/// (back and forward, at the rail's left edge), the last one's size, spaced
-/// as they are; without them, in the top bar over the rail's left side
-/// (`logo`, where its top is when not scrolled: `logo_top`).
+/// right after back/forward, same size and spacing. without them, in the top bar
+/// over the rail's left side
 fn read_all_place(buttons: &[Bounds], logo: &Bounds, logo_top: f32) -> Option<Bounds> {
     let last = buttons
         .iter()
         .copied()
         .max_by(|a, b| (a[0] + a[2]).total_cmp(&(b[0] + b[2])));
     if let Some(last) = last {
-        // The gap between the last two buttons of its size (back and
-        // forward), not to anything else up there (a hover's backdrop).
+        // gap between back and forward only, not to a hover backdrop
         let spacing = buttons
             .iter()
             .filter(|b| (b[2] - last[2]).abs() <= 1.0 && (b[3] - last[3]).abs() <= 1.0)
@@ -589,15 +571,21 @@ fn read_all_place(buttons: &[Bounds], logo: &Bounds, logo_top: f32) -> Option<Bo
             .clamp(2.0, 12.0);
         return Some([last[0] + last[2] + spacing, last[1], last[2], last[3]]);
     }
-    // A logo seen lower than the top bar is a rail scrolled, not its top.
+    // a logo lower than the bar is a scrolled rail, not its top
     let logo_top = logo_top.min(TOP_BAR - 4.0);
     let size = (logo_top * 0.75).clamp(16.0, 28.0);
-    (logo_top >= size).then(|| [logo[0] + 8.0, ((logo_top - size) / 2.0).max(0.0), size, size])
+    (logo_top >= size).then(|| {
+        [
+            logo[0] + 8.0,
+            ((logo_top - size) / 2.0).max(0.0),
+            size,
+            size,
+        ]
+    })
 }
 
-/// The rail's highest item (the Discord logo) and the top of the next one,
-/// from the items one frame laid out. A frame that laid out a single item
-/// (one tile redrawn) says nothing about the top unless it's above the rest.
+/// the logo + top of the next item. a frame with one item (a tile redrawn) says
+/// nothing unless it's above the rest
 fn rail_top(items: &[Bounds]) -> Option<(Bounds, Option<f32>)> {
     let top = items.iter().copied().min_by(|a, b| a[1].total_cmp(&b[1]))?;
     let under = items
@@ -608,8 +596,7 @@ fn rail_top(items: &[Bounds]) -> Option<(Bounds, Option<f32>)> {
     (items.len() >= 2).then_some((top, under))
 }
 
-/// The composer's own buttons: the right-most row of small square elements
-/// (an element and the icon inside it count once).
+/// rightmost row of small squares (a button and its icon count once)
 fn row_of(c: &Bounds, icons: &[Bounds]) -> Vec<Bounds> {
     let mut outer: Vec<Bounds> = Vec::new();
     let mut by_size = icons.to_vec();
@@ -635,7 +622,7 @@ fn row_of(c: &Bounds, icons: &[Bounds]) -> Vec<Bounds> {
         .filter(|o| (center(o).1 - cy).abs() <= 4.0)
         .collect();
     row.sort_by(|a, b| a[0].total_cmp(&b[0]));
-    // Only the ones next to each other, from the right.
+    // only neighbours, from the right
     let mut keep = vec![*row.last().unwrap()];
     for o in row.iter().rev().skip(1) {
         let next = keep.last().unwrap();
@@ -649,8 +636,7 @@ fn row_of(c: &Bounds, icons: &[Bounds]) -> Vec<Bounds> {
     keep
 }
 
-/// Where the toggle goes in composer `c`: left of its buttons' row, the same
-/// size and spacing (`true`), or a default place at its right (`false`).
+/// left of the buttons row, same size and spacing (true), or a default spot on its right (false)
 fn toggle_place(c: &Bounds, icons: &[Bounds]) -> (Bounds, bool) {
     let row = row_of(c, icons);
     if row.len() >= 2 {
@@ -682,13 +668,10 @@ fn toggle_place(c: &Bounds, icons: &[Bounds]) -> (Bounds, bool) {
     )
 }
 
-/// Where the buttons are now, in Discord's window (physical pixels from its
-/// client area's top left).
+/// physical pixels from the client area's top left
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Places {
-    /// The file-name toggle, while the composer is on screen.
     pub toggle: Option<[i32; 4]>,
-    /// Read All, in the top bar over the server rail.
     pub read_all: Option<[i32; 4]>,
     pub scale: f32,
 }
@@ -701,10 +684,9 @@ fn px(b: Bounds, scale: f32) -> [i32; 4] {
     [x, y, r - x, bot - y]
 }
 
-/// Where the buttons go now.
 pub(crate) fn places() -> Places {
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    // A frame that ended without Discord's drawing being seen.
+    // a frame that ended without discord's drawing being seen
     if s.frame
         .last_note
         .is_some_and(|t| t.elapsed() > Duration::from_millis(15))
@@ -745,8 +727,8 @@ pub(crate) fn places() -> Places {
     }
 }
 
-/// At start-up, if a plugin with a button is on: follow the views now, so
-/// Discord's first frames (which lay out everything) are seen.
+/// at startup if a plugin with a button is on, so discord's first frames
+/// (which lay out everything) get seen
 pub(crate) fn arm_at_startup() {
     let s = crate::settings::Settings::load();
     let wanted = ["read-all-notifications", "anonymise-file-names"];
@@ -758,12 +740,10 @@ pub(crate) fn arm_at_startup() {
     }
 }
 
-/// Whether the views are being followed.
 pub(crate) fn following() -> bool {
     matches!(INSTALLED.get(), Some(Ok(())))
 }
 
-/// Stop or resume looking at every element (when no button needs it).
 pub(crate) fn set_active(on: bool) {
     if following() {
         page_area::set_others(on);
@@ -784,7 +764,7 @@ mod tests {
         let pe = Pe::parse(&img, cinder_locator::pe::Backing::Mapped).unwrap();
         let t0 = Instant::now();
         let (bounds_fn, views) =
-            page_area::locate_views(&pe, pe.image_base, &NAMES, &SHORT).unwrap();
+            page_area::locate_views(&pe, pe.image_base, names(&pe), &SHORT).unwrap();
         println!("bounds fn {bounds_fn:x} ({} ms)", t0.elapsed().as_millis());
         for (v, n) in views.iter().zip(SHORT) {
             println!("  {n}: prepaint {:x}, call {:x}", v.prepaint, v.site);
@@ -794,7 +774,7 @@ mod tests {
             pe.image_base,
             bounds_fn,
             &views,
-            &NAMES
+            names(&pe)
         ));
         let settings = page_area::locate(&pe, pe.image_base).unwrap();
         assert_eq!(settings.bounds_fn, bounds_fn, "the same layout_bounds");
@@ -803,8 +783,7 @@ mod tests {
     #[test]
     fn the_toggle_goes_left_of_the_composers_buttons() {
         let c = [300.0, 900.0, 1000.0, 56.0];
-        // gift, GIF, stickers, emoji (each a 32 button with a 20 icon in it),
-        // the text box, and the upload button on the left.
+        // gift, gif, stickers, emoji (32 buttons with 20 icons), the text box, upload on the left
         let mut icons = Vec::new();
         for i in 0..4 {
             let x = 1140.0 + i as f32 * 36.0;
@@ -848,19 +827,28 @@ mod tests {
     fn a_few_tiles_redrawn_are_never_the_logo() {
         let tile = |y: f32| (3, [0.0, y, 80.0, 40.0]);
         let mut s = State::default();
-        // The whole rail: the logo (an action), then servers.
+        // whole rail: the logo, then servers
         let mut whole = vec![(1, [0.0, 32.0, 80.0, 40.0])];
         whole.extend((0..15).map(|i| tile(83.0 + 51.0 * i as f32)));
         s.frame = rail_frame(&whole);
         s.finish();
         assert_eq!(s.logo.unwrap()[1], 32.0);
-        // Five tiles lower down redrawn (a folder opening): the logo stays.
-        s.frame = rail_frame(&(4..9).map(|i| tile(83.0 + 51.0 * i as f32)).collect::<Vec<_>>());
+        // five tiles further down redrawn (folder opening): the logo stays
+        s.frame = rail_frame(
+            &(4..9)
+                .map(|i| tile(83.0 + 51.0 * i as f32))
+                .collect::<Vec<_>>(),
+        );
         s.finish();
         assert_eq!(s.logo.unwrap()[1], 32.0);
         assert_eq!(s.logo_top, Some(32.0));
-        // Scrolled down by 100 (the whole rail again): it moves up, and back.
-        let moved = |d: f32| whole.iter().map(|&(k, b)| (k, [b[0], b[1] + d, b[2], b[3]])).collect::<Vec<_>>();
+        // scrolled down 100 (whole rail again): moves up, and back
+        let moved = |d: f32| {
+            whole
+                .iter()
+                .map(|&(k, b)| (k, [b[0], b[1] + d, b[2], b[3]]))
+                .collect::<Vec<_>>()
+        };
         s.frame = rail_frame(&moved(-100.0));
         s.finish();
         assert_eq!(s.logo.unwrap()[1], -68.0);
@@ -872,20 +860,24 @@ mod tests {
     #[test]
     fn read_all_goes_after_the_top_bar_buttons() {
         let logo = [0.0, 32.0, 80.0, 40.0];
-        // Back and forward (each a button with an icon in it), and a wide
-        // title element elsewhere.
-        // (As Phoenix lays them out: at the rail's left edge.)
+        // back and forward (button + icon each) and a wide title element elsewhere
         let back = [12.0, 4.0, 24.0, 24.0];
         let fwd = [40.0, 4.0, 24.0, 24.0];
-        let seen = [back, [16.0, 8.0, 16.0, 16.0], fwd, [44.0, 8.0, 16.0, 16.0], [700.0, 4.0, 24.0, 24.0]];
+        let seen = [
+            back,
+            [16.0, 8.0, 16.0, 16.0],
+            fwd,
+            [44.0, 8.0, 16.0, 16.0],
+            [700.0, 4.0, 24.0, 24.0],
+        ];
         let row = back_forward(&seen, logo[0], logo[0] + logo[2]).unwrap();
         assert_eq!(row, [back, fwd]);
         let r = read_all_place(&row, &logo, 32.0).unwrap();
         assert_eq!(r, [68.0, 4.0, 24.0, 24.0]);
-        // With a bigger element behind the first (seen too): the same.
+        // a bigger element behind the first: same
         let r2 = read_all_place(&[[0.0, 0.0, 32.0, 32.0], back, fwd], &logo, 32.0).unwrap();
         assert_eq!(r2, r);
-        // None seen: over the rail's left side, inside the top bar.
+        // none seen: over the rail's left side, in the top bar
         let r = read_all_place(&[], &logo, 32.0).unwrap();
         assert!(r[1] >= 0.0 && r[1] + r[3] <= 32.0 && r[0] >= 0.0);
     }
@@ -895,7 +887,6 @@ mod tests {
         let mut s = State::default();
         let c = [300.0, 900.0, 1000.0, 56.0];
         let root = [0.0, 0.0, 1600.0, 1000.0];
-        // Laid out: the window, then the composer.
         s.toggle = Some([1104.0, 912.0, 32.0, 32.0]);
         s.frame = Frame {
             id: 1,
@@ -905,7 +896,7 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
-        // The window again (an ancestor): still there.
+        // the window again (an ancestor): still there
         s.frame = Frame {
             id: 2,
             over_toggle: vec![root],
@@ -913,7 +904,7 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
-        // Something inside the composer: still there.
+        // something inside the composer: still there
         s.frame = Frame {
             id: 3,
             over_toggle: vec![[310.0, 905.0, 900.0, 46.0]],
@@ -921,7 +912,7 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
-        // A message scrolling under it: still there.
+        // a message scrolling under it: still there
         s.frame = Frame {
             id: 4,
             over_toggle: vec![[300.0, 890.0, 1000.0, 60.0]],
@@ -929,8 +920,7 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
-        // The caret blinking (the composer alone), then the window again
-        // (a hover elsewhere): still there.
+        // the caret blinking, then the window again (hover elsewhere): still there
         s.frame = Frame {
             id: 5,
             composer: Some(c),
@@ -944,7 +934,7 @@ mod tests {
         };
         s.finish();
         assert!(s.toggle_shown);
-        // Another page over it: gone.
+        // another page over it: gone
         s.frame = Frame {
             id: 7,
             over_toggle: vec![root, [280.0, 60.0, 1300.0, 940.0]],
@@ -960,7 +950,6 @@ mod tests {
         let c = [300.0, 900.0, 1000.0, 56.0];
         let pane = [280.0, 60.0, 1300.0, 940.0];
         s.toggle = Some([1104.0, 912.0, 32.0, 32.0]);
-        // The pane lays itself out after the composer.
         s.frame = Frame {
             id: 1,
             done: false,
@@ -998,13 +987,21 @@ mod tests {
         merge_pair(&mut known, pair);
         let at = read_all_place(&known, &logo, 32.0);
         assert_eq!(at, Some([76.0, 4.0, 24.0, 24.0]));
-        // What Discord laid out of the top bar while servers and DMs were
-        // switched (from a log): none of it is a back/forward pair.
+        // what discord laid out of the top bar while switching servers/dms (from a log),
+        // none of it is a back/forward pair
         let frames: [&[Bounds]; 5] = [
             &[[20.0, 32.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0]],
             &[[8.0, 0.0, 32.0, 32.0], [44.0, 4.0, 24.0, 24.0]],
-            &[[20.0, 32.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0], [61.0, 44.0, 16.0, 16.0]],
-            &[[20.0, 10.0, 40.0, 40.0], [20.0, 32.0, 40.0, 40.0], [61.0, 55.0, 16.0, 16.0]],
+            &[
+                [20.0, 32.0, 40.0, 40.0],
+                [20.0, 32.0, 40.0, 40.0],
+                [61.0, 44.0, 16.0, 16.0],
+            ],
+            &[
+                [20.0, 10.0, 40.0, 40.0],
+                [20.0, 32.0, 40.0, 40.0],
+                [61.0, 55.0, 16.0, 16.0],
+            ],
             &[back],
         ];
         for f in frames {
@@ -1014,18 +1011,19 @@ mod tests {
         }
         assert_eq!(known, vec![back, fwd]);
         assert_eq!(read_all_place(&known, &logo, 32.0), at);
-        // The icons inside the buttons are a pair too, but not the buttons.
-        merge_pair(&mut known, [[16.0, 8.0, 16.0, 16.0], [48.0, 8.0, 16.0, 16.0]]);
+        // the icons inside the buttons are a pair too, but not the buttons
+        merge_pair(
+            &mut known,
+            [[16.0, 8.0, 16.0, 16.0], [48.0, 8.0, 16.0, 16.0]],
+        );
         assert_eq!(known, vec![back, fwd]);
-        // A pair that moved is taken as it is.
         let moved = [[12.0, 6.0, 24.0, 24.0], [44.0, 6.0, 24.0, 24.0]];
         merge_pair(&mut known, moved);
         assert_eq!(known, moved.to_vec());
-        // A backdrop near the arrows doesn't change the spacing.
+        // a backdrop near the arrows doesn't change the spacing
         let with_backdrop = [[8.0, 0.0, 32.0, 32.0], back, fwd];
         assert_eq!(read_all_place(&with_backdrop, &logo, 32.0), at);
-        // A logo seen far down (a scrolled rail) doesn't drag the default
-        // place out of the top bar.
+        // a logo far down (scrolled rail) doesn't drag the default spot out of the bar
         let r = read_all_place(&[], &[0.0, 483.0, 80.0, 50.0], 483.0).unwrap();
         assert!(r[1] + r[3] <= TOP_BAR);
     }
@@ -1035,11 +1033,15 @@ mod tests {
         let t0 = Instant::now();
         let (a, b) = ([76.0, 4.0, 24.0, 24.0], [40.0, 4.0, 24.0, 24.0]);
         let mut s = Settle::default();
-        assert_eq!(s.see(Some(a), t0), Some(a), "the first place is taken straight away");
-        // A blip to elsewhere and back doesn't move it.
+        assert_eq!(
+            s.see(Some(a), t0),
+            Some(a),
+            "the first place is taken straight away"
+        );
+        // a blip somewhere else and back doesn't move it
         assert_eq!(s.see(Some(b), t0 + Duration::from_millis(16)), Some(a));
         assert_eq!(s.see(Some(a), t0 + Duration::from_millis(32)), Some(a));
-        // A new place that holds does.
+        // a new place that holds does
         assert_eq!(s.see(Some(b), t0 + Duration::from_millis(100)), Some(a));
         assert_eq!(s.see(Some(b), t0 + Duration::from_millis(200)), Some(a));
         assert_eq!(s.see(Some(b), t0 + Duration::from_millis(400)), Some(b));

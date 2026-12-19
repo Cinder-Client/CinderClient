@@ -1,18 +1,11 @@
-//! Cinder's pages inside Discord's settings: the thread that draws them, and
-//! the mouse input that reaches them.
-//!
-//! - Discord's render thread says where the settings page area is and which
-//!   row is selected ([`set_view`], from `overlay`).
-//! - This module's thread ("cinder-page") runs the settings app's pages
-//!   ([`crate::ui::SettingsApp::embedded`]) with egui and draws them into a
-//!   composition swap chain on Cinder's own Direct3D device
-//!   ([`crate::egui_d3d`]). It draws once the settings are open, so the page
-//!   is ready before a Cinder row is clicked.
-//! - `overlay` puts that swap chain on screen over the page area as part of
-//!   Discord's own frame ([`layer`]), and says where it is ([`set_panel`]).
-//! - Discord's window is subclassed: mouse messages over the panel go to egui
-//!   instead of Discord (whose own page is still there, hidden). Everything
-//!   else, the keyboard included, goes to Discord as before.
+//! cinder's pages inside discord's settings: the thread drawing them + the mouse input
+//! - discord's render thread says where the page area is and which row is selected (set_view)
+//! - the "cinder-page" thread runs the settings app's pages with egui and draws them into
+//!   a composition swap chain on cinder's own d3d device. it starts drawing once settings
+//!   open so the page is ready before the row gets clicked
+//! - overlay puts the swap chain over the page area as part of discord's own frame
+//! - discord's window is subclassed: mouse over the panel goes to egui, everything
+//!   else (keyboard too) goes to discord like before
 
 use crate::breaker;
 use crate::com::Com;
@@ -33,7 +26,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-// From WinUser.h (not in the windows-sys modules Cinder uses).
+// from WinUser.h, not in the windows-sys modules used here
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const MK_LBUTTON: usize = 0x01;
 const MK_RBUTTON: usize = 0x02;
@@ -41,13 +34,12 @@ const MK_MBUTTON: usize = 0x10;
 const MK_XBUTTON1: usize = 0x20;
 const MK_XBUTTON2: usize = 0x40;
 
-/// How often the thread wakes when nothing happens (to subclass a new window).
+/// idle wakeup (to subclass a new window)
 const IDLE: Duration = Duration::from_millis(250);
-/// Failed draws in a row after which the thread gives up for the session.
+/// failed draws in a row before giving up for the session
 const MAX_FAILURES: u32 = 5;
 
-/// Where Discord's settings page area is, in the window's client pixels,
-/// and which Cinder row is selected (or [`sidebar_click::NO_ROW`]).
+/// page area in client pixels + selected cinder row (or NO_ROW)
 #[derive(Clone, Copy)]
 pub(crate) struct View {
     pub area: RECT,
@@ -75,7 +67,6 @@ impl View {
     }
 }
 
-/// Mouse input over the panel, in pixels from its top-left.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Input {
     Move(i32, i32),
@@ -102,7 +93,6 @@ enum Msg {
 
 static VIEW: Mutex<Option<View>> = Mutex::new(None);
 static TX: OnceLock<Sender<Msg>> = OnceLock::new();
-/// The swap chain, once a page has been drawn into it.
 static CHAIN: Mutex<Option<Com>> = Mutex::new(None);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -112,7 +102,6 @@ fn send(m: Msg) {
     }
 }
 
-/// Start the page thread. Once per session.
 pub(crate) fn start() {
     let (tx, rx) = std::sync::mpsc::channel();
     if TX.set(tx).is_err() {
@@ -133,7 +122,7 @@ pub(crate) fn start() {
     }
 }
 
-/// Called by Discord's render thread each frame (cheap when nothing changed).
+/// discord's render thread, every frame (cheap when nothing changed)
 pub(crate) fn set_view(v: Option<View>) {
     if !RUNNING.load(Ordering::Relaxed) {
         return;
@@ -154,8 +143,7 @@ fn view() -> Option<View> {
     VIEW.lock().ok().and_then(|v| *v)
 }
 
-/// What Discord's next frame should show: Cinder's swap chain at the page
-/// area, while a Cinder row is selected and a page has been drawn.
+/// cinder's swap chain at the page area while a cinder row is selected and a page got drawn
 pub(crate) fn layer() -> Option<(RECT, Com)> {
     if !RUNNING.load(Ordering::Relaxed) {
         return None;
@@ -170,7 +158,7 @@ pub(crate) fn layer() -> Option<(RECT, Com)> {
     Some((v.area, chain))
 }
 
-// -------------------------------------------------------------- thread ---
+// thread
 
 struct Gfx {
     painter: Painter,
@@ -241,10 +229,8 @@ fn run(rx: Receiver<Msg>) {
             Ok(delay) => {
                 failures = 0;
                 drawn = Some(v);
-                // (Don't ask Discord to repaint here: a repaint without
-                // layout looks like the settings closing.)
-                // While no Cinder page is showing, the page drawn ahead of
-                // time is enough; don't keep redrawing it.
+                // no repaint request here, a repaint without layout looks like settings closing.
+                // while no cinder page shows the one drawn ahead is enough
                 due = delay
                     .filter(|_| v.page().is_some())
                     .map(|d| Instant::now() + d);
@@ -263,7 +249,6 @@ fn run(rx: Receiver<Msg>) {
     }
 }
 
-/// Draw one frame of the page for `v`; returns when egui wants the next one.
 fn draw(
     ctx: &egui::Context,
     app: &mut SettingsApp,
@@ -309,7 +294,7 @@ fn draw(
     g.painter.set_textures(&out.textures_delta)?;
     let prims = ctx.tessellate(out.shapes, out.pixels_per_point);
     let rtv = g.target.back_buffer(&g.painter.gpu)?;
-    // In gamma space, like everything egui draws.
+    // gamma space like everything egui draws
     let clear = {
         let c = ui::content();
         [c.r(), c.g(), c.b(), 255]
@@ -361,9 +346,8 @@ fn to_egui(i: Input, scale: f32) -> egui::Event {
     }
 }
 
-// --------------------------------------------------------------- input ---
+// input
 
-/// The panel on screen, in client pixels (set as Discord commits it).
 static PANEL_ON: AtomicBool = AtomicBool::new(false);
 static PANEL: [AtomicI32; 4] = [
     AtomicI32::new(0),
@@ -371,26 +355,22 @@ static PANEL: [AtomicI32; 4] = [
     AtomicI32::new(0),
     AtomicI32::new(0),
 ];
-/// When the user last pressed a key, or a mouse button anywhere but on
-/// Cinder's page, in Discord's window (`GetTickCount64`; 0 = never).
+/// last key press or click outside cinder's page in discord's window (GetTickCount64, 0 = never)
 static LAST_DISMISSAL: AtomicU64 = AtomicU64::new(0);
-/// How long after such input a redraw can mean the settings closed.
+/// how long after that a redraw can mean settings closed
 const DISMISSAL_WINDOW_MS: u64 = 1500;
 
-/// Key presses: Discord has keyboard shortcuts that can close the settings.
-/// (Clicks that close them are handled as they happen, in `route`.)
+/// key presses, discord has shortcuts that close settings (clicks get handled in route)
 fn note_dismissal(msg: u32) {
     if matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN) {
         LAST_DISMISSAL.store(unsafe { GetTickCount64() }.max(1), Ordering::Relaxed);
     }
 }
 
-/// Discord's UI threads Cinder has a keyboard hook on.
 static KEY_HOOKS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
-/// Discord takes its key messages straight from the queue: they never reach
-/// the window procedure. A message hook on its UI thread (this process
-/// only) sees each one as Discord takes it, before Discord acts on it.
+/// discord pulls key messages straight off the queue, they never hit the wndproc.
+/// a message hook on its ui thread (this process only) sees each one first
 fn hook_keyboard(hwnd: HWND) {
     let tid = unsafe { GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) };
     if tid == 0 {
@@ -414,7 +394,7 @@ fn hook_keyboard(hwnd: HWND) {
 }
 
 unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    // HC_ACTION with PM_REMOVE: Discord is taking this message off its queue.
+    // HC_ACTION + PM_REMOVE: discord is taking it off the queue
     if code == HC_ACTION as i32 && wp == PM_REMOVE as usize && lp != 0 {
         let m = &*(lp as *const MSG);
         if m.message == WM_KEYDOWN || m.message == WM_SYSKEYDOWN {
@@ -425,7 +405,7 @@ unsafe extern "system" fn message_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRE
     CallNextHookEx(std::ptr::null_mut(), code, wp, lp)
 }
 
-/// A key message Discord is about to act on (`lp` bit 31 clear: pressed).
+/// lp bit 31 clear = pressed
 fn on_key(vk: WPARAM, lp: LPARAM) {
     if (lp as usize >> 31) & 1 != 0 {
         return;
@@ -436,8 +416,7 @@ fn on_key(vk: WPARAM, lp: LPARAM) {
     }
 }
 
-/// Whether a redraw now can be the settings closing. Without the window
-/// subclassed there's no way to tell, so yes.
+/// without the subclass there's no way to tell, so yes
 pub(crate) fn dismissed_recently() -> bool {
     let subclassed = ORIGINALS.lock().map(|l| !l.is_empty()).unwrap_or(false);
     if !subclassed {
@@ -448,17 +427,15 @@ pub(crate) fn dismissed_recently() -> bool {
     })
 }
 
-/// Discord's settings sidebar, in client pixels (left, top, right, bottom;
-/// `i32::MIN` left = unknown). With the page area it gives the settings'
-/// box: the sidebar's left and top edges, the page area's right edge, the
-/// lower of the two bottoms.
+/// settings sidebar in client pixels (l, t, r, b; i32::MIN = unknown). with the page
+/// area it gives the settings box
 static SIDEBAR: [AtomicI32; 4] = [
     AtomicI32::new(i32::MIN),
     AtomicI32::new(0),
     AtomicI32::new(0),
     AtomicI32::new(0),
 ];
-/// The close button's part of the header: this far in from the page area's right edge.
+/// close button area: this far in from the page area's right edge
 const CLOSE_BUTTON_WIDTH: i32 = 64;
 
 pub(crate) fn set_settings_sidebar(r: RECT) {
@@ -477,9 +454,7 @@ fn settings_sidebar() -> Option<RECT> {
     })
 }
 
-/// Whether input while the page `p` is shown closes the settings: Esc, a
-/// click on the header's close button (the header runs from the settings'
-/// top edge down to the page area), or a click outside the settings.
+/// esc, a click on the header close button, or a click outside settings
 fn closes_settings(msg: u32, wp: WPARAM, lp: LPARAM, p: &RECT, sidebar: Option<RECT>) -> bool {
     match msg {
         WM_KEYDOWN => wp == VK_ESCAPE as usize,
@@ -500,10 +475,8 @@ fn closes_settings(msg: u32, wp: WPARAM, lp: LPARAM, p: &RECT, sidebar: Option<R
     }
 }
 
-/// The settings are closing: hide Cinder's page with Discord's next frame.
 static CLOSE_PENDING: AtomicBool = AtomicBool::new(false);
 
-/// Input that closes the settings arrived: hide with Discord's next frame.
 fn settings_closing_by(what: &str) {
     if !CLOSE_PENDING.swap(true, Ordering::SeqCst) {
         log::info!(
@@ -512,8 +485,7 @@ fn settings_closing_by(what: &str) {
     }
 }
 
-/// Called by Discord's render thread before each frame of its window: if
-/// input closed the settings since the last frame, the page goes now.
+/// render thread, before each frame: if input closed settings the page goes now
 pub(crate) fn take_close() -> bool {
     if !CLOSE_PENDING.swap(false, Ordering::SeqCst) {
         return false;
@@ -522,18 +494,15 @@ pub(crate) fn take_close() -> bool {
     true
 }
 
-/// Input at `at` (0 = none) is recent enough at `now`.
 fn within_window(at: u64, now: u64) -> bool {
     at != 0 && now.saturating_sub(at) <= DISMISSAL_WINDOW_MS
 }
 
-/// egui's cursor: 0 arrow, 1 hand, 2 text.
+/// 0 arrow, 1 hand, 2 text
 static CURSOR: AtomicU8 = AtomicU8::new(0);
-/// Discord's windows Cinder subclassed: (window, its own window procedure).
 static ORIGINALS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
 
-/// Where the panel is on screen now (`None`: not shown). Called as Discord
-/// commits the frame that shows or hides it.
+/// None = hidden. called as discord commits the frame showing/hiding it
 pub(crate) fn set_panel(r: Option<RECT>) {
     if let Some(r) = r {
         for (a, v) in PANEL.iter().zip([r.left, r.top, r.right, r.bottom]) {
@@ -563,7 +532,6 @@ fn cursor_code(c: egui::CursorIcon) -> u8 {
     }
 }
 
-/// Subclass Discord's main window, once per window.
 fn subclass_main_window() {
     let hwnd = crate::overlay::main_hwnd();
     if hwnd.is_null() {
@@ -579,7 +547,7 @@ fn subclass_main_window() {
     if current == 0 || current == ours {
         return;
     }
-    // Listed before the switch: messages can arrive as soon as it's made.
+    // listed before the switch, messages can come in right away
     list.push((hwnd as isize, current));
     drop(list);
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours) };
@@ -608,9 +576,8 @@ fn original(hwnd: HWND) -> isize {
 }
 
 thread_local! {
-    /// The pointer is over the panel (Discord's UI thread only).
+    /// ui thread only
     static HOVER: Cell<bool> = const { Cell::new(false) };
-    /// A button went down on the panel and hasn't come up yet.
     static CAPTURE: Cell<bool> = const { Cell::new(false) };
 }
 
@@ -625,7 +592,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
-/// Discord's own window procedure.
 unsafe fn call_original(orig: isize, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if orig != 0 {
         CallWindowProcW(
@@ -663,11 +629,11 @@ fn modifiers() -> egui::Modifiers {
     }
 }
 
-/// Handle a message for the panel; `None` passes it on to Discord.
+/// None = pass it on to discord
 fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LRESULT> {
     note_dismissal(msg);
     let Some(p) = panel() else {
-        // The page went away: let go of anything held for it.
+        // page went away, let go of anything held
         if CAPTURE.with(|c| c.replace(false)) {
             unsafe { ReleaseCapture() };
         }
@@ -677,12 +643,10 @@ fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LR
         return None;
     };
     if closes_settings(msg, wp, lp, &p, settings_sidebar()) {
-        // Discord must handle this while the page is still Cinder's: to
-        // Discord it's an Account sub-page, where Esc goes back to Account
-        // instead of closing the settings (`page_nav` makes it top-level
-        // only while a Cinder row is shown), and Discord acts on keys a
-        // little later, before its next frame. So the page hides with that
-        // frame ([`take_close`], from `overlay`).
+        // discord has to handle this while the page is still cinder's: to discord it's an
+        // Account sub-page where esc goes back instead of closing (page_nav makes it top level
+        // only while a cinder row shows), and discord acts on keys a bit later before its next
+        // frame, so the page hides with that frame (take_close)
         let what = match msg {
             WM_KEYDOWN => "Esc".to_string(),
             _ => {
@@ -703,7 +667,7 @@ fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LR
             let at = xy(lp);
             if inside(&p, at) || captured {
                 if !HOVER.with(|h| h.replace(true)) {
-                    // Discord's hover effects end where the panel starts.
+                    // discord's hover effects stop where the panel starts
                     if orig != 0 {
                         unsafe {
                             CallWindowProcW(
@@ -757,7 +721,7 @@ fn route(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, orig: isize) -> Option<LR
             } else if !pressed && wp & ANY_BUTTON == 0 && CAPTURE.with(|c| c.replace(false)) {
                 unsafe { ReleaseCapture() };
             }
-            // X buttons report having been handled with TRUE.
+            // x buttons report handled with TRUE
             Some(matches!(msg, WM_XBUTTONDOWN | WM_XBUTTONUP | WM_XBUTTONDBLCLK) as LRESULT)
         }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -836,7 +800,6 @@ fn button_of(msg: u32, wp: WPARAM) -> Option<(egui::PointerButton, bool)> {
     })
 }
 
-/// Pretend the page thread runs with `view` and has drawn into `chain`.
 #[cfg(test)]
 pub(crate) fn set_for_test(view: Option<View>, chain: Option<Com>) {
     RUNNING.store(view.is_some(), Ordering::SeqCst);
@@ -903,8 +866,7 @@ mod tests {
         DefWindowProcW(h, m, w, l)
     }
 
-    /// Esc taken off the window's queue reaches Cinder through the message
-    /// hook, without going through the window procedure.
+    /// esc pulled off the queue reaches cinder through the message hook, not the wndproc
     #[test]
     fn esc_from_the_queue_closes_the_settings() {
         let _turn = crate::page_area::TEST_STATE
@@ -1012,8 +974,7 @@ mod tests {
     }
 }
 
-/// Draws the embedded pages the size of Discord's page area and writes the
-/// pixels (BGRA, row by row) to `$CINDER_PREVIEW_DIR/<page>-<w>x<h>.bgra`.
+/// draws the embedded pages at page-area size, writes BGRA to $CINDER_PREVIEW_DIR/<page>-<w>x<h>.bgra
 #[cfg(test)]
 mod preview {
     use super::*;
@@ -1044,7 +1005,7 @@ mod preview {
             ui::apply_style(&ctx);
             let mut app = SettingsApp::new();
             let mut painter = Painter::new(Gpu::new().unwrap()).unwrap();
-            // The first frame lays out; the second draws settled.
+            // first frame lays out, second one draws settled
             let first = ctx.run(input(), |ctx| app.embedded(ctx, page));
             painter.set_textures(&first.textures_delta).unwrap();
             let out = ctx.run(input(), |ctx| app.embedded(ctx, page));

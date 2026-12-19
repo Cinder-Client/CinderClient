@@ -1,20 +1,16 @@
-//! String search and RIP-relative xref scanning.
+//! string search + rip-relative xref scan
 
 use crate::pe::{Pe, Section};
 use iced_x86::{Decoder, DecoderOptions, Instruction, OpKind, Register};
 
-/// A located byte string: its RVA and the section it lives in.
 #[derive(Clone, Debug)]
 pub struct FoundString {
     pub rva: u32,
     pub section: String,
 }
 
-/// Find every occurrence of `needle` in the given read-only data sections.
-///
-/// Phoenix's Rust string literals are **not** NUL-terminated and are not
-/// unique objects — the compiler pools them — so we return every hit and let
-/// the caller enforce uniqueness at the *xref* level instead.
+/// every hit of `needle` in the given sections
+/// rust literals aren't nul terminated and get pooled, so uniqueness is checked at the xref level
 pub fn find_bytes(pe: &Pe, needle: &[u8], sections: &[&str]) -> Vec<FoundString> {
     let mut out = Vec::new();
     if needle.is_empty() {
@@ -40,28 +36,20 @@ pub fn find_bytes(pe: &Pe, needle: &[u8], sections: &[&str]) -> Vec<FoundString>
     out
 }
 
-/// Substring search (SIMD-accelerated via `memchr`): `.rdata` is ~185 MB, and
-/// one caller runs during Phoenix's start-up, so a byte loop is too slow.
+/// memchr search, .rdata is ~185MB and this runs during startup
 fn memfind(hay: &[u8], needle: &[u8]) -> Option<usize> {
     memchr::memmem::find(hay, needle)
 }
 
-/// A code site that references some data address via RIP-relative addressing.
 #[derive(Clone, Debug)]
 pub struct Xref {
-    /// RVA of the referencing instruction.
     pub insn_rva: u32,
-    /// RVA the instruction points at.
     pub target_rva: u32,
-    /// Mnemonic text, for human-readable analyze output.
     pub mnemonic: String,
 }
 
-/// Scan an executable section for RIP-relative references and return every one
-/// whose target RVA satisfies `want`.
-///
-/// This is a single linear decode of the section. On Phoenix's 291 MB `.text`
-/// that is a few seconds; callers that scan repeatedly should cache results.
+/// every rip-relative ref in `code` whose target passes `want`
+/// one linear decode, a few seconds on phoenix's .text so cache it
 pub fn scan_xrefs<F>(pe: &Pe, code: &Section, mut want: F) -> Vec<Xref>
 where
     F: FnMut(u32) -> bool,

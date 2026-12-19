@@ -1,5 +1,4 @@
-//! Each plugin's own storage: string keys and values in
-//! `%LocalAppData%\Cinder\plugin-data\<id>.json`, written atomically.
+//! per-plugin storage: string keys/values in %LocalAppData%\Cinder\plugin-data\<id>.json
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,7 +14,7 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// Storage at `path` (`None`: in memory only).
+    /// None = memory only
     pub fn open(path: Option<PathBuf>) -> Storage {
         let values = path
             .as_ref()
@@ -99,13 +98,13 @@ mod tests {
         let s = Storage::open(Some(path));
         assert_eq!(s.get("a").as_deref(), Some("1"));
         assert_eq!(s.keys(), ["a"]);
-        // The total is capped too.
+        // the total is capped too
         let mut m = Storage::open(None);
         for i in 0..(MAX_TOTAL / MAX_VALUE) - 1 {
             m.set(format!("{i}"), "x".repeat(MAX_VALUE)).unwrap();
         }
         assert!(m.set("last".into(), "x".repeat(MAX_VALUE)).is_err());
-        // Replacing a value counts only the new one.
+        // replacing a value only counts the new one
         m.set("0".into(), "y".repeat(MAX_VALUE)).unwrap();
     }
 }

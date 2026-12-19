@@ -1,29 +1,21 @@
-//! Experimental: a "Cinder" section in Discord's own settings sidebar.
+//! the "Cinder" section in discord's own settings
 //!
-//! Phoenix's settings menu is a static tree of fixed-size node records in
-//! `.rdata`: `$Root` → sections → sidebar items → panels → categories →
-//! settings. Each record holds its id, a translation key with English text,
-//! a slice of children, and a kind (1 section, 2 sidebar item, 3 panel, ...).
+//! phoenix's settings menu is a static tree of fixed-size records in .rdata:
+//! $Root -> sections -> sidebar items -> panels -> categories -> settings. each one
+//! has an id, a translation key + english text, a children slice and a kind
 //!
-//! At start-up (from `DllMain`, before Phoenix reads the tree) we build a copy
-//! of `$Root`'s section list with one extra section, "Cinder", holding
-//! "Plugins" and "Themes" items, and point `$Root` at it. Our records are
-//! byte-for-byte copies of Discord's own (same layout, same flags) with only
-//! the id, text and children changed. Nothing is located by address: `$Root`
-//! is found by its id and checked structurally, and must match exactly once.
+//! at startup (DllMain, before phoenix reads the tree) $Root gets a copy of its
+//! section list with an extra "Cinder" section (Plugins, Themes). the new records
+//! are byte copies of discord's with only id, text and children changed. $Root is
+//! found by id + checked structurally, exactly once
 //!
-//! Discord has no page for our items yet; what it does when one is clicked is
-//! what this experiment finds out.
-//!
-//! Crash guard: a marker file is written when the patch is applied and
-//! removed when Discord exits normally. If it's still there at the next start,
-//! the last session ended abruptly, so the experiment switches itself off.
+//! crash guard: a marker gets written when the patch goes in and removed on a
+//! normal exit. still there next start = last session died, so it turns itself off
 
 use crate::{image, paths, settings::Settings};
 use cinder_locator::{scan::find_bytes, Pe};
 use std::sync::OnceLock;
 
-/// Size of one node record.
 pub(crate) const REC: usize = 0xC8;
 const OFF_ID: usize = 0x40;
 const OFF_TERMS: usize = 0x50;
@@ -36,19 +28,18 @@ const KIND_SECTION: u64 = 1;
 const KIND_ITEM: u64 = 2;
 const KIND_PANEL: u64 = 3;
 
-/// What happened at start-up, for the settings window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarState {
     Off,
     Applied,
     Failed(String),
-    /// The previous session with the patch ended abruptly; switched off.
+    /// last session with the patch ended abruptly, switched off
     AutoDisabled,
 }
 
 static STATE: OnceLock<SidebarState> = OnceLock::new();
-/// The marker path as UTF-16, prepared up front so removing it at exit needs
-/// no allocation (other threads are gone by then and may hold the heap lock).
+/// utf-16 path ready up front so removing it at exit needs no alloc
+/// (other threads are gone and might hold the heap lock)
 static MARKER_W: OnceLock<Vec<u16>> = OnceLock::new();
 
 pub fn startup_state() -> SidebarState {
@@ -59,7 +50,6 @@ fn marker() -> Option<std::path::PathBuf> {
     paths::root().map(|r| r.join("sidebar-pending"))
 }
 
-/// Run from `DllMain` at attach.
 pub fn apply_at_startup() {
     let mut settings = Settings::load();
     let marker = marker();
@@ -102,15 +92,14 @@ pub fn apply_at_startup() {
     let _ = STATE.set(state);
 }
 
-/// Run from `DllMain` at process detach (normal exit only). No allocation.
+/// normal exit only, no alloc
 pub fn on_exit() {
     if let Some(w) = MARKER_W.get() {
         unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(w.as_ptr()) };
     }
 }
 
-/// What [`apply`] found, for code that runs after it has patched the sidebar
-/// (and so can't find its pieces again the same way).
+/// what apply found, for code running after the sidebar got patched
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Found {
     pub sidebar_fn: u32,
@@ -118,7 +107,6 @@ pub(crate) struct Found {
 }
 static FOUND: OnceLock<Found> = OnceLock::new();
 
-/// The sidebar's pieces, once Cinder's rows are in.
 pub(crate) fn found() -> Option<Found> {
     FOUND.get().copied()
 }
@@ -129,9 +117,8 @@ fn apply() -> Result<(), String> {
         .parse()
         .map_err(|e| format!("can't parse Discord's image: {e}"))?;
 
-    // The sidebar: Cinder's section, holding one row per entry of
-    // `sidebar_rows::ROWS` on pages nothing else uses, labelled by a hook.
-    // All or nothing: without the labels the rows would show Discord's names.
+    // one row per ROWS entry on unused pages, labelled by a hook
+    // all or nothing, without labels the rows would show discord's names
     let base = module.base as u64;
     let table = crate::sidebar_table::locate_cached(&pe, base)?;
     let sidebar_fn = crate::sidebar_table::function_of(&pe, &table)?;
@@ -149,7 +136,7 @@ fn apply() -> Result<(), String> {
         label_fn: rows.label,
     });
     log::info!("sidebar: Cinder's rows use pages {pages:?}");
-    // Cosmetic: without it the rows show Discord's icons for those pages.
+    // cosmetic, without it the rows keep discord's icons
     let icons = crate::sidebar_icons::locate_cached(&pe, sidebar_fn, pages).and_then(|l| {
         crate::sidebar_icons::install(&pe, &l, module.base as usize, module.size, pages)
     });
@@ -157,15 +144,13 @@ fn apply() -> Result<(), String> {
         log::warn!("sidebar: Cinder's rows keep Discord's icons: {e}");
     }
 
-    // The settings search, which reads the tree.
     if let Err(e) = apply_search(&module, &pe) {
         log::warn!("sidebar: Cinder won't show in the settings search: {e}");
     }
     Ok(())
 }
 
-/// Pages that no sidebar section and no settings id use, lowest first: free
-/// for Cinder's rows. At least as many as Cinder has rows, or an error.
+/// pages no section or settings id uses, lowest first
 pub(crate) fn unused_pages(pe: &Pe, ptr_base: u64) -> Result<Vec<u8>, String> {
     let table = crate::sidebar_table::locate_cached(pe, ptr_base)?;
     let mut used = crate::sidebar_table::section_pages(pe, ptr_base, &table);
@@ -188,11 +173,10 @@ fn apply_search(module: &image::MainModule, pe: &Pe) -> Result<(), String> {
     };
     let root = locate_root_cached(&tree)?;
     let plan = Plan::build(&tree, root)?;
-    // Hook first: if it can't go in, the tree is left alone.
+    // hook first, if it fails the tree stays alone
     crate::sidebar_hook::install(pe, module.base as usize)?;
     let built = plan.materialize();
 
-    // Repoint $Root's children: two words in a read-only record.
     let mut patch = [0u8; 16];
     patch[..8].copy_from_slice(&(built.sections_ptr as u64).to_le_bytes());
     patch[8..].copy_from_slice(&(built.count as u64).to_le_bytes());
@@ -200,10 +184,9 @@ fn apply_search(module: &image::MainModule, pe: &Pe) -> Result<(), String> {
     unsafe { image::write_readonly(addr, &patch) }
 }
 
-// ------------------------------------------------------------ the tree ---
+// the tree
 
-/// Read access to node records. `ptr_base` turns stored pointers into RVAs:
-/// the module base at run time, the preferred image base for a file on disk.
+/// `ptr_base` turns stored pointers into rvas (module base live, image base on disk)
 pub(crate) struct Tree<'a> {
     pub pe: &'a Pe<'a>,
     pub ptr_base: u64,
@@ -244,7 +227,6 @@ impl Tree<'_> {
         self.str_at(rec, OFF_ID)
     }
 
-    /// Children as RVAs of their records.
     fn children(&self, rec: &[u8]) -> Option<Vec<u32>> {
         let n = word(rec, OFF_KIDS + 8) as usize;
         if n == 0 {
@@ -265,8 +247,7 @@ fn kind(rec: &[u8]) -> u64 {
     word(rec, OFF_KIND)
 }
 
-/// Find `$Root`: a record whose id is exactly "$Root" and whose children are
-/// all sections. Exactly one, or an error.
+/// record with id exactly "$Root" whose children are all sections, exactly one
 pub(crate) fn locate_root(tree: &Tree) -> Result<u32, String> {
     let mut found = Vec::new();
     for s in find_bytes(tree.pe, b"$Root", &[".rdata"]) {
@@ -333,7 +314,7 @@ fn locate_root_cached(tree: &Tree) -> Result<u32, String> {
     Ok(rva)
 }
 
-// ------------------------------------------------------------ the patch ---
+// the patch
 
 pub(crate) struct Plan {
     sections: Vec<Vec<u8>>,
@@ -348,12 +329,11 @@ pub(crate) struct Built {
     pub count: usize,
 }
 
-/// A node's (id, translation key, English text).
+/// (id, translation key, english text)
 type Label = (&'static str, &'static str, &'static str);
 
-/// Our nodes.
 const SECTION: Label = ("cinder_section", "CINDER_SECTION", "Cinder");
-/// (sidebar item, its panel).
+/// (sidebar item, its panel)
 const ITEMS: [(Label, Label); 2] = [
     (
         ("cinder_plugins_sidebar_item", "CINDER_PLUGINS", "Plugins"),
@@ -386,15 +366,14 @@ impl Plan {
             .map(|i| i + 1)
             .unwrap_or(sections.len() - 1);
 
-        // A plain section (no extra flags) to copy.
         let section_tpl = sections
             .iter()
             .find(|s| kind(s) == KIND_SECTION)
             .ok_or("no plain section to copy")?
             .clone();
 
-        // A plain sidebar item (no badge) with exactly one panel, to copy.
-        // App settings first: those are ordinary pages (no upsells).
+        // a plain sidebar item (no badge) with exactly one panel to copy
+        // app settings first, those are normal pages (no upsells)
         let mut order: Vec<&Vec<u8>> = sections.iter().collect();
         order.sort_by_key(|s| tree.id(s) != Some("app_section"));
         let mut tpl = None;
@@ -426,11 +405,10 @@ impl Plan {
         })
     }
 
-    /// Build our records in memory that is never freed, and the new section
-    /// list. Returns where the list is.
+    /// records live in memory that never gets freed
     pub(crate) fn materialize(&self) -> Built {
         let alloc = |records: usize| -> &'static mut [u8] {
-            // u64 storage keeps records 8-byte aligned, as Discord's are.
+            // u64 storage keeps records 8-byte aligned like discord's
             let words: &'static mut [u64] =
                 Box::leak(vec![0u64; records * REC / 8].into_boxed_slice());
             unsafe {
@@ -504,8 +482,7 @@ mod tests {
         }
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
-    /// `CINDER_PHOENIX_EXE=path cargo test -p cinder-core -- --ignored`
+    /// CINDER_PHOENIX_EXE=path cargo test -p cinder-core -- --ignored
     #[test]
     #[ignore]
     fn real_settings_tree() {
@@ -556,12 +533,10 @@ mod tests {
             "Cinder"
         );
         assert_eq!(kind(ours), KIND_SECTION);
-        // Discord's own sections are carried over unchanged, in order.
         let mut originals = list.chunks(REC).filter(|r| r.as_ptr() != ours.as_ptr());
         for s in &plan.sections {
             assert_eq!(originals.next().unwrap(), &s[..]);
         }
-        // Our items and their panels.
         let items =
             unsafe { std::slice::from_raw_parts(word(ours, OFF_KIDS) as *const u8, 2 * REC) };
         for (i, it) in items.chunks(REC).enumerate() {

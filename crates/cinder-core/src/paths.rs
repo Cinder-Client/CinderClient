@@ -1,5 +1,4 @@
-//! Where Cinder keeps its own files. Everything lives under
-//! `%LocalAppData%\Cinder`, never in Discord's folder.
+//! cinder's own files, all under %LocalAppData%\Cinder, never in discord's folder
 
 use std::path::PathBuf;
 
@@ -24,7 +23,6 @@ pub fn logs_dir() -> Option<PathBuf> {
     root().map(|r| r.join("logs"))
 }
 
-/// Each plugin's own storage, `<id>.json`.
 pub fn plugin_data_dir() -> Option<PathBuf> {
     root().map(|r| r.join("plugin-data"))
 }

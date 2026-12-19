@@ -1,6 +1,4 @@
-//! The runtime, end to end, with small plugins written in WebAssembly text
-//! and turned into components against Cinder's WIT, the way a plugin
-//! toolchain would.
+//! runtime tests with tiny wat plugins turned into components against the wit
 
 use super::runtime::{LogSink, Runtime};
 use super::storage::Storage;
@@ -10,9 +8,8 @@ use std::time::{Duration, Instant};
 
 const WIT: &str = include_str!("../../../cinder-plugin-api/wit/plugin.wit");
 
-/// A plugin: `start` logs, sets repeating timer 7 and stores k=v; events
-/// named "loop…" spin forever, "trap…" trap, and others log their data;
-/// timers and `stop` log.
+/// test plugin: start logs, sets repeating timer 7, stores k=v
+/// "loop..." events spin forever, "trap..." traps, the rest log their data
 const PLUGIN: &str = r#"
 (module
   (import "cinder:plugin/host@0.1.0" "log" (func $log (param i32 i32 i32)))
@@ -48,8 +45,7 @@ const PLUGIN: &str = r#"
 )
 "#;
 
-/// The plugin as a component. `start_ok`: `start` returns ok (an all-zero
-/// result at 32), or the error "no" (the result at 400).
+/// `start_ok` = start returns ok, otherwise the error "no"
 fn component(start_ok: bool) -> Vec<u8> {
     let wat = PLUGIN.replace("START_RESULT", if start_ok { "32" } else { "400" });
     let mut module = wat::parse_str(&wat).unwrap();
@@ -103,7 +99,6 @@ fn a_plugin_starts_stores_ticks_gets_events_and_stops() {
         "stored through the host"
     );
 
-    // Its timer: due after 50 ms, then every 50 ms.
     let due = p.next_timer().expect("a timer");
     assert!(due > Instant::now());
     std::thread::sleep(Duration::from_millis(60));
@@ -189,11 +184,8 @@ fn traps_and_refusals_are_errors_not_crashes() {
     assert!(e.contains("not a WebAssembly component"), "{e}");
 }
 
-/// The Invisible Typing plugin in `plugins/invisible-typing`, built with the
-/// Rust toolchain (`cargo build --release --target wasm32-wasip2` there
-/// first): a real component, WASI and the `discord` interface and all, runs
-/// in Cinder's sandbox. This test process isn't Discord, so hiding typing
-/// fails, cleanly, with the reason.
+/// real invisible typing plugin (build it with wasm32-wasip2 first)
+/// no discord in the test process so it has to fail cleanly with a reason
 #[test]
 #[ignore = "needs plugins/invisible-typing built for wasm32-wasip2"]
 fn the_invisible_typing_plugin_runs() {
@@ -221,8 +213,7 @@ fn the_invisible_typing_plugin_runs() {
     assert!(lines.lock().unwrap().is_empty());
 }
 
-/// The real Show Hidden Channels plugin loads against this API. In the test
-/// process there's no Discord to change, so it fails, cleanly, with the reason.
+/// real show hidden channels plugin, no discord here so it fails cleanly
 #[test]
 #[ignore = "needs plugins/show-hidden-channels built for wasm32-wasip2"]
 fn the_show_hidden_channels_plugin_runs() {
@@ -250,8 +241,7 @@ fn the_show_hidden_channels_plugin_runs() {
     assert!(lines.lock().unwrap().is_empty());
 }
 
-/// The real Message Logger plugin loads against this API. In the test process
-/// there's no Discord to hook, so it fails, cleanly, with the reason.
+/// real message logger, no discord here so it fails cleanly
 #[test]
 #[ignore = "needs plugins/message-logger built for wasm32-wasip2"]
 fn the_message_logger_plugin_runs() {
@@ -279,9 +269,7 @@ fn the_message_logger_plugin_runs() {
     assert!(lines.lock().unwrap().is_empty());
 }
 
-/// The real Read All Notifications plugin loads against this API. In the
-/// test process there's no Discord to hook, so it fails, cleanly, with the
-/// reason.
+/// real read all notifications, no discord here so it fails cleanly
 #[test]
 #[ignore = "needs plugins/read-all-notifications built for wasm32-wasip2"]
 fn the_read_all_notifications_plugin_runs() {
@@ -309,8 +297,7 @@ fn the_read_all_notifications_plugin_runs() {
     assert!(lines.lock().unwrap().is_empty());
 }
 
-/// The real Anonymise File Names plugin loads against this API. In the test
-/// process there's no Discord to hook, so it fails, cleanly, with the reason.
+/// real anonymise file names, no discord here so it fails cleanly
 #[test]
 #[ignore = "needs plugins/anonymise-file-names built for wasm32-wasip2"]
 fn the_anonymise_file_names_plugin_runs() {

@@ -1,28 +1,23 @@
-//! Read All: mark every server read, with Discord's own code.
+//! read all: marks every server read with discord's own code
 //!
-//! Right-click a server folder → "Mark As Read" runs
-//! `discord_desktop_guild_rail_view::ops::mark_guilds_read(client, …, ids)`,
-//! which acks the servers' channels the way Discord always does. Read All
-//! calls the same function with every server's id.
+//! folder right-click -> "Mark As Read" runs
+//! discord_desktop_guild_rail_view::ops::mark_guilds_read(client, ..., ids), which acks
+//! the channels the normal way. read all calls it with every server id
 //!
-//! What it needs, and where it comes from (no offsets):
-//! - the function: the one that starts the task named
-//!   `…::ops::mark_guilds_read::{{closure}}` (name → the one function loading
-//!   it → its one caller → that one's one caller);
-//! - its arguments: its one caller (the folder menu's dispatcher) is called by
-//!   the menu's action handler, which gets them from Discord's UI context
-//!   (`cx`) with three helpers: `cx → workspace`, `workspace → &client`, and
-//!   `cx → (a, b)`. Those are its first three calls. `cx` is `{app, workspace
-//!   id}`. The first helper's lookup (`(id, app) → workspace`, asked by
-//!   hundreds of places while Discord's UI is up) is hooked to learn them;
-//! - the servers: every server that has a channel in Discord's channel store
-//!   (the one the message log reads names from), read on Discord's thread at
-//!   its next gateway event;
-//! - when: Discord's UI thread, outside any of its own work: a message posted
-//!   to its window, seen first by Cinder's window procedure.
+//! what it needs:
+//! - the fn: the one starting the mark_guilds_read task (task name -> its one loader
+//!   -> one caller -> that one's one caller)
+//! - its args: its caller (folder menu dispatcher) is called by the menu handler,
+//!   which gets them from the ui context cx with its first three calls:
+//!   cx -> workspace, workspace -> &client, cx -> (a, b). cx is {app, workspace id},
+//!   learned by hooking the first helper's lookup ((id, app) -> workspace, called
+//!   from hundreds of places while the ui is up)
+//! - servers: every server with a channel in the channel store, read on discord's
+//!   thread at its next gateway event
+//! - when: discord's ui thread outside its own work, via a message posted to its window
 //!
-//! The workspace id is checked against Discord's own lookup before anything
-//! is called. Nothing about the servers is logged but how many there were.
+//! the workspace id gets checked against discord's own lookup before anything runs.
+//! only the server count gets logged
 
 use crate::message_log::channels::{self, decode, loaders, ChannelLookup, Entries};
 use crate::switch::{self, Switch};
@@ -30,9 +25,7 @@ use cinder_locator::{unwind::FunctionTable, Pe};
 use iced_x86::{Code, Mnemonic, OpKind, Register};
 use retour::RawDetour;
 use std::collections::BTreeSet;
-use std::sync::atomic::{
-    AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering,
-};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -40,39 +33,38 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWLP_WNDPROC, WM_APP,
 };
 
-/// The name of the task `mark_guilds_read` starts.
-const TASK: &[u8] = b"discord_desktop_guild_rail_view::ops::mark_guilds_read::{{closure}}";
-/// Posted to Discord's window to run Read All on its UI thread.
+/// task mark_guilds_read starts. 2.0.101989 wraps it in counting_ack, older builds
+/// spawn the closure itself
+const TASKS: [&[u8]; 2] = [
+    b"libdiscord::ops::read_ack::<impl libdiscord::client::inner::Client>::counting_ack<discord_desktop_guild_rail_view::ops::mark_guilds_read::{{closure}}::{{closure}}>::{{closure}}",
+    b"discord_desktop_guild_rail_view::ops::mark_guilds_read::{{closure}}",
+];
 const MESSAGE: u32 = WM_APP + 0x3c1;
-/// How often the server list is read again (at Discord's next event).
 const RESCAN_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// `mark_guilds_read(&client, a, b, ids, count, app)`.
+    /// mark_guilds_read(&client, a, b, ids, count, app)
     pub mark: u32,
-    /// `cx → workspace` (hooked).
+    /// cx -> workspace (hooked)
     pub workspace: u32,
-    /// Inside it: `(id index, id version, app) → workspace or null`.
+    /// inside it: (id index, id version, app) -> workspace or null
     pub lookup: u32,
-    /// `workspace → &client`.
     pub client: u32,
-    /// `cx → (a, b)`, returned in `rax`, `rdx`.
+    /// cx -> (a, b) in rax, rdx
     pub pair: u32,
-    /// Where `cx` keeps the app and the workspace id's two halves.
+    /// where cx keeps the app and the workspace id halves
     pub app: u32,
     pub index: u32,
     pub version: u32,
-    /// The channel store, and where a channel keeps its server.
     pub map: u32,
     pub channel_lookup: u32,
     pub entries: Entries,
     pub guild: u32,
 }
 
-// ------------------------------------------------------------- locating ---
+// locating
 
-/// Functions that call `f` directly.
 fn callers(pe: &Pe, ft: &FunctionTable, f: u32) -> Result<BTreeSet<u32>, String> {
     let (tva, code) = switch::text(pe)?;
     let mut out = BTreeSet::new();
@@ -101,7 +93,7 @@ fn only(set: BTreeSet<u32>, what: &str) -> Result<u32, String> {
     }
 }
 
-/// Direct calls in `f`, in order (first `span` bytes, only `f`'s own code).
+/// direct calls in order, only f's own code
 fn calls_in_order(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> Vec<u32> {
     decode(pe, f, span)
         .iter()
@@ -116,7 +108,7 @@ fn calls_in_order(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> Vec<u32> 
         .collect()
 }
 
-/// `lea rax, [rcx+d]; ret`: a field's address.
+/// lea rax,[rcx+d]; ret
 fn is_field_getter(pe: &Pe, f: u32) -> bool {
     let code = decode(pe, f, 16);
     matches!(code.as_slice(), [lea, ret, ..]
@@ -127,9 +119,8 @@ fn is_field_getter(pe: &Pe, f: u32) -> bool {
             && ret.mnemonic() == Mnemonic::Ret)
 }
 
-/// In `cx → workspace`: the loads from `cx` that become the lookup's
-/// arguments (`ecx` = id index, `edx` = id version, `r8` = app) and the lookup.
-/// Returns (lookup, app, index, version).
+/// in cx -> workspace: the loads from cx feeding the lookup (ecx index, edx version,
+/// r8 app) and the lookup. returns (lookup, app, index, version)
 fn workspace_lookup(pe: &Pe, f: u32) -> Result<(u32, u32, u32, u32), String> {
     let code = decode(pe, f, 0x80);
     let mut loaded: Vec<(Register, u32)> = Vec::new();
@@ -168,7 +159,7 @@ fn workspace_lookup(pe: &Pe, f: u32) -> Result<(u32, u32, u32, u32), String> {
     Err("Discord's workspace lookup wasn't found".into())
 }
 
-/// The helpers, from the menu action handler `h` (its first three calls).
+/// the menu handler's first three calls
 fn helpers(pe: &Pe, ft: &FunctionTable, h: u32) -> Result<(u32, u32, u32), String> {
     let calls = calls_in_order(pe, ft, h, 0x400);
     let [workspace, client, pair, ..] = calls[..] else {
@@ -183,7 +174,6 @@ fn helpers(pe: &Pe, ft: &FunctionTable, h: u32) -> Result<(u32, u32, u32), Strin
     Ok((workspace, client, pair))
 }
 
-/// The return address of the call to `lookup` inside `cx → workspace`.
 pub(crate) fn lookup_call(pe: &Pe, workspace: u32, lookup: u32) -> Option<u32> {
     decode(pe, workspace, 0x80)
         .iter()
@@ -194,11 +184,18 @@ pub(crate) fn lookup_call(pe: &Pe, workspace: u32, lookup: u32) -> Option<u32> {
 
 pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
-    let at = cinder_locator::scan::find_bytes(pe, TASK, &[".rdata"])
-        .into_iter()
-        .map(|f| f.rva)
-        .collect();
-    let boxer = only(loaders(pe, &ft, &at)?, "the mark-as-read task")?;
+    let mut boxers = Default::default();
+    for task in TASKS {
+        let at = cinder_locator::scan::find_bytes(pe, task, &[".rdata"])
+            .into_iter()
+            .map(|f| f.rva)
+            .collect();
+        boxers = loaders(pe, &ft, &at)?;
+        if !boxers.is_empty() {
+            break;
+        }
+    }
+    let boxer = only(boxers, "the mark-as-read task")?;
     let spawner = only(callers(pe, &ft, boxer)?, "the mark-as-read task's start")?;
     let mark = only(callers(pe, &ft, spawner)?, "Discord's mark-as-read")?;
     let dispatcher = only(callers(pe, &ft, mark)?, "the folder menu")?;
@@ -209,7 +206,7 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let c: ChannelLookup = events
         .channels
         .ok_or("Discord's channel store wasn't found")?;
-    let entries = channels::entries_layout(pe, c.lookup)?;
+    let entries = channels::entries_of(pe, &c)?;
     let guild = channels::guild_field(pe)?;
     Ok(Located {
         mark,
@@ -227,12 +224,11 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     })
 }
 
-/// The cached answer still holds (cheap checks of the found code).
-fn verify(pe: &Pe, l: &Located) -> bool {
+fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     let Some(ft) = FunctionTable::new(pe) else {
         return false;
     };
-    // (The client getter is a leaf: no unwind entry to check.)
+    // client getter is a leaf, no unwind entry to check
     let starts = [l.mark, l.workspace, l.lookup, l.pair]
         .iter()
         .all(|&f| ft.function_start(f) == Some(f));
@@ -240,7 +236,14 @@ fn verify(pe: &Pe, l: &Located) -> bool {
         && is_field_getter(pe, l.client)
         && calls_in_order(pe, &ft, l.pair, 0x40).first() == Some(&l.workspace)
         && workspace_lookup(pe, l.workspace) == Ok((l.lookup, l.app, l.index, l.version))
-        && channels::entries_layout(pe, l.channel_lookup) == Ok(l.entries)
+        && crate::message_log::locate_cached(pe, ptr_base)
+            .ok()
+            .and_then(|e| e.channels)
+            .is_some_and(|c| {
+                c.map == l.map
+                    && c.lookup == l.channel_lookup
+                    && channels::entries_of(pe, &c) == Ok(l.entries)
+            })
 }
 
 fn format(l: &Located) -> String {
@@ -291,40 +294,34 @@ pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
         pe,
         "read-all",
         || locate(pe, ptr_base),
-        |l| verify(pe, l),
+        |l| verify(pe, ptr_base, l),
         parse,
         format,
     )
 }
 
-// ----------------------------------------------------------------- state ---
+// state
 
-/// `cx → workspace`, past the hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static HOLDERS: Switch = Switch::new(&ON);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 static FOUND: OnceLock<(usize, Located)> = OnceLock::new();
 
-/// Discord's app, as its workspace lookup last saw it.
 static APP: AtomicU64 = AtomicU64::new(0);
-/// The workspace id `cx → workspace` itself last asked for (0 = none yet).
+/// 0 = none yet
 static CONFIRMED: AtomicU64 = AtomicU64::new(0);
-/// The last few distinct workspace ids anything asked the lookup for.
 const RECENT_N: usize = 8;
 static RECENT: [AtomicU64; RECENT_N] = [const { AtomicU64::new(0) }; RECENT_N];
 static RECENT_AT: AtomicUsize = AtomicUsize::new(0);
-/// `cx → workspace`'s own call to the lookup (absolute return address).
 static HELPER_RET: AtomicU64 = AtomicU64::new(0);
 
-/// Every server's id, from the last read of the channel store.
 static GUILDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 static LAST_SCAN_MS: AtomicI64 = AtomicI64::new(i64::MIN);
 static SCAN_NOW: AtomicBool = AtomicBool::new(false);
-/// Read All was asked for before the servers were known.
+/// read all got pressed before the servers were known
 static WAITING: AtomicBool = AtomicBool::new(false);
 
-/// Where the last Read All is at, for the button.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Progress {
     Idle,
@@ -340,7 +337,6 @@ fn set_progress(p: Progress) {
     PROGRESS_AT.store(now_ms(), Ordering::SeqCst);
 }
 
-/// The last Read All's progress, and how long ago it changed (ms).
 pub(crate) fn progress() -> (Progress, i64) {
     let p = match PROGRESS.load(Ordering::SeqCst) {
         1 => Progress::Working,
@@ -358,10 +354,9 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Called on every workspace lookup (Discord's UI thread): `index`/`version`
-/// = the id asked for, `app` = Discord's app, `ret` = where it was called
-/// from. Every caller asks Discord's one workspace registry, so any id that
-/// still resolves later will do; the helper's own is preferred.
+/// every workspace lookup (ui thread): index/version = id asked for, ret = caller.
+/// everyone asks the same registry so any id that still resolves later works, the
+/// helper's own is preferred
 extern "win64" fn seen_lookup(index: u32, version: u32, app: u64, ret: u64) {
     if app == 0 || index == 0 {
         return;
@@ -381,11 +376,12 @@ extern "win64" fn seen_lookup(index: u32, version: u32, app: u64, ret: u64) {
     RECENT[at % RECENT_N].store(id, Ordering::Relaxed);
 }
 
-/// The workspace ids to try, best first.
 fn candidates() -> Vec<u64> {
     let at = RECENT_AT.load(Ordering::Relaxed);
     let mut out = vec![CONFIRMED.load(Ordering::Relaxed)];
-    out.extend((1..=RECENT_N).map(|k| RECENT[(at + RECENT_N - k) % RECENT_N].load(Ordering::Relaxed)));
+    out.extend(
+        (1..=RECENT_N).map(|k| RECENT[(at + RECENT_N - k) % RECENT_N].load(Ordering::Relaxed)),
+    );
     let mut seen = BTreeSet::new();
     out.retain(|&id| id != 0 && seen.insert(id));
     out
@@ -393,9 +389,7 @@ fn candidates() -> Vec<u64> {
 
 static SEEN_ONCE: std::sync::Once = std::sync::Once::new();
 
-// Save the argument registers, let `seen_lookup` see them and the return
-// address (as its fourth argument), restore them, and go on into Discord's
-// function as if called directly.
+// save arg regs, let seen_lookup see them + the return address (4th arg), restore, jump into discord
 std::arch::global_asm!(
     ".text",
     ".globl cinder_read_all_cx_hook",
@@ -430,8 +424,7 @@ std::arch::global_asm!(
     orig = sym ORIGINAL,
 );
 
-// `call_pair(f, arg, out)`: out = f(arg), for a function that returns two
-// values in rax and rdx (Rust's own convention for a pair).
+// call_pair(f, arg, out): out = f(arg) for a fn returning two values in rax, rdx
 std::arch::global_asm!(
     ".text",
     ".globl cinder_read_all_call_pair",
@@ -460,13 +453,10 @@ unsafe extern "win64" {
     fn cinder_read_all_call_pair(f: usize, arg: *const u8, out: *mut [u64; 2]);
 }
 
-// ---------------------------------------------------------- the servers ---
+// servers
 
-/// At a gateway event, on Discord's thread, before its handler: read the
-/// server list if it's due.
-///
 /// # Safety
-/// `state` is the handler's second argument (Discord's state).
+/// `state` is the handler's second arg
 pub(crate) unsafe fn on_gateway_event(state: *const u8) {
     if !ON.load(Ordering::Relaxed) {
         return;
@@ -483,6 +473,7 @@ pub(crate) unsafe fn on_gateway_event(state: *const u8) {
         lookup: l.channel_lookup,
         name: 0,
         kind: 0,
+        index: None,
     };
     let Some(ids) = channels::guild_ids(&lookup, &l.entries, l.guild, state) else {
         return;
@@ -502,9 +493,9 @@ pub(crate) unsafe fn on_gateway_event(state: *const u8) {
     }
 }
 
-// ------------------------------------------------------ on the UI thread ---
+// ui thread
 
-/// Discord's window, subclassed: (window, Discord's own procedure).
+/// (window, discord's own wndproc)
 static SUBCLASSED: Mutex<Option<(isize, isize)>> = Mutex::new(None);
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -531,7 +522,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     )
 }
 
-/// Make sure Cinder sees the message on Discord's window `hwnd`.
 fn subclass(hwnd: HWND) -> bool {
     let mut s = SUBCLASSED.lock().unwrap_or_else(|e| e.into_inner());
     if s.is_some_and(|s| s.0 == hwnd as isize) {
@@ -542,7 +532,7 @@ fn subclass(hwnd: HWND) -> bool {
     if current == 0 {
         return false;
     }
-    // Listed first: messages can arrive as soon as it's switched.
+    // listed first, messages can come in as soon as it's switched
     *s = Some((hwnd as isize, current));
     drop(s);
     let previous = unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours) };
@@ -563,7 +553,6 @@ fn post() {
     }
 }
 
-/// Read All, from Cinder's button.
 pub(crate) fn request() {
     if !ON.load(Ordering::SeqCst) || FOUND.get().is_none() {
         return;
@@ -574,13 +563,11 @@ pub(crate) fn request() {
     if known {
         post();
     } else {
-        // At Discord's next event.
         WAITING.store(true, Ordering::SeqCst);
         log::info!("read all: waiting for Discord's server list");
     }
 }
 
-/// On Discord's UI thread, outside its own work.
 fn run_now() {
     match unsafe { mark_all_read() } {
         Ok(n) => {
@@ -595,7 +582,7 @@ fn run_now() {
 }
 
 /// # Safety
-/// Discord's UI thread, from its window procedure.
+/// discord's ui thread, from its wndproc
 unsafe fn mark_all_read() -> Result<usize, String> {
     let &(base, l) = FOUND.get().ok_or("not found in this version of Discord")?;
     let app = APP.load(Ordering::SeqCst);
@@ -613,7 +600,6 @@ unsafe fn mark_all_read() -> Result<usize, String> {
     if ids.is_empty() {
         return Err("no servers known".into());
     }
-    // cx, as Discord's helpers read it.
     let mut cx = [0u8; 32];
     let put = |cx: &mut [u8; 32], at: u32, bytes: &[u8]| {
         let at = at as usize;
@@ -644,7 +630,7 @@ unsafe fn mark_all_read() -> Result<usize, String> {
     Ok(ids.len())
 }
 
-// ----------------------------------------------------------- switching ---
+// switching
 
 fn install() -> Result<(), String> {
     INSTALLED
@@ -680,7 +666,6 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Find everything ahead of time (cached per Discord build).
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -691,7 +676,6 @@ pub(crate) fn warm_up() {
     }
 }
 
-/// Plugin `by` wants the Read All button (or not any more).
 pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     if on {
         install()
@@ -707,12 +691,10 @@ pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Plugin `by` stopped.
 pub(crate) fn release(by: &str) {
     let _ = set_on(by, false);
 }
 
-/// Whether the button is wanted.
 pub(crate) fn showing() -> bool {
     ON.load(Ordering::Relaxed)
 }
@@ -745,7 +727,7 @@ mod tests {
         assert_eq!(parse("1 2"), None);
     }
 
-    // A pair-returning function: (arg, arg + 1).
+    // pair-returning fn: (arg, arg + 1)
     std::arch::global_asm!(
         ".text",
         ".globl cinder_test_pair",
@@ -782,7 +764,7 @@ mod tests {
         let t0 = std::time::Instant::now();
         let l = locate(&pe, pe.image_base).unwrap();
         println!("{l:x?} ({} ms)", t0.elapsed().as_millis());
-        assert!(verify(&pe, &l));
+        assert!(verify(&pe, pe.image_base, &l));
         let ret = lookup_call(&pe, l.workspace, l.lookup).unwrap();
         assert!((l.workspace..l.workspace + 0x40).contains(&ret));
     }

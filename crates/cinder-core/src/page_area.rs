@@ -1,23 +1,16 @@
-//! Where Discord's settings page sits on screen, every frame.
+//! where discord's settings page sits on screen, every frame
 //!
-//! Phoenix's settings are built from views. Each view type gets its own copy
-//! of GPUI's layout code, and that copy names the type in a diagnostic
-//! string, for example
-//! `gpui::view::ViewElement<gpui::app::entity_map::Entity<…::host::frame::PageArea>>`.
-//! From that string Cinder finds the view's diagnostic function, its
-//! `request_layout` (the one caller of that function), the method table it
-//! sits in, and the next method, `prepaint`. Prepaint asks the window for the
-//! view's bounds through one generic function (`layout_bounds`, shared by
-//! every element). Cinder hooks that function and keeps the answer only when
-//! it was asked from one of these views' prepaint calls.
+//! each gpui view type gets its own copy of the layout code, and that copy names the
+//! type in a diagnostic string like
+//! gpui::view::ViewElement<gpui::app::entity_map::Entity<...::host::frame::PageArea>>
+//! from it: the diag fn -> request_layout (its caller) -> the method table -> the next
+//! method, prepaint. prepaint asks for the view's bounds through one shared fn
+//! (layout_bounds), which gets hooked, keeping the answer only for these views' calls
 //!
-//! Frames: GPUI lays out and prepaints a frame before drawing it, so the first
-//! `layout_bounds` call after a draw starts a new frame. A view's bounds count
-//! only in the frame it was prepainted in, which is how Cinder knows the
-//! settings page is on screen at all.
-//!
-//! Bounds are GPUI's logical pixels. The window's scale factor comes from
-//! the field `layout_bounds` reads it from, found in its code at runtime.
+//! frames: gpui lays out + prepaints before drawing, so the first layout_bounds call
+//! after a draw starts a new frame. bounds only count in the frame they were seen in,
+//! that's how it knows the page is on screen at all
+//! bounds are logical pixels, the scale factor comes from the field layout_bounds reads
 
 use crate::paths;
 use crate::sidebar_rows::call_target;
@@ -29,52 +22,42 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// The views whose bounds are kept, by index.
 pub(crate) const VIEWS: [&str; 4] = [
     "discord_desktop_user_settings::nav::settings::user::host::frame::PageArea",
     "discord_desktop_user_settings::nav::settings::user::host::page_view::PageContent",
     "discord_desktop_user_settings::nav::settings::user::host::page_view::PageScroller",
     "discord_desktop_user_settings::nav::settings::user::host::page_view::SidebarView",
 ];
-/// [`VIEWS`] index of the page area: the settings' right-hand side.
+/// settings right-hand side
 pub(crate) const PAGE_AREA: usize = 0;
-/// The settings sidebar's index in [`VIEWS`].
 pub(crate) const SIDEBAR_VIEW: usize = 3;
 
-/// Short names, for the log.
 pub(crate) const VIEW_NAMES: [&str; 4] = ["PageArea", "PageContent", "PageScroller", "SidebarView"];
 
 fn type_name(view: &str) -> String {
     format!("gpui::view::ViewElement<gpui::app::entity_map::Entity<{view}>>")
 }
 
-/// How much of a function is read when looking inside it.
 const SPAN: usize = 0x800;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct View {
-    /// The diagnostic function that names the type.
     pub diag: u32,
-    /// `request_layout`, its one caller.
     pub request_layout: u32,
-    /// A method-table slot holding `request_layout` (maybe through a jump).
+    /// maybe through a jump
     pub slot: u32,
-    /// `prepaint`, the next slot.
     pub prepaint: u32,
-    /// The `call layout_bounds` in `prepaint`.
     pub site: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// GPUI's `Window::layout_bounds`.
     pub bounds_fn: u32,
-    /// Where the window keeps its scale factor (an `f32`), from `bounds_fn`.
     pub scale_offset: u32,
     pub views: Vec<View>,
 }
 
-// ------------------------------------------------------------- scanning ---
+// scanning
 
 fn text<'a>(pe: &Pe<'a>) -> Result<(u32, &'a [u8]), String> {
     let s = pe.section_by_name(".text").ok_or("no .text section")?;
@@ -84,7 +67,6 @@ fn text<'a>(pe: &Pe<'a>) -> Result<(u32, &'a [u8]), String> {
     ))
 }
 
-/// Every `lea r64, [rip+X]` in `code` whose X is in `want`: (site, X).
 fn lea_refs(code: &[u8], tva: u32, want: &HashSet<u32>) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for i in memchr::memchr_iter(0x8d, code) {
@@ -106,7 +88,7 @@ fn lea_refs(code: &[u8], tva: u32, want: &HashSet<u32>) -> Vec<(u32, u32)> {
     out
 }
 
-/// Every `call rel32` (`e8`) or `jmp rel32` (`e9`) in `code` landing in `want`: (site, target).
+/// e8 call / e9 jmp landing in `want`: (site, target)
 fn branches_to(code: &[u8], tva: u32, opcode: u8, want: &HashSet<u32>) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for i in memchr::memchr_iter(opcode, code) {
@@ -124,7 +106,6 @@ fn branches_to(code: &[u8], tva: u32, opcode: u8, want: &HashSet<u32>) -> Vec<(u
     out
 }
 
-/// Follow one `jmp rel32` at `f`, if that's what `f` is.
 fn through_jump(pe: &Pe, f: u32) -> u32 {
     match pe.read_rva(f, 5) {
         Some(b) if b[0] == 0xe9 => {
@@ -139,9 +120,8 @@ fn read_u64(pe: &Pe, rva: u32) -> Option<u64> {
     Some(u64::from_le_bytes(pe.read_rva(rva, 8)?.try_into().ok()?))
 }
 
-/// A pointer into `.text` stored at `rva`, as an RVA. Small methods (a drop
-/// that does nothing, a getter) have no unwind entry, so this is all a
-/// method-table neighbour can be checked for.
+/// small methods (no-op drop, getters) have no unwind entry so this is all a
+/// neighbour in the table can be checked for
 fn code_ptr(pe: &Pe, ptr_base: u64, rva: u32) -> Option<u32> {
     let v = read_u64(pe, rva)?;
     let r = u32::try_from(v.checked_sub(ptr_base)?).ok()?;
@@ -151,15 +131,13 @@ fn code_ptr(pe: &Pe, ptr_base: u64, rva: u32) -> Option<u32> {
         .then_some(r)
 }
 
-/// A method in a table: a function start (with unwind info), maybe through a jump.
 fn method_ptr(pe: &Pe, ft: &FunctionTable, ptr_base: u64, rva: u32) -> Option<u32> {
     let target = through_jump(pe, code_ptr(pe, ptr_base, rva)?);
     (ft.function_start(target) == Some(target)).then_some(target)
 }
 
-/// Is `slot` (holding `request_layout`) inside a GPUI element method table:
-/// drop, size, align, then methods? Returns the next slot's function
-/// (`prepaint`), through a jump if it is one.
+/// is `slot` inside a gpui element method table (drop, size, align, methods)?
+/// returns the next slot's fn (prepaint), through a jump if it is one
 fn prepaint_after(pe: &Pe, ft: &FunctionTable, ptr_base: u64, slot: u32) -> Option<u32> {
     let size = read_u64(pe, slot.checked_sub(0x18)?)?;
     let align = read_u64(pe, slot - 0x10)?;
@@ -173,9 +151,8 @@ fn prepaint_after(pe: &Pe, ft: &FunctionTable, ptr_base: u64, slot: u32) -> Opti
     method_ptr(pe, ft, ptr_base, slot + 0x08)
 }
 
-/// In `prepaint` at `f`: the call that asks for the view's bounds,
-/// `lea rcx, [rbp|rsp+d]; mov rdx, W; mov r8, r64; call T` (any order of the
-/// three), where W holds the window (`rdx` on entry). Returns (site, T).
+/// lea rcx,[rbp|rsp+d]; mov rdx,W; mov r8,r64; call T (any order), W = the window
+/// (rdx on entry). returns (site, T)
 fn bounds_call(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<(u32, u32)> {
     let code = pe.read_rva(f, SPAN)?;
     let mut dec = Decoder::with_ip(64, code, f as u64, DecoderOptions::NONE);
@@ -228,8 +205,7 @@ fn bounds_call(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<(u32, u32)> {
     None
 }
 
-/// In `layout_bounds`: the first `movss xmm, [rdx+disp]` (the window's scale
-/// factor) before anything changes `rdx`. Returns disp.
+/// first movss xmm,[rdx+disp] (scale factor) before rdx changes. returns disp
 fn scale_offset(pe: &Pe, f: u32) -> Option<u32> {
     let code = pe.read_rva(f, 0x80)?;
     let mut dec = Decoder::with_ip(64, code, f as u64, DecoderOptions::NONE);
@@ -263,7 +239,6 @@ fn scale_offset(pe: &Pe, f: u32) -> Option<u32> {
     None
 }
 
-/// Find everything, from the views' type names.
 pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let (bounds_fn, views) = locate_views(pe, ptr_base, &VIEWS, &VIEW_NAMES)?;
     let scale_offset =
@@ -275,8 +250,7 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     })
 }
 
-/// Each of `views` (type paths, short names for messages): its methods and
-/// its call for its bounds, all to the same function (returned first).
+/// each view's methods + bounds call, all to the same fn (returned first)
 pub(crate) fn locate_views(
     pe: &Pe,
     ptr_base: u64,
@@ -288,7 +262,8 @@ pub(crate) fn locate_views(
     let names: Vec<String> = views.iter().map(|v| type_name(v)).collect();
     let n = views.len();
 
-    // 1. The names, and the one function that leas each.
+    // 1. names and every fn that leas one. 2.0.101989 splits a view's code into
+    // pieces so there can be a few
     let mut name_of: HashMap<u32, usize> = HashMap::new();
     for (k, name) in names.iter().enumerate() {
         for hit in cinder_locator::scan::find_bytes(pe, name.as_bytes(), &[".rdata"]) {
@@ -302,80 +277,75 @@ pub(crate) fn locate_views(
             diag[name_of[&t]].insert(f);
         }
     }
-    let diag: Vec<u32> = diag
-        .iter()
-        .enumerate()
-        .map(|(k, s)| match s.iter().collect::<Vec<_>>().as_slice() {
-            [one] => Ok(**one),
-            other => Err(format!(
-                "{}: expected one function naming it, found {}",
-                short[k],
-                other.len()
-            )),
-        })
-        .collect::<Result<_, _>>()?;
-
-    // 2. request_layout: the one function calling each diagnostic.
-    let want: HashSet<u32> = diag.iter().copied().collect();
-    let mut callers: Vec<HashSet<u32>> = vec![HashSet::new(); n];
-    for (site, t) in branches_to(code, tva, 0xe8, &want) {
-        if let (Some(k), Some(f)) = (diag.iter().position(|&d| d == t), ft.function_start(site)) {
-            callers[k].insert(f);
+    for (k, d) in diag.iter().enumerate() {
+        if d.is_empty() {
+            return Err(format!("{}: no function names it", short[k]));
         }
     }
-    let request_layout: Vec<u32> = callers
-        .iter()
-        .enumerate()
-        .map(|(k, s)| match s.iter().collect::<Vec<_>>().as_slice() {
-            [one] => Ok(**one),
-            other => Err(format!(
-                "{}: expected one request_layout, found {}",
-                short[k],
-                other.len()
-            )),
-        })
-        .collect::<Result<_, _>>()?;
 
-    // 3. The method tables holding request_layout, directly or through a jump.
-    let mut entry_of: HashMap<u32, usize> = request_layout
-        .iter()
-        .enumerate()
-        .map(|(k, &r)| (r, k))
-        .collect();
-    let want: HashSet<u32> = request_layout.iter().copied().collect();
+    // 2. request_layout candidates: anything calling one of those
+    let all_diag: HashSet<u32> = diag.iter().flatten().copied().collect();
+    let mut callers: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
+    for (site, t) in branches_to(code, tva, 0xe8, &all_diag) {
+        let Some(f) = ft.function_start(site) else {
+            continue;
+        };
+        for (k, d) in diag.iter().enumerate() {
+            if d.contains(&t) && !callers[k].contains(&(t, f)) {
+                callers[k].push((t, f));
+            }
+        }
+    }
+
+    // 3. method tables holding a candidate, directly or through a jump
+    let mut entry_of: HashMap<u32, u32> = HashMap::new();
+    for c in callers.iter().flatten() {
+        entry_of.insert(c.1, c.1);
+    }
+    let want: HashSet<u32> = entry_of.keys().copied().collect();
     for (site, t) in branches_to(code, tva, 0xe9, &want) {
-        entry_of.insert(site, entry_of[&t]);
+        entry_of.insert(site, t);
     }
     let rdata = pe.section_by_name(".rdata").ok_or("no .rdata section")?;
     let rbytes = pe.section_bytes(rdata).ok_or("can't read .rdata")?;
-    let mut slots: Vec<Vec<u32>> = vec![Vec::new(); n];
+    let mut slots_of: HashMap<u32, Vec<u32>> = HashMap::new();
     let image_size = pe.size_of_image as u64;
     for (j, w) in rbytes.as_chunks::<8>().0.iter().enumerate() {
         let r = u64::from_le_bytes(*w).wrapping_sub(ptr_base);
         if r >= image_size {
             continue;
         }
-        if let Some(&k) = entry_of.get(&(r as u32)) {
-            slots[k].push(rdata.virtual_address + 8 * j as u32);
+        if let Some(&f) = entry_of.get(&(r as u32)) {
+            slots_of
+                .entry(f)
+                .or_default()
+                .push(rdata.virtual_address + 8 * j as u32);
         }
     }
 
-    // 4. prepaint, and its call for the bounds.
+    // 4. prepaint after the slot + its bounds call. only one chain per view gets this far
     let mut out = Vec::new();
     let mut bounds_fn = None;
     for k in 0..n {
-        let mut found: Vec<(u32, u32)> = slots[k]
-            .iter()
-            .filter_map(|&s| Some((s, prepaint_after(pe, &ft, ptr_base, s)?)))
-            .collect();
-        found.sort_by_key(|f| f.1);
-        found.dedup_by_key(|f| f.1);
-        let [(slot, prepaint)] = found.as_slice() else {
+        let mut found: Vec<(u32, u32, u32, u32)> = Vec::new();
+        let mut tables = 0;
+        for &(d, r) in &callers[k] {
+            for &s in slots_of.get(&r).map(Vec::as_slice).unwrap_or_default() {
+                tables += 1;
+                if let Some(p) = prepaint_after(pe, &ft, ptr_base, s) {
+                    found.push((d, r, s, p));
+                }
+            }
+        }
+        found.sort_by_key(|f| f.3);
+        found.dedup_by_key(|f| f.3);
+        let [(d, r, slot, prepaint)] = found.as_slice() else {
             return Err(format!(
-                "{}: expected one prepaint, found {} (in {} tables)",
+                "{}: expected one prepaint, found {} (in {} tables, {} naming functions)",
                 short[k],
                 found.len(),
-                slots[k].len()
+                tables,
+                diag[k].len()
             ));
         };
         let (site, t) = bounds_call(pe, &ft, *prepaint)
@@ -385,8 +355,8 @@ pub(crate) fn locate_views(
         }
         bounds_fn = Some(t);
         out.push(View {
-            diag: diag[k],
-            request_layout: request_layout[k],
+            diag: *d,
+            request_layout: *r,
             slot: *slot,
             prepaint: *prepaint,
             site,
@@ -395,15 +365,12 @@ pub(crate) fn locate_views(
     Ok((bounds_fn.ok_or("no views")?, out))
 }
 
-/// Do the cached values still describe this build? Cheap: only the found
-/// functions are read.
 fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     l.views.len() == VIEWS.len()
         && scale_offset(pe, l.bounds_fn) == Some(l.scale_offset)
         && views_still_there(pe, ptr_base, l.bounds_fn, &l.views, &VIEWS)
 }
 
-/// [`locate_views`]' answer still holds for this build.
 pub(crate) fn views_still_there(
     pe: &Pe,
     ptr_base: u64,
@@ -492,7 +459,6 @@ fn parse(s: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let cache = pe
         .build_id()
@@ -518,35 +484,27 @@ pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     Ok(l)
 }
 
-// ------------------------------------------------------------------ hook ---
+// hook
 
-/// Discord's `layout_bounds`, past our hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// Return addresses of the views' bounds calls, in [`VIEWS`] order.
 static RETURNS: [AtomicU64; 4] = [const { AtomicU64::new(u64::MAX) }; 4];
-/// Set when Discord starts drawing a frame; the next bounds call clears it
-/// and starts a new frame.
+/// set when discord starts drawing, the next bounds call clears it and starts a frame
 static DRAWING: AtomicBool = AtomicBool::new(false);
 static FRAME: AtomicU64 = AtomicU64::new(1);
 static SCALE_OFFSET: AtomicUsize = AtomicUsize::new(0);
-/// Per view: the frame it was last laid out in, and its bounds then.
 static SEEN: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 static BOUNDS: [[AtomicU32; 4]; 4] = [const { [const { AtomicU32::new(0) }; 4] }; 4];
-/// The window's scale factor (f32 bits) from the last view seen.
 static SCALE: AtomicU32 = AtomicU32::new(0);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
-/// Every other call goes through [`other`] too (for [`crate::anchors`]).
+/// every other call goes through other() too (for anchors)
 static OTHERS: AtomicBool = AtomicBool::new(false);
-/// The return address of the call [`other`] is handling (Discord's UI
-/// thread is the only one that lays out).
+/// discord's ui thread is the only one laying out
 static LAST_RET: AtomicU64 = AtomicU64::new(0);
 
-/// Send every call's answer to [`crate::anchors`] too (or stop).
 pub(crate) fn set_others(on: bool) {
     OTHERS.store(on, Ordering::SeqCst);
 }
 
-/// Find and hook `layout_bounds` (if the overlay hasn't already).
 pub(crate) fn install_alone() -> Result<(), String> {
     if let Some(r) = INSTALLED.get() {
         return r.clone();
@@ -559,15 +517,12 @@ pub(crate) fn install_alone() -> Result<(), String> {
     install(module.base as usize, &l)
 }
 
-/// Which frame Discord is laying out.
 pub(crate) fn frame() -> u64 {
     FRAME.load(Ordering::Relaxed)
 }
 
-/// The scale factor of `window` (GPUI's window, as `layout_bounds` gets it).
-///
 /// # Safety
-/// `window` is the window `layout_bounds` was called with.
+/// `window` is the one layout_bounds got called with
 pub(crate) unsafe fn scale_of(window: *const u8) -> f32 {
     let off = SCALE_OFFSET.load(Ordering::Relaxed);
     if window.is_null() || off == 0 {
@@ -576,8 +531,7 @@ pub(crate) unsafe fn scale_of(window: *const u8) -> f32 {
     std::ptr::read_unaligned(window.add(off) as *const f32)
 }
 
-/// Install the bounds hook (once per process). Safe while Discord runs: the
-/// patch is written with every other thread suspended outside the patched bytes.
+/// fine while discord runs, written with every other thread outside the patched bytes
 pub(crate) fn install(module_base: usize, l: &Located) -> Result<(), String> {
     INSTALLED
         .get_or_init(|| install_once(module_base, l))
@@ -594,14 +548,12 @@ fn install_once(module_base: usize, l: &Located) -> Result<(), String> {
         .map_err(|e| format!("can't build the bounds hook: {e}"))?;
     let detour: &'static RawDetour = Box::leak(Box::new(detour));
     ORIGINAL.store(detour.trampoline() as *const () as usize, Ordering::SeqCst);
-    // Every frame runs this function thousands of times: only patch while no
-    // thread is inside the bytes being replaced.
+    // runs thousands of times a frame, only patch while nobody's inside it
     crate::threads::enable_when_clear(&[(detour, target)]).map_err(|e| format!("bounds hook: {e}"))
 }
 
-/// Entry from Discord (`rcx` = out, `rdx` = window, `r8` = layout id). Starts a
-/// frame if one was just drawn, sends the views' calls to [`tracked`], and
-/// everything else straight to Discord's code with every register as it came.
+/// rcx = out, rdx = window, r8 = layout id. starts a frame if one just got drawn,
+/// the views' calls go to tracked(), everything else straight to discord untouched
 #[unsafe(naked)]
 unsafe extern "win64" fn shim() {
     naked_asm!(
@@ -647,8 +599,6 @@ unsafe extern "win64" fn shim() {
     )
 }
 
-/// Any other call, while [`OTHERS`] is on: ask Discord, then tell
-/// [`crate::anchors`] where it was asked from and the answer.
 unsafe extern "win64" fn other(
     out: *mut [f32; 4],
     window: *const u8,
@@ -700,8 +650,7 @@ unsafe extern "win64" fn tracked3(
     tracked(3, out, window, id, a4)
 }
 
-/// One of the views asked for its bounds: ask Discord, keep the answer.
-/// Only atomic stores; no allocation, no locks, can't panic.
+/// only atomic stores, no alloc, no locks, can't panic
 #[inline(always)]
 unsafe fn tracked(
     k: usize,
@@ -727,7 +676,6 @@ unsafe fn tracked(
     r
 }
 
-/// Discord is starting to draw what it laid out (called at `BeginDraw`).
 pub(crate) fn drawing() {
     DRAWING.store(true, Ordering::Relaxed);
     if OTHERS.load(Ordering::Relaxed) {
@@ -735,22 +683,16 @@ pub(crate) fn drawing() {
     }
 }
 
-/// A view's bounds in logical pixels: x, y, width, height.
+/// x, y, w, h in logical pixels
 pub(crate) type Bounds = [f32; 4];
 
-/// The views in the frame being drawn, and the window's scale factor.
-///
-/// Discord caches views: one that hasn't changed isn't laid out again, and
-/// its last picture is reused. So a view missing from `views` may still be on
-/// screen where `last` says.
+/// discord caches views: an unchanged one isn't laid out again and its last picture
+/// gets reused, so a view missing from `views` can still be on screen where `last` says
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Frame {
-    /// Laid out in this frame.
     pub views: [Option<Bounds>; 4],
-    /// Where each was last laid out, in any frame.
     pub last: [Option<Bounds>; 4],
     pub scale: f32,
-    /// Which frame this is (draws of one frame share it).
     pub id: u64,
 }
 
@@ -776,7 +718,7 @@ pub(crate) fn current() -> Frame {
     f
 }
 
-/// Tests that touch the views' state or the process-wide hooks take turns.
+/// tests touching the shared state / hooks take turns
 #[cfg(test)]
 pub(crate) static TEST_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -804,7 +746,6 @@ pub(crate) mod tests {
 
     #[test]
     fn scale_read_decodes() {
-        // movss xmm3,[rdx+4130h]; ret
         let code = [0xf3, 0x0f, 0x10, 0x9a, 0x30, 0x41, 0x00, 0x00, 0xc3];
         let mut dec = Decoder::with_ip(64, &code, 0, DecoderOptions::NONE);
         let i = dec.decode();
@@ -843,8 +784,7 @@ pub(crate) mod tests {
         assert_eq!(f.scale, 1.5);
     }
 
-    /// The hook end to end, on machine code made here: a stand-in for
-    /// `layout_bounds` and a stand-in prepaint that calls it.
+    /// end to end on machine code made here: fake layout_bounds + a fake prepaint calling it
     #[test]
     fn hook_tracks_the_views_calls_and_frames() {
         use windows_sys::Win32::System::Memory::{
@@ -852,8 +792,6 @@ pub(crate) mod tests {
         };
         let _turn = TEST_STATE.lock().unwrap_or_else(|e| e.into_inner());
         const P: usize = 0x100;
-        // layout_bounds: push rsi; sub rsp,20h; [rcx] = 1.0, 2.0, 3.0, 4.0;
-        // mov rax,rcx; add rsp,20h; pop rsi; ret
         let t: [u8; 41] = [
             0x56, 0x48, 0x83, 0xec, 0x20, //
             0xc7, 0x01, 0x00, 0x00, 0x80, 0x3f, //
@@ -862,7 +800,6 @@ pub(crate) mod tests {
             0xc7, 0x41, 0x0c, 0x00, 0x00, 0x80, 0x40, //
             0x48, 0x89, 0xc8, 0x48, 0x83, 0xc4, 0x20, 0x5e, 0xc3,
         ];
-        // prepaint: sub rsp,28h; call layout_bounds; add rsp,28h; ret
         let rel = (0i64 - (P as i64 + 9)) as i32;
         let mut p = vec![0x48, 0x83, 0xec, 0x28, 0xe8];
         p.extend_from_slice(&rel.to_le_bytes());
@@ -904,7 +841,6 @@ pub(crate) mod tests {
         window[0x10..0x14].copy_from_slice(&1.25f32.to_le_bytes());
         let mut out = [0f32; 4];
 
-        // A frame: Discord lays out (the view among others), then draws.
         drawing();
         unsafe { bounds(&mut out, window.as_ptr(), 1) };
         assert_eq!(
@@ -917,7 +853,6 @@ pub(crate) mod tests {
         assert_eq!(f.scale, 1.25);
         assert_eq!(f.views[1], None);
 
-        // The next frame lays out other things only: the view is gone.
         drawing();
         out = [0.0; 4];
         unsafe { bounds(&mut out, window.as_ptr(), 3) };
@@ -933,7 +868,6 @@ pub(crate) mod tests {
             "still known"
         );
 
-        // And back.
         drawing();
         unsafe { prepaint(&mut out, window.as_ptr(), 4) };
         assert_eq!(current().views[PAGE_AREA], Some([1.0, 2.0, 3.0, 4.0]));
@@ -952,7 +886,6 @@ pub(crate) mod tests {
         img
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_page_area() {

@@ -1,6 +1,5 @@
-//! The pieces Cinder's pages are built from: cards, switches, buttons, filter
-//! chips, the search box, banners, icon tiles and small line icons. Colours
-//! come from [`style`], so they follow the active theme.
+//! building blocks for the pages: cards, switches, buttons, chips, search, banners, icons
+//! colours come from style so they follow the theme
 
 use super::style;
 use eframe::egui::{
@@ -8,10 +7,9 @@ use eframe::egui::{
     Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
-// --------------------------------------------------------------- colours ---
+// colours
 
-/// `a` moved `t` of the way to `b` (alpha too; both premultiplied, as
-/// egui keeps them).
+/// premultiplied like egui keeps them
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgba_premultiplied(
@@ -27,7 +25,6 @@ pub fn light() -> bool {
     c.r() as u32 + c.g() as u32 + c.b() as u32 > 3 * 128
 }
 
-/// A card: a step lighter (darker, on a light theme) than the page.
 pub fn card_fill() -> Color32 {
     let base = if light() {
         mix(style::content(), Color32::BLACK, 0.03)
@@ -47,14 +44,17 @@ pub fn card_hover_fill() -> Color32 {
 }
 
 pub fn border() -> Color32 {
-    mix(mix(style::content(), style::text(), 0.11), style::brand(), 0.08)
+    mix(
+        mix(style::content(), style::text(), 0.11),
+        style::brand(),
+        0.08,
+    )
 }
 
 pub fn border_strong() -> Color32 {
     mix(style::content(), style::text(), 0.2)
 }
 
-/// Inputs and secondary buttons.
 pub fn raised() -> Color32 {
     if light() {
         mix(style::content(), Color32::BLACK, 0.05)
@@ -63,7 +63,6 @@ pub fn raised() -> Color32 {
     }
 }
 
-/// The brand colour, lighter: links, labels, icons on a dark page.
 pub fn brand_text() -> Color32 {
     if light() {
         mix(style::brand(), Color32::BLACK, 0.15)
@@ -80,7 +79,7 @@ pub fn heading_color() -> Color32 {
     }
 }
 
-// ----------------------------------------------------------------- fonts ---
+// fonts
 
 pub fn regular(size: f32) -> FontId {
     FontId::proportional(size)
@@ -94,7 +93,6 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name(style::BOLD.into()))
 }
 
-/// `text` laid out in `font`, wrapped at `width` (`f32::INFINITY`: one line).
 pub fn galley(
     ui: &Ui,
     text: impl Into<String>,
@@ -105,14 +103,12 @@ pub fn galley(
     ui.painter().layout(text.into(), font, color, width)
 }
 
-/// A wrapped paragraph, taking its room in the layout.
 pub fn paragraph(ui: &mut Ui, text: &str, font: FontId, color: Color32) {
     let g = galley(ui, text, font, color, ui.available_width());
     let (rect, _) = ui.allocate_exact_size(g.size(), Sense::hover());
     ui.painter().galley(rect.min, g, color);
 }
 
-/// One line of text, taking its room.
 pub fn text_line(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Response {
     let g = galley(ui, text, font, color, f32::INFINITY);
     let (rect, r) = ui.allocate_exact_size(g.size(), Sense::hover());
@@ -120,7 +116,7 @@ pub fn text_line(ui: &mut Ui, text: &str, font: FontId, color: Color32) -> Respo
     r
 }
 
-// ----------------------------------------------------------------- frames ---
+// frames
 
 pub fn card() -> egui::Frame {
     egui::Frame::new()
@@ -130,7 +126,6 @@ pub fn card() -> egui::Frame {
         .inner_margin(egui::Margin::same(22))
 }
 
-/// A card with a title.
 pub fn titled_card<R>(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
     card()
         .show(ui, |ui| {
@@ -148,7 +143,6 @@ pub fn divider(ui: &mut Ui) {
     ui.painter().rect_filled(rect, 0.0, border());
 }
 
-/// A soft glow of the brand colour at the top of `rect` (behind the page).
 pub fn page_glow(painter: &egui::Painter, rect: Rect) {
     let c = rect.center_top() + vec2(0.0, -40.0);
     let (rx, ry) = (rect.width() * 0.55, 260.0);
@@ -166,10 +160,8 @@ pub fn page_glow(painter: &egui::Painter, rect: Rect) {
     painter.add(Shape::mesh(mesh));
 }
 
-// --------------------------------------------------------------- controls ---
+// controls
 
-/// An on/off switch, greyed out when not `enabled`. Returns its response
-/// (`changed` when flipped).
 pub fn toggle_enabled(ui: &mut Ui, on: &mut bool, enabled: bool) -> Response {
     let size = vec2(42.0, 24.0);
     let (rect, mut r) = ui.allocate_exact_size(size, Sense::click());
@@ -204,7 +196,6 @@ pub enum Kind {
     Danger,
 }
 
-/// A button with an optional icon before its label.
 pub fn button(ui: &mut Ui, kind: Kind, icon: Option<Icon>, label: &str) -> Response {
     button_sized(ui, kind, icon, label, 40.0)
 }
@@ -238,7 +229,11 @@ pub fn button_sized(
             heading_color(),
         ),
         Kind::Danger => (
-            mix(style::DANGER.gamma_multiply(0.08), style::DANGER.gamma_multiply(0.2), hover),
+            mix(
+                style::DANGER.gamma_multiply(0.08),
+                style::DANGER.gamma_multiply(0.2),
+                hover,
+            ),
             Stroke::new(1.0_f32, style::DANGER.gamma_multiply(0.55)),
             mix(style::DANGER, Color32::WHITE, 0.35),
         ),
@@ -259,7 +254,6 @@ pub fn button_sized(
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A text link with a chevron, like "Configure ›".
 pub fn link(ui: &mut Ui, label: &str) -> Response {
     let g = galley(ui, label, semibold(14.5), brand_text(), f32::INFINITY);
     let size = vec2(g.size().x + 18.0, g.size().y.max(18.0));
@@ -268,7 +262,11 @@ pub fn link(ui: &mut Ui, label: &str) -> Response {
     let color = mix(brand_text(), heading_color(), hover * 0.6);
     let p = ui.painter();
     let g = galley(ui, label, semibold(14.5), color, f32::INFINITY);
-    p.galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, color);
+    p.galley(
+        pos2(rect.left(), rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
     let ir = Rect::from_center_size(
         pos2(rect.right() - 6.0 + 2.0 * hover, rect.center().y),
         vec2(10.0, 10.0),
@@ -277,7 +275,6 @@ pub fn link(ui: &mut Ui, label: &str) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// "‹ label", for going back.
 pub fn back_link(ui: &mut Ui, label: &str) -> Response {
     let g = galley(ui, label, semibold(14.5), style::text(), f32::INFINITY);
     let size = vec2(g.size().x + 20.0, g.size().y.max(18.0));
@@ -290,18 +287,29 @@ pub fn back_link(ui: &mut Ui, label: &str) -> Response {
         vec2(10.0, 10.0),
     );
     draw_icon(p, ir, Icon::ChevronLeft, color);
-    p.galley(pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0), g, color);
+    p.galley(
+        pos2(rect.left() + 20.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// A filter chip: "All 4".
 pub fn chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response {
     let lg = galley(ui, label, semibold(14.0), Color32::WHITE, f32::INFINITY);
-    let cg = galley(ui, count.to_string(), semibold(14.0), Color32::WHITE, f32::INFINITY);
+    let cg = galley(
+        ui,
+        count.to_string(),
+        semibold(14.0),
+        Color32::WHITE,
+        f32::INFINITY,
+    );
     let w = lg.size().x + cg.size().x + 8.0 + 32.0;
     let (rect, r) = ui.allocate_exact_size(vec2(w, 44.0), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
-    let sel = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, 0.15);
+    let sel = ui
+        .ctx()
+        .animate_bool_with_time(r.id.with("sel"), selected, 0.15);
     let fill = mix(
         mix(card_fill(), raised(), hover),
         style::brand().gamma_multiply(0.22),
@@ -310,19 +318,34 @@ pub fn chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> Response 
     let stroke = mix(border(), style::brand().gamma_multiply(0.8), sel);
     let p = ui.painter();
     p.rect_filled(rect, CornerRadius::same(22), fill);
-    p.rect_stroke(rect, CornerRadius::same(22), Stroke::new(1.0_f32, stroke), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(22),
+        Stroke::new(1.0_f32, stroke),
+        StrokeKind::Inside,
+    );
     let label_c = mix(style::text(), heading_color(), sel.max(hover * 0.5));
     let count_c = mix(style::text_muted(), brand_text(), sel);
     let y = rect.center().y;
     let lg = galley(ui, label, semibold(14.0), label_c, f32::INFINITY);
     let lw = lg.size().x;
     p.galley(pos2(rect.left() + 16.0, y - lg.size().y / 2.0), lg, label_c);
-    let cg = galley(ui, count.to_string(), semibold(14.0), count_c, f32::INFINITY);
-    p.galley(pos2(rect.left() + 16.0 + lw + 8.0, y - cg.size().y / 2.0), cg, count_c);
+    let cg = galley(
+        ui,
+        count.to_string(),
+        semibold(14.0),
+        count_c,
+        f32::INFINITY,
+    );
+    p.galley(
+        pos2(rect.left() + 16.0 + lw + 8.0, y - cg.size().y / 2.0),
+        cg,
+        count_c,
+    );
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The search box; "/" anywhere on the page puts the cursor in it.
+/// "/" anywhere on the page focuses it
 pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Response {
     let h = 48.0;
     let (rect, _) = ui.allocate_exact_size(vec2(width, h), Sense::hover());
@@ -343,11 +366,21 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
     );
     let ir = Rect::from_center_size(pos2(rect.left() + 26.0, rect.center().y), vec2(16.0, 16.0));
     draw_icon(p, ir, Icon::Search, style::text_muted());
-    // The "/" key hint.
     let key = Rect::from_center_size(pos2(rect.right() - 26.0, rect.center().y), vec2(22.0, 22.0));
     if !focused {
-        p.rect_stroke(key, CornerRadius::same(5), Stroke::new(1.0_f32, border_strong()), StrokeKind::Inside);
-        p.text(key.center(), Align2::CENTER_CENTER, "/", semibold(12.0), style::text_muted());
+        p.rect_stroke(
+            key,
+            CornerRadius::same(5),
+            Stroke::new(1.0_f32, border_strong()),
+            StrokeKind::Inside,
+        );
+        p.text(
+            key.center(),
+            Align2::CENTER_CENTER,
+            "/",
+            semibold(12.0),
+            style::text_muted(),
+        );
     }
     let edit_rect = Rect::from_min_max(
         pos2(rect.left() + 46.0, rect.top()),
@@ -360,11 +393,9 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
         .font(regular(15.0))
         .vertical_align(egui::Align::Center)
         .desired_width(edit_rect.width());
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(edit_rect)
-            .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
-    );
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect).layout(
+        egui::Layout::centered_and_justified(egui::Direction::TopDown),
+    ));
     let r = child.add(edit);
     if r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         r.surrender_focus();
@@ -372,12 +403,12 @@ pub fn search(ui: &mut Ui, text: &mut String, hint: &str, width: f32) -> Respons
     r
 }
 
-/// A wide notice with an icon.
 pub fn banner(ui: &mut Ui, icon: Icon, color: Color32, text: &str) {
-    callout(ui, icon, color, |ui| paragraph(ui, text, regular(14.0), style::text()));
+    callout(ui, icon, color, |ui| {
+        paragraph(ui, text, regular(14.0), style::text())
+    });
 }
 
-/// A tinted box with an icon on the left and `add`'s content beside it.
 pub fn callout<R>(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::Frame::new()
         .fill(color.gamma_multiply(if light() { 0.08 } else { 0.10 }))
@@ -406,7 +437,6 @@ pub fn callout<R>(ui: &mut Ui, icon: Icon, color: Color32, add: impl FnOnce(&mut
         .inner
 }
 
-/// `text` wrapped at `width`, cut to `rows` lines with an ellipsis.
 pub fn clipped(
     p: &egui::Painter,
     text: &str,
@@ -421,7 +451,6 @@ pub fn clipped(
     p.layout_job(job)
 }
 
-/// A soft drop shadow under a card at `rect`; `t` (0..1) is how raised.
 pub fn card_shadow(p: &egui::Painter, rect: Rect, t: f32) {
     let a = if light() { 0.10 } else { 0.35 };
     let shadow = epaint::Shadow {
@@ -433,8 +462,7 @@ pub fn card_shadow(p: &egui::Painter, rect: Rect, t: f32) {
     p.add(shadow.as_shape(rect, CornerRadius::same(14)));
 }
 
-/// A page title with its subtitle; `buttons` go on the right (below, when
-/// the page is narrow), laid out right to left.
+/// buttons go on the right (below when narrow), laid out right to left
 pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, buttons: impl FnOnce(&mut Ui)) {
     let text = |ui: &mut Ui| {
         text_line(ui, title, bold(30.0), heading_color());
@@ -462,7 +490,6 @@ pub fn page_header(ui: &mut Ui, title: &str, subtitle: &str, buttons: impl FnOnc
     ui.add_space(22.0);
 }
 
-/// A small rounded label: "v1.0.0", "Dark".
 pub fn pill(ui: &mut Ui, text: &str) -> Response {
     let g = galley(ui, text, semibold(12.5), style::text(), f32::INFINITY);
     let (rect, r) = ui.allocate_exact_size(g.size() + vec2(14.0, 6.0), Sense::hover());
@@ -472,18 +499,23 @@ pub fn pill(ui: &mut Ui, text: &str) -> Response {
     r
 }
 
-/// A coloured dot and a label: "● Running".
 pub fn status(ui: &mut Ui, color: Color32, text: &str) {
     let g = galley(ui, text, semibold(14.0), color, f32::INFINITY);
-    let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 18.0, g.size().y.max(14.0)), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(g.size().x + 18.0, g.size().y.max(14.0)),
+        Sense::hover(),
+    );
     let p = ui.painter();
     let c = pos2(rect.left() + 5.0, rect.center().y);
     p.circle_filled(c, 6.0, color.gamma_multiply(0.25));
     p.circle_filled(c, 3.5, color);
-    p.galley(pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0), g, color);
+    p.galley(
+        pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0),
+        g,
+        color,
+    );
 }
 
-/// A rounded tile with a line icon, tinted with the brand colour.
 pub fn icon_tile(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     paint_icon_tile(ui.painter(), rect, icon);
@@ -499,18 +531,26 @@ pub fn paint_icon_tile(p: &egui::Painter, rect: Rect, icon: Icon) {
         mix(card_fill(), brand, 0.26)
     };
     p.rect_filled(rect, radius, fill);
-    p.rect_stroke(rect, radius, Stroke::new(1.0_f32, brand.gamma_multiply(0.45)), StrokeKind::Inside);
+    p.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0_f32, brand.gamma_multiply(0.45)),
+        StrokeKind::Inside,
+    );
     let ir = Rect::from_center_size(rect.center(), rect.size() * 0.46);
     draw_icon(p, ir, icon, brand_text());
 }
 
-/// A card with a dashed edge that does `label` when clicked ("Add a plugin").
 pub fn dashed_card(ui: &mut Ui, size: Vec2, title: &str, text: &str) -> Response {
     let (rect, r) = ui.allocate_exact_size(size, Sense::click());
     let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.15);
     let p = ui.painter();
     if hover > 0.0 {
-        p.rect_filled(rect, CornerRadius::same(14), style::brand().gamma_multiply(0.06 * hover));
+        p.rect_filled(
+            rect,
+            CornerRadius::same(14),
+            style::brand().gamma_multiply(0.06 * hover),
+        );
     }
     let c = mix(style::brand().gamma_multiply(0.55), style::brand(), hover);
     let r_ = 14.0;
@@ -518,12 +558,35 @@ pub fn dashed_card(ui: &mut Ui, size: Vec2, title: &str, text: &str) -> Response
     p.extend(Shape::dashed_line(&pts, Stroke::new(1.2_f32, c), 5.0, 4.0));
     let mid = rect.center();
     let circle = pos2(mid.x, mid.y - 34.0);
-    p.circle_filled(circle, 23.0, style::brand().gamma_multiply(0.16 + 0.1 * hover));
-    p.circle_stroke(circle, 23.0, Stroke::new(1.0_f32, style::brand().gamma_multiply(0.6)));
-    draw_icon(p, Rect::from_center_size(circle, vec2(16.0, 16.0)), Icon::Plus, brand_text());
+    p.circle_filled(
+        circle,
+        23.0,
+        style::brand().gamma_multiply(0.16 + 0.1 * hover),
+    );
+    p.circle_stroke(
+        circle,
+        23.0,
+        Stroke::new(1.0_f32, style::brand().gamma_multiply(0.6)),
+    );
+    draw_icon(
+        p,
+        Rect::from_center_size(circle, vec2(16.0, 16.0)),
+        Icon::Plus,
+        brand_text(),
+    );
     let tg = galley(ui, title, bold(17.0), heading_color(), f32::INFINITY);
-    p.galley(pos2(mid.x - tg.size().x / 2.0, mid.y + 0.0), tg, heading_color());
-    let bg = galley(ui, text, regular(14.0), style::text(), (size.x - 48.0).max(80.0));
+    p.galley(
+        pos2(mid.x - tg.size().x / 2.0, mid.y + 0.0),
+        tg,
+        heading_color(),
+    );
+    let bg = galley(
+        ui,
+        text,
+        regular(14.0),
+        style::text(),
+        (size.x - 48.0).max(80.0),
+    );
     let bw = bg.size().x;
     p.galley(pos2(mid.x - bw / 2.0, mid.y + 30.0), bg, style::text());
     r.on_hover_cursor(CursorIcon::PointingHand)
@@ -547,8 +610,6 @@ fn rounded_rect_points(r: Rect, radius: f32) -> Vec<Pos2> {
     pts
 }
 
-/// A row in a settings card: title and help on the left, a switch on the
-/// right. Returns the switch's response.
 pub fn toggle_row(ui: &mut Ui, title: &str, help: &str, on: &mut bool, enabled: bool) -> Response {
     let mut out = None;
     ui.horizontal(|ui| {
@@ -566,7 +627,6 @@ pub fn toggle_row(ui: &mut Ui, title: &str, help: &str, on: &mut bool, enabled: 
     out.expect("the switch is always added")
 }
 
-/// A label and value on one line ("Version   1.0.0").
 pub fn key_value(ui: &mut Ui, key: &str, value: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         text_line(ui, key, regular(14.5), style::text_muted());
@@ -574,7 +634,6 @@ pub fn key_value(ui: &mut Ui, key: &str, value: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// A number or word over its caption, in a small inset tile.
 pub fn stat(ui: &mut Ui, width: f32, value: &str, caption: &str) {
     egui::Frame::new()
         .fill(if light() {
@@ -595,9 +654,9 @@ pub fn stat(ui: &mut Ui, width: f32, value: &str, caption: &str) {
         });
 }
 
-// ----------------------------------------------------------------- icons ---
+// icons
 
-/// Small line icons, drawn (no icon font needed).
+/// drawn line icons, no icon font needed
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     FileName,
@@ -620,7 +679,6 @@ pub enum Icon {
     Play,
 }
 
-/// The icon for a plugin, by its folder name.
 pub fn plugin_icon(id: &str) -> Icon {
     match id {
         "anonymise-file-names" => Icon::FileName,
@@ -632,7 +690,6 @@ pub fn plugin_icon(id: &str) -> Icon {
     }
 }
 
-/// Draw `icon` to fill `r` (a square), in `c`.
 pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
     let s = r.width() / 16.0;
     let at = |x: f32, y: f32| pos2(r.left() + x * s, r.top() + y * s);
@@ -665,14 +722,26 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(5.0, 9.8), (11.0, 9.8)]);
         }
         Icon::Chat => {
-            line(&[(3.0, 2.5), (13.0, 2.5), (14.5, 4.0), (14.5, 10.0), (13.0, 11.5), (7.0, 11.5), (3.5, 14.0), (4.0, 11.5), (3.0, 11.5), (1.5, 10.0), (1.5, 4.0), (3.0, 2.5)]);
+            line(&[
+                (3.0, 2.5),
+                (13.0, 2.5),
+                (14.5, 4.0),
+                (14.5, 10.0),
+                (13.0, 11.5),
+                (7.0, 11.5),
+                (3.5, 14.0),
+                (4.0, 11.5),
+                (3.0, 11.5),
+                (1.5, 10.0),
+                (1.5, 4.0),
+                (3.0, 2.5),
+            ]);
             line(&[(5.0, 6.0), (11.0, 6.0)]);
             line(&[(5.0, 8.5), (9.0, 8.5)]);
         }
         Icon::Check => line(&[(2.5, 8.5), (6.0, 12.0), (13.5, 4.0)]),
         Icon::Bell => {
-            // A bell (its dome, sides and rim, the clapper under it), with a
-            // check mark in it.
+            // bell with a check in it
             let arc = |cx: f32, cy: f32, r: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
                 (0..=12)
                     .map(|i| {
@@ -702,7 +771,7 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             p.circle_filled(at(8.0, 10.7), 1.1 * s, c);
         }
         Icon::Puzzle => {
-            // A jigsaw piece: knobs on the top and the right.
+            // jigsaw piece, knobs on top and right
             let arc = |cx: f32, cy: f32, from: f32, to: f32| -> Vec<(f32, f32)> {
                 (0..=8)
                     .map(|i| {
@@ -746,7 +815,16 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             line(&[(ex - 3.0, ey - 0.6), (ex, ey), (ex + 0.4, ey + 3.0)]);
         }
         Icon::Folder => {
-            line(&[(1.5, 4.0), (1.5, 13.0), (14.5, 13.0), (14.5, 5.5), (8.0, 5.5), (6.5, 3.0), (1.5, 3.0), (1.5, 4.0)]);
+            line(&[
+                (1.5, 4.0),
+                (1.5, 13.0),
+                (14.5, 13.0),
+                (14.5, 5.5),
+                (8.0, 5.5),
+                (6.5, 3.0),
+                (1.5, 3.0),
+                (1.5, 4.0),
+            ]);
         }
         Icon::Plus => {
             line(&[(8.0, 2.0), (8.0, 14.0)]);
@@ -755,7 +833,17 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
         Icon::ChevronLeft => line(&[(10.5, 2.5), (5.0, 8.0), (10.5, 13.5)]),
         Icon::ChevronRight => line(&[(5.5, 2.5), (11.0, 8.0), (5.5, 13.5)]),
         Icon::Sparkle => {
-            line(&[(8.0, 1.0), (9.3, 6.7), (15.0, 8.0), (9.3, 9.3), (8.0, 15.0), (6.7, 9.3), (1.0, 8.0), (6.7, 6.7), (8.0, 1.0)]);
+            line(&[
+                (8.0, 1.0),
+                (9.3, 6.7),
+                (15.0, 8.0),
+                (9.3, 9.3),
+                (8.0, 15.0),
+                (6.7, 9.3),
+                (1.0, 8.0),
+                (6.7, 6.7),
+                (8.0, 1.0),
+            ]);
         }
         Icon::Warning => {
             line(&[(8.0, 1.8), (15.0, 14.0), (1.0, 14.0), (8.0, 1.8)]);

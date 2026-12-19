@@ -1,9 +1,6 @@
-//! Locate the installed Phoenix `Discord.exe`.
-//!
-//! Phoenix installs as `%LocalAppData%\Discord\phoenix-<version>\Discord.exe`
-//! (one giant native binary). The legacy Electron client installs as
-//! `app-<version>\` and carries `resources\app.asar`; we explicitly skip those
-//! so we never target the wrong client.
+//! finds the installed phoenix Discord.exe
+//! phoenix lives in %LocalAppData%\Discord\phoenix-<version>\. the old electron client
+//! is app-<version>\ with resources\app.asar, those get skipped
 
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
@@ -29,7 +26,7 @@ pub fn find() -> Result<PathBuf> {
         if !exe.is_file() {
             continue;
         }
-        // Defensive: a real Phoenix build has no app.asar beside it.
+        // a real phoenix build has no app.asar next to it
         if entry.path().join("resources").join("app.asar").is_file() {
             continue;
         }

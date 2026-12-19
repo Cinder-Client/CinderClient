@@ -1,26 +1,17 @@
-//! Make Discord treat the page Cinder borrows as Cinder's own while it shows.
+//! makes discord treat the borrowed page as cinder's own while it shows
 //!
-//! Cinder's rows borrow two of Discord's settings pages that the sidebar
-//! never lists (see [`crate::sidebar_rows`]). Discord files those pages under
-//! Account, with two small functions over the page number:
+//! the rows borrow two pages the sidebar never lists. discord files them under
+//! Account through two small fns over the page number:
+//! - top_level(page): sidebar row to highlight (Account for its sub-pages)
+//! - parent(page): breadcrumb page in the header ("Account / ..." + back arrow) or none
 //!
-//! - `top_level(page)`: the sidebar row to highlight. For Account's
-//!   sub-pages it's Account.
-//! - `parent(page)`: the page in the header's breadcrumb ("Account /
-//!   Account Standing", with a back arrow), or none.
+//! while a cinder row shows (SHOWN_ROW) both get hooked to call its page top level,
+//! so the cinder row highlights and the header shows just the title. reaching those
+//! pages any other way changes nothing
 //!
-//! While one of Cinder's rows is showing ([`SHOWN_ROW`]), both are hooked to
-//! say that row's page is a top-level page of its own, so the sidebar
-//! highlights the Cinder row, and the header shows only its title. The
-//! title's label call is answered with Cinder's text through
-//! [`crate::sidebar_rows`]. When Discord reaches those pages any other way,
-//! nothing changes.
-//!
-//! Found at runtime: `top_level` is the small function the sidebar calls that
-//! tests the page against a mask (`and cl, M; cmp cl, V; … cmov`); `parent` is
-//! the one with the same test that answers with `setne`, and the breadcrumb is
-//! the function calling the label function after asking `parent` (`call
-//! parent; cmp al, 0FFh`).
+//! found at runtime: top_level is the small fn the sidebar calls that masks the page
+//! (and cl,M; cmp cl,V; ... cmov), parent has the same test but answers with setne,
+//! breadcrumb is the fn calling the label fn after `call parent; cmp al,0FFh`
 
 use crate::paths;
 use crate::sidebar_click::{NO_ROW, PAGES, SHOWN_ROW};
@@ -32,24 +23,20 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// How far past the sidebar function's start its calls are looked for.
 const SIDEBAR_SPAN: usize = 0x10000;
-/// How much of the breadcrumb function is read.
 const BREADCRUMB_SPAN: usize = 0x200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
     pub top_level: u32,
     pub parent: u32,
-    /// The breadcrumb function.
     pub breadcrumb: u32,
-    /// Return address of its label call for the page's own title.
+    /// return address of its label call for the page title
     pub title_return: u32,
 }
 
-/// A leaf function over the page in `cl` that starts by testing
-/// `and cl, M; cmp cl, V` and returns within a few bytes, with no calls.
-/// Returns (M, V, the code up to and including its `ret`).
+/// leaf fn on the page in cl: starts with and cl,M; cmp cl,V, returns within a few
+/// bytes, no calls. gives (M, V, code up to the ret)
 fn page_test<'a>(pe: &Pe<'a>, f: u32) -> Option<(u8, u8, &'a [u8])> {
     let code = pe.read_rva(f, 0x20)?;
     let i = code
@@ -66,7 +53,6 @@ fn page_test<'a>(pe: &Pe<'a>, f: u32) -> Option<(u8, u8, &'a [u8])> {
     Some((code[i + 2], code[i + 5], body))
 }
 
-/// `top_level`: picks the page or a fixed one with `cmov`.
 fn is_top_level(pe: &Pe, f: u32) -> Option<(u8, u8)> {
     let (m, v, body) = page_test(pe, f)?;
     body.windows(2)
@@ -74,7 +60,6 @@ fn is_top_level(pe: &Pe, f: u32) -> Option<(u8, u8)> {
         .then_some((m, v))
 }
 
-/// `parent`: answers with `setne al`.
 fn is_parent(pe: &Pe, f: u32) -> Option<(u8, u8)> {
     let (m, v, body) = page_test(pe, f)?;
     body.windows(3)
@@ -90,8 +75,8 @@ fn text<'a>(pe: &Pe<'a>) -> Result<(u32, &'a [u8]), String> {
     ))
 }
 
-/// In the breadcrumb candidate `f`: a `call parent; cmp al, 0FFh`, then
-/// exactly two label calls. Returns (parent, the second label call's return).
+/// call parent; cmp al,0FFh then exactly two label calls
+/// returns (parent, the second label call's return)
 fn breadcrumb_shape(
     pe: &Pe,
     ft: &FunctionTable,
@@ -116,7 +101,6 @@ fn breadcrumb_shape(
     }
 }
 
-/// Find the three from the sidebar function and its label function.
 pub(crate) fn locate(pe: &Pe, sidebar: u32, label: u32) -> Result<Located, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let (tva, code) = text(pe)?;
@@ -208,7 +192,6 @@ fn parse(s: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe, sidebar: u32, label: u32) -> Result<Located, String> {
     let cache = pe
         .build_id()
@@ -234,13 +217,12 @@ pub(crate) fn locate_cached(pe: &Pe, sidebar: u32, label: u32) -> Result<Located
     Ok(l)
 }
 
-// ----------------------------------------------------------------- hooks ---
+// hooks
 
 static TOP_LEVEL: AtomicUsize = AtomicUsize::new(0);
 static PARENT: AtomicUsize = AtomicUsize::new(0);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Install the hooks (once per process), while Discord runs.
 pub(crate) fn install(module_base: usize, l: &Located) -> Result<(), String> {
     INSTALLED
         .get_or_init(|| install_once(module_base, l))
@@ -272,7 +254,6 @@ fn install_once(module_base: usize, l: &Located) -> Result<(), String> {
     Ok(())
 }
 
-/// `top_level(page in cl) -> al`: the shown Cinder row's page is its own.
 #[unsafe(naked)]
 unsafe extern "win64" fn top_level_shim() {
     naked_asm!(
@@ -297,7 +278,7 @@ unsafe extern "win64" fn top_level_shim() {
     )
 }
 
-/// `parent(page in cl) -> al` (0xFF = none): the shown Cinder row's page has none.
+/// 0xFF = none
 #[unsafe(naked)]
 unsafe extern "win64" fn parent_shim() {
     naked_asm!(
@@ -340,7 +321,7 @@ mod tests {
         assert_eq!(parse("1 2"), None);
     }
 
-    /// The hooks end to end, on copies of Discord's two functions made here.
+    /// end to end on copies of discord's two fns
     #[test]
     fn hooks_make_the_shown_page_top_level() {
         use crate::sidebar_click::NO_ROW;
@@ -408,7 +389,6 @@ mod tests {
         assert_eq!(TITLE_RETURN.load(Ordering::SeqCst), base + 0x80);
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_page_nav() {

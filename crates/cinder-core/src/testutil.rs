@@ -1,8 +1,8 @@
-//! Test helpers.
+//! test helpers
 
 use std::path::{Path, PathBuf};
 
-/// A unique temporary directory, removed on drop.
+/// removed on drop
 pub struct TempDir(PathBuf);
 
 impl TempDir {

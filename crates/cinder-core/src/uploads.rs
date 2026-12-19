@@ -1,24 +1,19 @@
-//! Anonymised file names: files you send get a random name.
+//! anonymised file names: uploaded files get a random name
 //!
-//! When you send a message with files, Discord writes out each attachment
-//! (`id`, `filename`, `uploaded_filename`, …) as part of the message it sends.
-//! While switched on, Cinder rewrites `filename` in place just before that,
-//! to random letters and digits of the same length, keeping the extension:
-//! `Screenshot 2026-12-16.png` → `k3Fq9xLwT2mZpA8RtY4.png`. Same length, so
-//! Discord's own text buffer is reused as it is; that name is what others see
-//! and what the download link uses. (`uploaded_filename`, where the file was
-//! uploaded to, has to stay as it is.)
+//! when a message with files gets sent discord writes out each attachment (id,
+//! filename, uploaded_filename...). while on, filename gets rewritten in place right
+//! before that: random letters/digits, same length, extension kept
+//! (Screenshot 2026-12-16.png -> k3Fq9xLwT2mZpA8RtY4.png). same length so discord's
+//! buffer gets reused, and that's the name others see + the download link uses.
+//! uploaded_filename (where it went) has to stay
 //!
-//! Where (no offsets):
-//! - the message Discord sends is written out by the one serializer with an
-//!   `enforce_nonce` field;
-//! - the attachment writer is the one function within three calls of it that
-//!   writes both `filename` and `uploaded_filename` (Discord's local cache has
-//!   another one, which isn't reached from the message and is left alone);
-//! - `filename`'s offset comes from that writer, and where its text's pointer
-//!   and length are from the field writer it calls.
+//! finding it:
+//! - the outgoing message is written by the one serializer with an enforce_nonce field
+//! - the attachment writer is the one fn within 3 calls of it writing both filename
+//!   and uploaded_filename (the local cache has another one that isn't reached)
+//! - filename's offset comes from that writer, ptr/len offsets from the field writer it calls
 //!
-//! Every pointer is checked to be readable (and the text writable) first.
+//! every pointer gets checked readable (text writable) first
 
 use crate::message_log::channels::{calls_in, decode, loaders, serialized_fields};
 use crate::message_log::readable;
@@ -30,29 +25,22 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// A field only the message you send has.
+/// only outgoing messages have this field
 const MESSAGE_FIELD: &[u8] = b"enforce_nonce";
-/// Fields only an attachment of a message has.
 const ATTACHMENT_FIELD: &[u8] = b"uploaded_filename";
-/// How many calls deep the attachment writer is looked for.
 const DEPTH: usize = 3;
-/// How much of a serializer is read.
 const SPAN: usize = 0x8000;
-/// Longest file name rewritten.
 const MAX_NAME: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The attachment writer: hooked.
+    /// hooked
     pub writer: u32,
-    /// Where an attachment keeps `filename`.
     pub field: u32,
-    /// Where that text's pointer and length are.
     pub ptr: u32,
     pub len: u32,
 }
 
-/// Functions that load any of `strings` (exact text, found in `.rdata`).
 fn users_of(pe: &Pe, ft: &FunctionTable, text: &[u8]) -> Result<BTreeSet<u32>, String> {
     let at: HashSet<u32> = find_bytes(pe, text, &[".rdata"])
         .into_iter()
@@ -61,12 +49,11 @@ fn users_of(pe: &Pe, ft: &FunctionTable, text: &[u8]) -> Result<BTreeSet<u32>, S
     loaders(pe, ft, &at)
 }
 
-/// The field writer `writer` calls for `filename`, and where it reads the
-/// text's pointer and length: the first two loads through its fourth
-/// argument (`r9` = the field), pointer first.
+/// the field writer called for filename + where it reads ptr and len: the first two
+/// loads through its 4th arg (r9 = the field), pointer first
 fn text_layout(pe: &Pe, writer: u32, field: u32) -> Result<(u32, u32), String> {
     let code = decode(pe, writer, SPAN);
-    // `lea r9, [obj + field]` ... `call F`.
+    // lea r9,[obj+field] ... call F
     let call = code
         .iter()
         .position(|i| {
@@ -123,7 +110,6 @@ pub(crate) fn locate(pe: &Pe) -> Result<Located, String> {
             fields.contains_key("filename") && fields.contains_key("uploaded_filename")
         })
         .collect();
-    // Within DEPTH calls of the message writer.
     let mut seen = BTreeSet::from([message]);
     let mut frontier = vec![message];
     let mut found = BTreeSet::new();
@@ -158,8 +144,6 @@ pub(crate) fn locate(pe: &Pe) -> Result<Located, String> {
     })
 }
 
-/// The cached answer still holds: the writer starts a function and writes the
-/// same `filename` field, read the same way.
 fn verify(pe: &Pe, l: &Located) -> bool {
     let Some(ft) = FunctionTable::new(pe) else {
         return false;
@@ -195,11 +179,10 @@ pub(crate) fn locate_cached(pe: &Pe) -> Result<Located, String> {
     )
 }
 
-// ------------------------------------------------------------ the name ---
+// the name
 
-/// A random name for `name`, of the same length in bytes: the extension (a
-/// short ASCII one after the last dot) is kept, everything before it becomes
-/// letters and digits.
+/// same byte length, a short ascii extension after the last dot stays, the rest
+/// becomes letters and digits
 pub(crate) fn anonymised(name: &[u8], seed: u64) -> Vec<u8> {
     const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
     let stem = match name.iter().rposition(|&c| c == b'.') {
@@ -212,7 +195,7 @@ pub(crate) fn anonymised(name: &[u8], seed: u64) -> Vec<u8> {
         }
         _ => name.len(),
     };
-    // xorshift64*: plenty for a file name.
+    // xorshift64*, plenty for a file name
     let mut x = seed | 1;
     let mut out = Vec::with_capacity(name.len());
     for _ in 0..stem {
@@ -226,10 +209,8 @@ pub(crate) fn anonymised(name: &[u8], seed: u64) -> Vec<u8> {
     out
 }
 
-/// Whether `[p, p + len)` can be written.
-///
 /// # Safety
-/// Only queries the address space.
+/// only queries the address space
 unsafe fn writable(p: *const u8, len: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READWRITE, PAGE_READWRITE,
@@ -249,22 +230,19 @@ unsafe fn writable(p: *const u8, len: usize) -> bool {
         && (p as usize).checked_add(len).is_some_and(|e| e <= end)
 }
 
-// ----------------------------------------------------------------- hook ---
+// hook
 
-/// The attachment writer, past the hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static ON: AtomicBool = AtomicBool::new(false);
 static HOLDERS: Switch = Switch::new(&ON);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 static LAYOUT: OnceLock<Located> = OnceLock::new();
-/// Names rewritten so far (for the log; never the names themselves).
+/// count only, never the names
 static RENAMED: AtomicU64 = AtomicU64::new(0);
-/// The composer's toggle has it off for now (the plugin stays on).
+/// composer toggle has it off for now (plugin stays on)
 static PAUSED: AtomicBool = AtomicBool::new(false);
 static PAUSED_LOADED: std::sync::Once = std::sync::Once::new();
 
-/// Called with the attachment (the writer's first argument) before Discord
-/// writes it out.
 extern "win64" fn before_write(attachment: *const u8) {
     if !ON.load(Ordering::Relaxed) || PAUSED.load(Ordering::Relaxed) {
         return;
@@ -273,8 +251,7 @@ extern "win64" fn before_write(attachment: *const u8) {
 }
 
 /// # Safety
-/// `attachment` is the writer's first argument; nothing is read before it's
-/// checked.
+/// `attachment` is the writer's first arg, nothing read before it's checked
 unsafe fn rename(attachment: *const u8) {
     let Some(l) = LAYOUT.get() else { return };
     let field = l.field as usize;
@@ -303,8 +280,7 @@ unsafe fn rename(attachment: *const u8) {
     }
 }
 
-// Save the argument registers, let `before_write` see the attachment (rcx),
-// restore them, and go on into Discord's writer as if called directly.
+// save arg regs, let before_write see the attachment (rcx), restore, jump into discord's writer
 std::arch::global_asm!(
     ".text",
     ".globl cinder_upload_name_hook",
@@ -374,7 +350,6 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Find the writer ahead of time (cached per Discord build).
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -385,7 +360,6 @@ pub(crate) fn warm_up() {
     }
 }
 
-/// Plugin `by` wants file names anonymised (or not any more).
 pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     if on {
         install()
@@ -409,22 +383,19 @@ pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Plugin `by` stopped.
 pub(crate) fn release(by: &str) {
     let _ = set_on(by, false);
 }
 
-/// Whether a plugin has file names anonymised (the toggle shows then).
 pub(crate) fn active() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Whether the composer's toggle has it off for now.
 pub(crate) fn paused() -> bool {
     PAUSED.load(Ordering::Relaxed)
 }
 
-/// The composer's toggle: anonymise (or keep names) from now on. Saved.
+/// saved
 pub(crate) fn set_paused(paused: bool) {
     PAUSED.store(paused, Ordering::SeqCst);
     log::info!(
@@ -459,12 +430,11 @@ mod tests {
         }
         assert!(anonymised(b"Screenshot 2026.png", 1).ends_with(b".png"));
         assert!(anonymised(b"archive.tar.gz", 1).ends_with(b".gz"));
-        // A name in another script: bytes become letters, still valid UTF-8.
+        // other scripts: bytes become letters, still valid utf-8
         let s = "фото.jpg".as_bytes();
         let out = anonymised(s, 7);
         assert_eq!(out.len(), s.len());
         assert!(out.ends_with(b".jpg") && out.is_ascii());
-        // Different seeds, different names.
         assert_ne!(anonymised(b"photo.png", 1), anonymised(b"photo.png", 2));
     }
 
@@ -480,13 +450,12 @@ mod tests {
         assert_eq!(parse("zz"), None);
     }
 
-    /// A Rust `String` with its text in a buffer of ours: the hook's rewrite
-    /// replaces the text in place, same length.
+    /// a rust String in my own buffer: the rewrite swaps the text in place, same length
     #[test]
     fn the_name_is_rewritten_in_place() {
         let mut text = b"holiday photo.jpeg".to_vec();
         let mut attachment = [0u64; 12];
-        // filename at +0x28: { cap, ptr, len }.
+        // filename at +0x28: { cap, ptr, len }
         attachment[5] = text.len() as u64;
         attachment[6] = text.as_mut_ptr() as u64;
         attachment[7] = text.len() as u64;

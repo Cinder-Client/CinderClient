@@ -1,7 +1,6 @@
-//! Phoenix's embedded theme JSON ("Mana" tokens) and same-length edits to it.
+//! phoenix's embedded theme json ("mana" tokens) + same-length edits to it
 //!
-//! Phoenix embeds its themes as one JSON document and parses it once, at
-//! start-up, into a fixed struct:
+//! phoenix parses the whole doc once at startup into a fixed struct:
 //!
 //! ```json
 //! { "name": "Mana", "author": "Discord", ...,
@@ -10,24 +9,20 @@
 //!                 "shadows": ..., "high_contrast": ... }, ... ] }
 //! ```
 //!
-//! Every colour value is exactly `#rrggbbaa` (9 bytes). We overwrite values in
-//! place with other 9-byte values, so the document's length, layout and keys
-//! never change, and the parser sees a document it is guaranteed to accept.
+//! every colour is exactly #rrggbbaa (9 bytes), so values get overwritten in place
+//! with other 9-byte values. length, layout and keys never change
 //!
-//! [`scan`] walks the JSON and records, in document order, the byte offset of
-//! every colour value. Document order matters: Phoenix's parsed table in memory
-//! holds the colours in the same order (verified: 752 of 752 match), which is
-//! what live theme switching relies on.
+//! `scan` records the offset of every colour in document order. order matters:
+//! the parsed table in memory has them in the same order (752/752 checked),
+//! live theme switching depends on that
 
-/// The start of Phoenix's theme document; it must occur exactly once.
+/// has to occur exactly once
 pub const ANCHOR: &[u8] = b"{\n  \"name\": \"Mana\",\n  \"author\": \"Discord\"";
 
-/// A colour value as Phoenix writes it: `#rrggbbaa`.
 pub type Color = [u8; 9];
 
 #[derive(Debug, Default)]
 pub struct ManaDoc {
-    /// Length of the whole document in bytes (from the opening `{`).
     pub len: usize,
     pub themes: Vec<ManaTheme>,
 }
@@ -36,13 +31,11 @@ pub struct ManaDoc {
 pub struct ManaTheme {
     pub id: String,
     pub mode: String,
-    /// (token, offset from the document start of its 9 value bytes), in
-    /// document order.
+    /// (token, offset of its 9 value bytes) in document order
     pub colors: Vec<(String, usize)>,
 }
 
-/// Walk the document starting at `buf[0]` and find every colour value.
-/// `buf` may extend past the document's end. Errors on anything unexpected.
+/// walks the doc from buf[0], buf can run past its end. errors on anything unexpected
 pub fn scan(buf: &[u8]) -> Result<ManaDoc, String> {
     let mut p = Parser {
         b: buf,
@@ -188,8 +181,7 @@ impl Parser<'_> {
         }
     }
 
-    /// Returns the byte range of the string's raw (still-escaped) content,
-    /// excluding the quotes.
+    /// byte range of the raw (still escaped) content, no quotes
     fn string(&mut self) -> Result<(usize, usize), String> {
         if self.peek() != Some(b'"') {
             return Err(format!("expected a string at byte {}", self.i));
@@ -244,7 +236,6 @@ fn is_color(raw: &[u8]) -> bool {
     raw.len() == 9 && raw[0] == b'#' && raw[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-/// `#rrggbb` / `#rrggbbaa` (any case) -> `0xRRGGBBAA`.
 pub fn parse_color(value: &str) -> Option<u32> {
     let hex = value.strip_prefix('#')?;
     if !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -258,7 +249,6 @@ pub fn parse_color(value: &str) -> Option<u32> {
     }
 }
 
-/// The 9 bytes Phoenix's document uses for a colour: `#rrggbbaa`, lowercase.
 pub fn to_hex9(v: u32) -> Color {
     let s = format!("#{v:08x}");
     let mut out = [0u8; 9];
@@ -266,7 +256,6 @@ pub fn to_hex9(v: u32) -> Color {
     out
 }
 
-/// Read the colour values of one theme, in document order.
 pub fn read_values(buf: &[u8], theme: &ManaTheme) -> Option<Vec<u32>> {
     theme
         .colors
@@ -389,8 +378,8 @@ mod tests {
         assert!(scan(b"{}").is_err());
     }
 
-    /// Run against a copy of the real document (not committed: it is Discord's
-    /// data). `CINDER_MANA_JSON=path cargo test -p cinder-core -- --ignored`
+    /// needs a copy of the real doc (not committed, it's discord's data)
+    /// CINDER_MANA_JSON=path cargo test -p cinder-core -- --ignored
     #[test]
     #[ignore]
     fn real_document() {
@@ -400,7 +389,6 @@ mod tests {
         let buf = std::fs::read(path).unwrap();
         assert!(buf.starts_with(ANCHOR));
         let doc = scan(&buf).unwrap();
-        // The embedded file ends with "}\n"; the document itself ends at '}'.
         assert!(
             buf[doc.len..].iter().all(u8::is_ascii_whitespace),
             "document should span the whole extract"

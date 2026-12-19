@@ -1,15 +1,10 @@
-//! `cinder-locator` — build-durable structural locators for the stripped
-//! Discord Phoenix binary.
+//! locators for the stripped phoenix binary that survive new builds
 //!
-//! Byte-pattern (AOB) signatures break on every Phoenix build. Instead we
-//! anchor on things the compiler preserves across builds — string literals,
-//! panic-location paths, type names, call graphs — resolve code that
-//! references them, and walk to the containing function via `.pdata` unwind
-//! info. Every locator must resolve **exactly once**; ambiguity is a miss, and
-//! we never guess.
+//! byte patterns break every build so i anchor on stuff the compiler keeps:
+//! strings, panic paths, type names, call graphs, then walk to the function
+//! through .pdata. every locator has to match exactly once, otherwise it's a miss
 //!
-//! The crate is backing-agnostic (see [`pe::Backing`]): `cinder-analyze` feeds
-//! it an on-disk file, `cinder-core` feeds it the live loaded image.
+//! works on a file on disk (cinder-analyze) or the live image (cinder-core)
 
 pub mod locator;
 pub mod pe;

@@ -1,25 +1,18 @@
-//! Channel names, read from Discord's own memory.
+//! channel names straight from discord's memory
 //!
-//! Phoenix resumes its gateway session at start-up and rebuilds its servers
-//! and channels from its own cache, so READY (which would list every channel
-//! name) never arrives. The names are in Discord's channel store, though, and
-//! the `MESSAGE_CREATE` handler looks channels up in it: when a message
-//! arrives, the hook (on Discord's thread, with the handler's state argument,
-//! before the handler runs) asks the same lookup for the message's channel
-//! and reads its name.
+//! phoenix resumes its gateway session and rebuilds channels from its own cache, so
+//! READY (with every name) never shows up. the names are in discord's channel store
+//! though, and MESSAGE_CREATE's handler looks channels up there. the hook (discord's
+//! thread, handler's state arg, before the handler) runs the same lookup and reads the name
 //!
-//! Where (no offsets):
-//! - the channel's layout: Discord's serializer for its stored channels is the
-//!   one function that writes `rate_limit_per_user` and also `id`, `name`,
-//!   `type` and `topic`; each field is written as `lea r9, [obj+OFFSET]`,
-//!   `lea rdx, [rip+"field"]`, `mov r8d, LEN`, `call`. The name is an
-//!   `Option<Arc<str>>` (pointer, length; the text is past the Arc's two
-//!   counts);
-//! - the lookup: in the `MESSAGE_CREATE` handler, the call that gets
-//!   `lea rcx, [STATE+MAP]` (STATE being the register the handler keeps its
-//!   second argument in), whose result's `type` field is then read.
+//! finding it:
+//! - layout: the stored-channel serializer is the one fn writing rate_limit_per_user
+//!   plus id/name/type/topic, each as lea r9,[obj+OFF]; lea rdx,[rip+"field"];
+//!   mov r8d,LEN; call. name is Option<Arc<str>> (ptr, len, text after 2 counts)
+//! - lookup: in MESSAGE_CREATE, the call taking lea rcx,[STATE+MAP] whose result's
+//!   type field gets read
 //!
-//! Every pointer is checked to be readable memory before it's read.
+//! every pointer gets checked readable first
 
 use super::readable;
 use crate::switch::{lea_refs, text};
@@ -27,28 +20,26 @@ use cinder_locator::{scan::find_bytes, unwind::FunctionTable, Pe};
 use iced_x86::{Code, Decoder, DecoderOptions, Instruction, MemorySize, OpKind, Register};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-/// The serializer's tell-tale field (only channels have it).
+/// only channels have this field
 const MARKER: &[u8] = b"rate_limit_per_user";
-/// Fields the stored channel's serializer writes.
 const FIELDS: [&str; 4] = ["id", "name", "type", "topic"];
-/// How much of a serializer is read for its fields.
 const SERIALIZER_SPAN: usize = 0x2000;
-/// How much of the handler is searched for the lookup.
 const HANDLER_SPAN: usize = 0x2000;
-/// `ArcInner<str>`: two counts, then the text.
+/// ArcInner<str>: two counts then the text
 const ARC_HEADER: usize = 16;
-/// Discord's channel names are at most 100 characters (400 bytes of UTF-8).
+/// 100 chars max = 400 bytes utf-8
 const MAX_NAME: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChannelLookup {
-    /// Where Discord's state keeps its channel map.
     pub map: u32,
-    /// The lookup: `(map, &id) -> channel or null`.
+    /// (map, &id) -> channel or null
     pub lookup: u32,
-    /// Where a channel keeps its name, and its type.
     pub name: u32,
     pub kind: u32,
+    /// set when the lookup only gives (found, index) and the caller reads the
+    /// entry array itself (2.0.101989+). offsets from the map
+    pub index: Option<Entries>,
 }
 
 pub(crate) fn decode(pe: &Pe, rva: u32, span: usize) -> Vec<Instruction> {
@@ -67,7 +58,7 @@ pub(crate) fn decode(pe: &Pe, rva: u32, span: usize) -> Vec<Instruction> {
     out
 }
 
-/// The fields a serializer writes: name -> offset in the serialized object.
+/// name -> offset in the serialized object
 pub(crate) fn serialized_fields(pe: &Pe, f: u32, span: usize) -> HashMap<String, u32> {
     let mut out = HashMap::new();
     let (mut obj, mut name, mut len): (Option<u32>, Option<u32>, Option<usize>) =
@@ -83,7 +74,7 @@ pub(crate) fn serialized_fields(pe: &Pe, f: u32, span: usize) -> HashMap<String,
             continue;
         }
         match i.code() {
-            // lea r9, [reg+disp] (the field) / mov r9, reg (offset 0)
+            // lea r9,[reg+disp] (the field) / mov r9,reg (offset 0)
             Code::Lea_r64_m if i.op0_register() == Register::R9 => {
                 let b = i.memory_base();
                 if b != Register::RIP
@@ -99,13 +90,11 @@ pub(crate) fn serialized_fields(pe: &Pe, f: u32, span: usize) -> HashMap<String,
             {
                 obj = Some(0);
             }
-            // lea rdx, [rip+name]
             Code::Lea_r64_m
                 if i.op0_register() == Register::RDX && i.memory_base() == Register::RIP =>
             {
                 name = u32::try_from(i.memory_displacement64()).ok();
             }
-            // mov r8d, len
             Code::Mov_r32_imm32 if i.op0_register() == Register::R8D => {
                 len = usize::try_from(i.immediate32())
                     .ok()
@@ -117,7 +106,7 @@ pub(crate) fn serialized_fields(pe: &Pe, f: u32, span: usize) -> HashMap<String,
     out
 }
 
-/// The stored channel's serializer: (name offset, type offset).
+/// (name offset, type offset)
 pub(crate) fn channel_layout(pe: &Pe) -> Result<(u32, u32), String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let (tva, code) = text(pe)?;
@@ -148,12 +137,68 @@ pub(crate) fn channel_layout(pe: &Pe) -> Result<(u32, u32), String> {
     }
 }
 
-/// In the `MESSAGE_CREATE` handler `h`: (map offset, lookup) of the call on
-/// the state whose result's `type` (at `kind`) is read.
-pub(crate) fn channel_lookup(pe: &Pe, h: u32, kind: u32) -> Result<(u32, u32), String> {
+/// map offset, lookup fn, entry array when the handler indexes it itself
+pub(crate) type Found = (u32, u32, Option<Entries>);
+
+/// after a lookup returning (found, index): cmp rax,1; cmp rdx,[state+LEN];
+/// lea r,[rdx+rdx*K]; shl r,S; add r,[state+PTR]; then the type read at [r+kind]
+fn indexed_entries(
+    code: &[Instruction],
+    c: usize,
+    state: Register,
+    map: u32,
+    kind: u32,
+) -> Option<Entries> {
+    let after = &code[c + 1..(c + 12).min(code.len())];
+    let found = after.iter().position(|x| {
+        matches!(x.code(), Code::Cmp_rm64_imm8 | Code::Cmp_rm64_imm32)
+            && x.op0_kind() == OpKind::Register
+            && x.op0_register() == Register::RAX
+            && x.immediate(1) == 1
+    })?;
+    let len = after.iter().skip(found).find_map(|x| {
+        (x.code() == Code::Cmp_r64_rm64
+            && x.op0_register() == Register::RDX
+            && x.memory_base() == state
+            && x.memory_index() == Register::None)
+            .then(|| x.memory_displacement64())
+    })?;
+    let n = after.iter().position(|x| {
+        x.code() == Code::Lea_r64_m
+            && x.memory_base() == Register::RDX
+            && x.memory_index() == Register::RDX
+    })?;
+    let (lea, shl, add) = (after.get(n)?, after.get(n + 1)?, after.get(n + 2)?);
+    let r = lea.op0_register();
+    let ok = shl.code() == Code::Shl_rm64_imm8
+        && shl.op0_register() == r
+        && add.code() == Code::Add_r64_rm64
+        && add.op0_register() == r
+        && add.memory_base() == state
+        && add.memory_index() == Register::None;
+    if !ok {
+        return None;
+    }
+    let reads_kind = after.iter().skip(n + 3).take(4).any(|x| {
+        (0..x.op_count()).any(|k| x.op_kind(k) == OpKind::Memory)
+            && x.memory_base() == r
+            && x.memory_displacement64() == kind as u64
+            && x.memory_size() == MemorySize::UInt16
+    });
+    let ptr = add.memory_displacement64();
+    if !reads_kind || ptr <= map as u64 || len <= map as u64 {
+        return None;
+    }
+    Some(Entries {
+        ptr: u32::try_from(ptr - map as u64).ok()?,
+        len: u32::try_from(len - map as u64).ok()?,
+        stride: (lea.memory_index_scale() + 1) << shl.immediate8(),
+    })
+}
+
+pub(crate) fn channel_lookup(pe: &Pe, h: u32, kind: u32) -> Result<Found, String> {
     let code = decode(pe, h, HANDLER_SPAN);
-    // The register the handler keeps its second argument (the state) in:
-    // the first `mov reg, rdx` of its prologue.
+    // the reg holding the state arg: first mov reg,rdx in the prologue
     let state = code
         .iter()
         .take(40)
@@ -196,17 +241,19 @@ pub(crate) fn channel_lookup(pe: &Pe, h: u32, kind: u32) -> Result<(u32, u32), S
                 && x.memory_size() == MemorySize::UInt16
         });
         if reads_kind {
-            found.insert((map, target));
+            found.insert((map, target, None));
+        } else if let Some(e) = indexed_entries(&code, c, state, map, kind) {
+            found.insert((map, target, Some(e)));
         }
     }
-    // The same lookup can be compiled more than once (2.0.101652 has two
-    // identical copies): fine if they all use one map and are the same code.
-    let maps: BTreeSet<u32> = found.iter().map(|f| f.0).collect();
+    // the lookup can be compiled twice (2.0.101652 had two identical copies),
+    // fine if they share the map and the code
+    let maps: BTreeSet<(u32, Option<Entries>)> = found.iter().map(|f| (f.0, f.2)).collect();
     let first = *found
         .iter()
         .next()
         .ok_or("Discord's channel lookup wasn't found in MESSAGE_CREATE")?;
-    if maps.len() == 1 && found.iter().all(|&(_, f)| same_code(pe, f, first.1)) {
+    if maps.len() == 1 && found.iter().all(|&(_, f, _)| same_code(pe, f, first.1)) {
         return Ok(first);
     }
     Err(format!(
@@ -215,9 +262,7 @@ pub(crate) fn channel_lookup(pe: &Pe, h: u32, kind: u32) -> Result<(u32, u32), S
     ))
 }
 
-/// Whether the functions at `a` and `b` start with the same instructions
-/// (rip-relative operands compared by what they point at; jumps within the
-/// function by where they land in it).
+/// same start? rip operands compared by target, local jumps by where they land
 pub(crate) fn same_code(pe: &Pe, a: u32, b: u32) -> bool {
     const N: usize = 24;
     const LOCAL: u64 = 0x1000;
@@ -253,10 +298,9 @@ pub(crate) fn same_code(pe: &Pe, a: u32, b: u32) -> bool {
             .eq(y.iter().take(N).map(|i| key(b, i)))
 }
 
-/// The whole thing, for the `MESSAGE_CREATE` handler `h`.
 pub(crate) fn locate(pe: &Pe, h: u32) -> Result<ChannelLookup, String> {
     let (name, kind) = channel_layout(pe)?;
-    let (map, lookup) = channel_lookup(pe, h, kind)?;
+    let (map, lookup, index) = channel_lookup(pe, h, kind)?;
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     if ft.function_start(lookup) != Some(lookup) {
         return Err("the channel lookup doesn't start a function".into());
@@ -266,15 +310,20 @@ pub(crate) fn locate(pe: &Pe, h: u32) -> Result<ChannelLookup, String> {
         lookup,
         name,
         kind,
+        index,
     })
 }
 
-/// Channel `id`'s name, from Discord's channel store.
-///
+pub(crate) fn entries_of(pe: &Pe, c: &ChannelLookup) -> Result<Entries, String> {
+    match c.index {
+        Some(e) => Ok(e),
+        None => entries_layout(pe, c.lookup),
+    }
+}
+
 /// # Safety
-/// Must run on Discord's thread inside its `MESSAGE_CREATE` handler's call
-/// (before the handler runs), with `state` the handler's second argument, and
-/// `lookup` resolved for this Discord build at `module_base`.
+/// discord's thread inside the MESSAGE_CREATE handler call (before it runs),
+/// `state` = the handler's second arg, `lookup` resolved for this build
 pub(crate) unsafe fn name_of(
     module_base: usize,
     l: &ChannelLookup,
@@ -285,9 +334,19 @@ pub(crate) unsafe fn name_of(
         return None;
     }
     let map = state.add(l.map as usize);
-    let f: extern "win64" fn(*const u8, *const u64) -> *const u8 =
-        std::mem::transmute(module_base + l.lookup as usize);
-    let channel = f(map, &id);
+    let f = module_base + l.lookup as usize;
+    let channel = match l.index {
+        None => {
+            let f: extern "win64" fn(*const u8, *const u64) -> *const u8 = std::mem::transmute(f);
+            f(map, &id)
+        }
+        Some(e) => {
+            // (1, index) when found, same check the handler does
+            let mut out = [0u64; 2];
+            cinder_channels_call_pair(f, map, &id, &mut out);
+            entry(map, &e, out)?
+        }
+    };
     let fields = l.name.max(l.kind) as usize + 16;
     if channel.is_null() || !readable(channel, fields) {
         return None;
@@ -301,22 +360,60 @@ pub(crate) unsafe fn name_of(
     std::str::from_utf8(bytes).ok().map(str::to_string)
 }
 
-// ------------------------------------------------------ every channel ---
+unsafe fn entry(map: *const u8, e: &Entries, [found, idx]: [u64; 2]) -> Option<*const u8> {
+    let reach = e.ptr.max(e.len) as usize + 8;
+    if found != 1 || !readable(map, reach) {
+        return None;
+    }
+    let array = std::ptr::read_unaligned(map.add(e.ptr as usize) as *const *const u8);
+    let count = std::ptr::read_unaligned(map.add(e.len as usize) as *const u64);
+    if idx >= count || array.is_null() {
+        return None;
+    }
+    Some(array.add(idx as usize * e.stride as usize))
+}
 
-/// How the channel map keeps its channels: an ordered map whose entries sit
-/// in one array. The lookup returns `array + index * stride` after checking
-/// the index against the count.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+// calls f(a, b) and stores rax, rdx (how rust returns a pair)
+std::arch::global_asm!(
+    ".text",
+    ".globl cinder_channels_call_pair",
+    ".p2align 4",
+    "cinder_channels_call_pair:",
+    ".seh_proc cinder_channels_call_pair",
+    "push rbx",
+    ".seh_pushreg rbx",
+    "sub rsp, 0x20",
+    ".seh_stackalloc 0x20",
+    ".seh_endprologue",
+    "mov rbx, r9",
+    "mov rax, rcx",
+    "mov rcx, rdx",
+    "mov rdx, r8",
+    "call rax",
+    "mov [rbx], rax",
+    "mov [rbx + 8], rdx",
+    "add rsp, 0x20",
+    "pop rbx",
+    "ret",
+    ".seh_endproc",
+);
+
+unsafe extern "win64" {
+    fn cinder_channels_call_pair(f: usize, a: *const u8, b: *const u64, out: *mut [u64; 2]);
+}
+
+// every channel
+
+/// an ordered map with its entries in one array: array + index * stride after a bounds check
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Entries {
-    /// Where the map keeps the array's pointer, and the count.
     pub ptr: u32,
     pub len: u32,
-    /// One entry's size.
     pub stride: u32,
 }
 
-/// From the lookup's code: `mov rL, [map+LEN]; cmp rL, idx; jbe …;
-/// lea r, [idx+idx*K]; shl r, S; add r, [map+PTR]`.
+/// from the lookup's code: mov rL,[map+LEN]; cmp rL,idx; jbe; lea r,[idx+idx*K];
+/// shl r,S; add r,[map+PTR]
 pub(crate) fn entries_layout(pe: &Pe, lookup: u32) -> Result<Entries, String> {
     let code = decode(pe, lookup, 0x400);
     for (n, add) in code.iter().enumerate() {
@@ -336,7 +433,6 @@ pub(crate) fn entries_layout(pe: &Pe, lookup: u32) -> Result<Entries, String> {
         }
         let idx = lea.memory_base();
         let stride = (lea.memory_index_scale() + 1) << shl.immediate8();
-        // The bounds check just before: `mov rL, [map+LEN]`, `cmp rL, idx`.
         let len = code[..n - 2].iter().rev().take(8).find_map(|i| {
             (i.code() == Code::Mov_r64_rm64
                 && i.op1_kind() == OpKind::Memory
@@ -364,8 +460,7 @@ pub(crate) fn entries_layout(pe: &Pe, lookup: u32) -> Result<Entries, String> {
     Err("the channel map's layout wasn't recognised".into())
 }
 
-/// Where a stored channel keeps its server's id, from the same serializer
-/// as [`channel_layout`].
+/// server id offset, from the same serializer
 pub(crate) fn guild_field(pe: &Pe) -> Result<u32, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let (tva, code) = text(pe)?;
@@ -390,16 +485,13 @@ pub(crate) fn guild_field(pe: &Pe) -> Result<u32, String> {
     }
 }
 
-/// Snowflakes (Discord ids) of the last ten years or so.
+/// discord ids from the last ~10 years
 fn snowflake(v: u64) -> bool {
     (1 << 50..1 << 63).contains(&v)
 }
 
-/// The id of every server that has a channel in Discord's store.
-///
 /// # Safety
-/// Must run on Discord's thread inside one of its gateway handlers' calls
-/// (before the handler runs), with `state` the handler's second argument.
+/// discord's thread inside a gateway handler call (before it runs), `state` = its second arg
 pub(crate) unsafe fn guild_ids(
     l: &ChannelLookup,
     e: &Entries,
@@ -421,7 +513,7 @@ pub(crate) unsafe fn guild_ids(
     if !readable(array, count * stride) {
         return None;
     }
-    // The id may be stored as it is (`Option<NonZero>`), or after a tag.
+    // stored bare (Option<NonZero>) or after a tag
     let read = |i: usize, at: usize| {
         std::ptr::read_unaligned(array.add(i * stride + guild as usize + at) as *const u64)
     };
@@ -451,7 +543,7 @@ mod tests {
         let pe = Pe::parse(&img, cinder_locator::pe::Backing::Mapped).unwrap();
         let events = super::super::locate(&pe, pe.image_base).unwrap();
         let c = events.channels.unwrap();
-        let e = entries_layout(&pe, c.lookup).unwrap();
+        let e = entries_of(&pe, &c).unwrap();
         let g = guild_field(&pe).unwrap();
         println!("{e:x?}, guild_id at {g:#x}");
         assert!(g as usize + 8 <= e.stride as usize);
@@ -459,8 +551,7 @@ mod tests {
 
     #[test]
     fn server_ids_come_from_every_channel() {
-        // A fake map: [pad; ptr; len] then entries of 0x40 bytes with the
-        // server id at 0x10 (one bare, one after a tag, one a DM).
+        // fake map: [pad; ptr; len] then 0x40 entries with the server id at 0x10 (bare, tagged, a dm)
         let mut entries = [0u8; 0x40 * 3];
         entries[0x10..0x18].copy_from_slice(&(1u64 << 60).to_le_bytes());
         entries[0x40 + 0x10..0x40 + 0x18].copy_from_slice(&1u64.to_le_bytes());
@@ -473,6 +564,7 @@ mod tests {
             lookup: 0,
             name: 0,
             kind: 0,
+            index: None,
         };
         let e = Entries {
             ptr: 8,
@@ -481,6 +573,27 @@ mod tests {
         };
         let ids = unsafe { guild_ids(&l, &e, 0x10, state.as_ptr()) }.unwrap();
         assert_eq!(ids, vec![1 << 60, (1 << 60) + 7]);
+    }
+
+    #[test]
+    fn an_index_is_checked_against_the_count() {
+        let entries = [0u8; 3 * 0xc0];
+        let mut map = [0u8; 0x38];
+        map[0x28..0x30].copy_from_slice(&(entries.as_ptr() as u64).to_le_bytes());
+        map[0x30..0x38].copy_from_slice(&3u64.to_le_bytes());
+        let e = Entries {
+            ptr: 0x28,
+            len: 0x30,
+            stride: 0xc0,
+        };
+        unsafe {
+            assert_eq!(
+                entry(map.as_ptr(), &e, [1, 2]),
+                Some(entries.as_ptr().add(0x180))
+            );
+            assert_eq!(entry(map.as_ptr(), &e, [1, 3]), None);
+            assert_eq!(entry(map.as_ptr(), &e, [0, 0]), None);
+        }
     }
 
     #[test]
@@ -504,17 +617,14 @@ mod tests {
     }
 }
 
-/// What skipping Discord's delete handler needs, read from that handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Keep {
-    /// What the handler writes to its result slot (its first argument) on its
-    /// way out: "Ok". A skipped call writes the same.
+    /// what the handler writes to its result slot on the way out ("Ok"), a skipped call writes the same
     pub ok: u64,
 }
 
-/// From the delete handler `h`: its "Ok" result, and a check that its payload
-/// is `{ event name (ptr, len), json (ptr, len) }` (it compares the name's
-/// length with `"MESSAGE_DELETE_BULK"`'s, 19, at `[payload+8]`).
+/// the delete handler's "Ok" + a check that its payload is { name (ptr, len), json (ptr, len) }
+/// (it compares the name len with MESSAGE_DELETE_BULK's 19 at [payload+8])
 pub(crate) fn keep(pe: &Pe, h: u32) -> Result<Keep, String> {
     const BULK_LEN: u64 = "MESSAGE_DELETE_BULK".len() as u64;
     let code = decode(pe, h, 0x8000);
@@ -540,7 +650,7 @@ pub(crate) fn keep(pe: &Pe, h: u32) -> Result<Keep, String> {
     if !checks_name {
         return Err("the delete handler's payload isn't laid out as expected".into());
     }
-    // mov qword [result], imm: its "Ok" on the way out.
+    // mov qword [result],imm on the way out
     let oks: BTreeSet<u64> = code
         .iter()
         .take_while(|i| i.code() != Code::Retnq)
@@ -584,17 +694,13 @@ mod keep_tests {
     }
 }
 
-// ------------------------------------------------------- your own deletes ---
+// own deletes
 
-/// The route of a single message: `/channels/{}/messages/{}` as Discord
-/// stores it (each literal part after its length; `0xC0` marks a value).
+/// /channels/{}/messages/{} as discord stores it (length before each literal, 0xC0 = a value)
 const MESSAGE_ROUTE: &[u8] = b"\x0a/channels/\xc0\x0a/messages/\xc0\x00";
-/// The source of Discord's "delete message" dialog.
 const DELETE_DIALOG: &[u8] = b"chat\\dialogs\\delete_message.rs";
-/// How far into a function its calls are followed.
 const CALL_SPAN: usize = 0x3000;
 
-/// Panic records (`&str` file, line, column) whose file ends with `suffix`.
 fn records_of(pe: &Pe, ptr_base: u64, suffix: &[u8]) -> HashSet<u32> {
     let ends: HashSet<u64> = find_bytes(pe, suffix, &[".rdata"])
         .into_iter()
@@ -619,7 +725,6 @@ fn records_of(pe: &Pe, ptr_base: u64, suffix: &[u8]) -> HashSet<u32> {
     out
 }
 
-/// Functions that load any address in `want` (`lea r64, [rip+X]`).
 pub(crate) fn loaders(
     pe: &Pe,
     ft: &FunctionTable,
@@ -632,14 +737,11 @@ pub(crate) fn loaders(
         .collect())
 }
 
-/// Functions `f` calls directly.
 fn callees(pe: &Pe, ft: &FunctionTable, f: u32) -> BTreeSet<u32> {
     calls_in(pe, ft, f, CALL_SPAN)
 }
 
-/// Functions `f` calls directly, looking `span` bytes into it (calls made by
-/// the code after `f` don't count). A jump to the start of another function
-/// (a tail call) counts as a call.
+/// direct calls in the first `span` bytes. a jmp to another fn's start (tail call) counts
 pub(crate) fn calls_in(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> BTreeSet<u32> {
     decode(pe, f, span)
         .iter()
@@ -655,7 +757,6 @@ pub(crate) fn calls_in(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> BTre
         .collect()
 }
 
-/// Whether `f` loads the message route (for re-checking a cached answer).
 pub(crate) fn loads_route(pe: &Pe, f: u32) -> bool {
     let routes: HashSet<u32> = find_bytes(pe, MESSAGE_ROUTE, &[".rdata"])
         .into_iter()
@@ -665,9 +766,8 @@ pub(crate) fn loads_route(pe: &Pe, f: u32) -> bool {
         .is_some_and(|code| !lea_refs(code, f, &routes).is_empty())
 }
 
-/// The request Discord makes when you delete a message: the function that
-/// builds a request on the single-message route and that the "delete
-/// message" dialog reaches within two calls.
+/// the request behind deleting my own message: builds a request on the single-message
+/// route and the delete dialog reaches it within two calls
 pub(crate) fn local_delete(pe: &Pe, ptr_base: u64) -> Result<u32, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let routes: HashSet<u32> = find_bytes(pe, MESSAGE_ROUTE, &[".rdata"])

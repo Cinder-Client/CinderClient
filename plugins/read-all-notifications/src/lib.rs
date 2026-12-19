@@ -1,9 +1,8 @@
-//! Read All Notifications: a Read All button in the top bar, next to back
-//! and forward, that marks every server read.
+//! a read all button in the top bar next to back/forward, marks every server read
 //!
-//! Build: `cargo build --release --target wasm32-wasip2`, then copy
-//! `plugin.json` and `target/wasm32-wasip2/release/read_all_notifications.wasm`
-//! (as `plugin.wasm`) into `%LocalAppData%\Cinder\plugins\read-all-notifications\`.
+//! build: cargo build --release --target wasm32-wasip2, then copy plugin.json and
+//! target/wasm32-wasip2/release/read_all_notifications.wasm (as plugin.wasm) into
+//! %LocalAppData%\Cinder\plugins\read-all-notifications\
 
 wit_bindgen::generate!({
     world: "plugin",
@@ -27,7 +26,7 @@ impl Guest for ReadAllNotifications {
     fn on_timer(_id: u32) {}
 
     fn stop() {
-        // Cinder undoes it anyway when a plugin stops; this is just tidy.
+        // cinder undoes it anyway when a plugin stops, just tidy
         let _ = discord::read_all_button(false);
         host::log(Level::Info, "off");
     }

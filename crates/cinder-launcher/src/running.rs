@@ -1,33 +1,27 @@
-//! Detect a Phoenix instance that is already running.
+//! finds a phoenix that's already running
 //!
-//! Phoenix is single-instance: a second launch hands itself off to the running
-//! copy and exits within a second. If we inject into that second launch, Cinder
-//! dies with it and the window the user sees has no Cinder in it. So the
-//! launcher closes a running Phoenix first, then starts its own.
+//! phoenix is single instance: a second launch hands off to the running one and
+//! exits, and cinder dies with it. so the launcher closes the running one first
 
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use std::time::{Duration, Instant};
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 
-/// A running `Discord.exe` that looks like Phoenix.
 #[derive(Debug)]
 pub struct RunningPhoenix {
     pub pid: u32,
 }
 
-/// Every live `Discord.exe` that is (or might be) Phoenix.
-///
-/// Skips processes with no threads: those are empty husks of an instance that
-/// already died (one survived a hang earlier and blocked nothing but would
-/// otherwise block every launch until a reboot).
+/// every live Discord.exe that is (or might be) phoenix
+/// skips processes with no threads, dead husks that would block every launch until a reboot
 pub fn running_phoenix(target: &Path) -> Vec<RunningPhoenix> {
     let mut found = Vec::new();
     let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
@@ -54,15 +48,13 @@ pub fn running_phoenix(target: &Path) -> Vec<RunningPhoenix> {
     found
 }
 
-/// Close every process in `pids` and wait for each to be gone (up to
-/// `wait` each). Returns the ones still there. (Phoenix in the tray has no
-/// window to ask politely, and quitting from the tray ends it just the same.)
+/// ends every pid and waits up to `wait` each, returns the ones still alive
+/// (tray phoenix has no window to ask nicely, quitting from the tray does the same thing anyway)
 pub fn end_processes(pids: &[u32], wait: Duration) -> Vec<u32> {
     let mut left = Vec::new();
     for &pid in pids {
         let h = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
         if h.is_null() {
-            // Gone already, or not ours to end: checked again below.
             continue;
         }
         unsafe {
@@ -77,8 +69,7 @@ pub fn end_processes(pids: &[u32], wait: Duration) -> Vec<u32> {
     left
 }
 
-/// Close the running Phoenix (all of its processes) and wait until none is
-/// left, so the new launch isn't handed off to it.
+/// closes all of phoenix's processes and waits so the new launch isn't handed off
 pub fn shut_down(running: &[RunningPhoenix], target: &Path) -> Result<(), String> {
     let pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
     end_processes(&pids, Duration::from_secs(5));
@@ -95,16 +86,17 @@ pub fn shut_down(running: &[RunningPhoenix], target: &Path) -> Result<(), String
                 first.pid
             ));
         }
-        // A process that started meanwhile (Discord's updater) goes too.
-        end_processes(&left.iter().map(|r| r.pid).collect::<Vec<_>>(), Duration::from_secs(2));
+        // the updater starting meanwhile goes too
+        end_processes(
+            &left.iter().map(|r| r.pid).collect::<Vec<_>>(),
+            Duration::from_secs(2),
+        );
         std::thread::sleep(Duration::from_millis(200));
     }
 }
 
-/// Cinder's "Discord didn't close normally" markers (in Cinder's folder
-/// `root`) that a session in `pids` left: that session was closed on
-/// purpose, by the launcher, so they're removed (otherwise Cinder would turn
-/// its settings pages off as if Discord had crashed). Returns how many.
+/// removes crash markers left by sessions in `pids`. the launcher closed those on
+/// purpose, otherwise cinder would turn its pages off thinking discord crashed
 pub fn forget_crash_markers(root: &Path, pids: &[u32]) -> usize {
     let mut n = 0;
     for name in ["sidebar-pending", "overlay-pending"] {
@@ -119,12 +111,9 @@ pub fn forget_crash_markers(root: &Path, pids: &[u32]) -> usize {
     n
 }
 
-/// Is a `Discord.exe` at `path` Phoenix (rather than the Electron client)?
-///
-/// - the exact target, or anything in a `phoenix-*` folder: yes;
-/// - an unreadable path: assume yes. Phoenix has hidden its path from us before,
-///   while the Electron client's has always been readable, so guessing "not
-///   Phoenix" here is the guess that leads to a Cinder-less window.
+/// phoenix and not the electron client?
+/// exact target or anything in a phoenix-* folder = yes. unreadable path = assume yes,
+/// phoenix has hidden its path before and electron's never has
 fn looks_like_phoenix(path: Option<&Path>, target: &Path) -> bool {
     let Some(path) = path else { return true };
     if path.as_os_str().eq_ignore_ascii_case(target.as_os_str()) {
@@ -215,7 +204,7 @@ mod tests {
         std::fs::write(root.join("overlay-pending"), "222").unwrap();
         assert_eq!(forget_crash_markers(&root, &[111]), 1);
         assert!(!root.join("sidebar-pending").exists());
-        // Another session's marker (a real crash) stays.
+        // another session's marker (real crash) stays
         assert!(root.join("overlay-pending").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -225,8 +214,7 @@ mod tests {
         assert!(end_processes(&[0xFFFF_FFF0], Duration::from_millis(10)).is_empty());
     }
 
-    /// Live check against this machine; prints what it sees. Run with
-    /// `cargo test -p cinder-launcher -- --ignored --nocapture`.
+    /// live check on this machine: cargo test -p cinder-launcher -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_scan_prints_running_phoenix() {

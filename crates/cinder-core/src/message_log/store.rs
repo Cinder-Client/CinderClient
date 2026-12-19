@@ -1,13 +1,10 @@
-//! What the message logger keeps, and how gateway events change it.
+//! what the message logger keeps and how gateway events change it
+//! - mirror: recent messages as they came in, memory only, so a later delete/edit
+//!   (no text, or only the new text) can be matched up
+//! - log: deleted + edited messages. the only part shown, and the only part that
+//!   can go to disk (if turned on)
 //!
-//! Two parts:
-//! - the *mirror*: recent messages as they arrived, in memory only, so a
-//!   later delete or edit (which carries no text, or only the new text) can
-//!   be matched with what the message said;
-//! - the *log*: messages that were deleted or edited. This is what the user
-//!   sees, and the only part that may be saved to disk (if they choose).
-//!
-//! Nothing here writes message text to Cinder's log file.
+//! no message text ever goes to cinder's log file
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,38 +12,31 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::path::Path;
 
-/// Messages remembered so a later delete or edit can be matched.
 pub(crate) const MIRROR_MAX: usize = 20_000;
-/// Deleted and edited messages kept in the log.
 pub(crate) const LOG_MAX: usize = 2_000;
-/// Messages whose whole JSON is kept (memory only), so a deleted one can be
-/// shown again in the chat, in red.
+/// full json kept (memory only) so a deleted one can show again in red
 pub(crate) const RAW_MAX: usize = 5_000;
 
-/// Which kind of gateway event a payload is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Kind {
     Create,
     Update,
-    /// `MESSAGE_DELETE` (`id`) and `MESSAGE_DELETE_BULK` (`ids`).
+    /// MESSAGE_DELETE (id) and MESSAGE_DELETE_BULK (ids)
     Delete,
     Ready,
     Guild,
-    /// A channel or thread object.
     Channel,
-    /// `THREAD_LIST_SYNC`.
     Threads,
-    /// A frequent event that's only a chance to act on Discord's thread.
+    /// frequent event, just a chance to run on discord's thread
     Tick,
-    /// Not an event: the request your own message deletes go through.
+    /// not an event: the request my own deletes go through
     LocalDelete,
 }
 
-/// A message's text before an edit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Edit {
     pub content: String,
-    /// When it changed (ms since the Unix epoch).
+    /// ms since epoch
     pub at: i64,
 }
 
@@ -56,7 +46,6 @@ pub struct Entry {
     pub channel_id: u64,
     #[serde(default)]
     pub guild_id: Option<u64>,
-    /// Channel and server names when the message was logged, if known.
     #[serde(default)]
     pub channel: Option<String>,
     #[serde(default)]
@@ -66,26 +55,23 @@ pub struct Entry {
     pub content: String,
     #[serde(default)]
     pub attachments: Vec<String>,
-    /// What else the message held: stickers, embeds, a forwarded message, a
-    /// poll (one line each).
+    /// stickers, embeds, forwards, polls (one line each)
     #[serde(default)]
     pub extras: Vec<String>,
-    /// When it was sent (ms since the Unix epoch).
     #[serde(default)]
     pub sent: Option<i64>,
-    /// Earlier versions, oldest first.
+    /// oldest first
     #[serde(default)]
     pub edits: Vec<Edit>,
     #[serde(default)]
     pub deleted_at: Option<i64>,
-    /// The last time it was deleted or edited: the log's order.
+    /// last delete/edit, the log's order
     pub last: i64,
 }
 
 #[derive(Debug, Default)]
 struct Names {
     guilds: HashMap<u64, String>,
-    /// Channel -> (name, server).
     channels: HashMap<u64, (String, Option<u64>)>,
 }
 
@@ -94,17 +80,14 @@ pub(crate) struct Store {
     mirror: HashMap<u64, Entry>,
     order: VecDeque<u64>,
     log: HashMap<u64, Entry>,
-    /// The latest JSON of recent messages (see [`RAW_MAX`]).
     raw: HashMap<u64, Vec<u8>>,
     raw_order: VecDeque<u64>,
     names: Names,
-    /// Bumped on every change to the log.
     pub generation: u64,
-    /// The log changed since it was last saved.
     pub dirty: bool,
 }
 
-/// A snowflake, sent as a string (or, rarely, a number).
+/// string (rarely a number)
 fn snowflake(v: &Value) -> Option<u64> {
     match v {
         Value::String(s) => s.parse().ok(),
@@ -117,7 +100,6 @@ fn text(v: &Value) -> Option<&str> {
     v.as_str().filter(|s| !s.is_empty())
 }
 
-/// `2026-12-16T19:30:12.345000+00:00` -> ms since the Unix epoch.
 pub(crate) fn parse_time(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     let num = |r: std::ops::Range<usize>| -> Option<i64> {
@@ -154,7 +136,7 @@ pub(crate) fn parse_time(s: &str) -> Option<i64> {
         }
         _ => return None,
     };
-    // Days from 1970-01-01 to y-mo-d (proleptic Gregorian).
+    // days from 1970-01-01 (proleptic gregorian)
     let (y, m) = if mo <= 2 {
         (y - 1, mo + 9)
     } else {
@@ -169,7 +151,6 @@ pub(crate) fn parse_time(s: &str) -> Option<i64> {
     Some(secs * 1000 + ms)
 }
 
-/// The people a message mentions: id -> the name Discord shows.
 fn mentioned(v: &Value) -> HashMap<u64, String> {
     v["mentions"]
         .as_array()
@@ -186,9 +167,8 @@ fn mentioned(v: &Value) -> HashMap<u64, String> {
         .unwrap_or_default()
 }
 
-/// Discord's markup made readable: `<@id>`/`<@!id>` become `@name` (for the
-/// people the message mentions), `<@&id>` `@role`, `<:name:id>` and
-/// `<a:name:id>` `:name:`. Anything else stays as written.
+/// discord markup made readable: <@id> -> @name for mentioned people, <@&id> -> @role,
+/// <:name:id> / <a:name:id> -> :name:. anything else stays
 pub(crate) fn readable(s: &str, people: &HashMap<u64, String>) -> String {
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -226,7 +206,6 @@ pub(crate) fn readable(s: &str, people: &HashMap<u64, String>) -> String {
     out
 }
 
-/// Stickers, embeds, a forwarded message and a poll, one line each.
 fn extras(v: &Value) -> Vec<String> {
     const MAX: usize = 300;
     let short = |s: &str| -> String {
@@ -268,7 +247,6 @@ fn extras(v: &Value) -> Vec<String> {
     out
 }
 
-/// The name Discord shows for a message's author.
 fn author_name(v: &Value) -> String {
     text(&v["member"]["nick"])
         .or_else(|| text(&v["author"]["global_name"]))
@@ -278,8 +256,7 @@ fn author_name(v: &Value) -> String {
 }
 
 impl Store {
-    /// Apply one gateway event's JSON. `now` is in ms since the Unix epoch;
-    /// `channel` is the name of a message's channel, if Discord had one.
+    /// `now` in ms since epoch, `channel` = channel name if discord had one
     pub(crate) fn ingest(
         &mut self,
         kind: Kind,
@@ -288,7 +265,7 @@ impl Store {
         channel: Option<&str>,
     ) -> Result<(), String> {
         let v: Value = serde_json::from_slice(json).map_err(|e| format!("not JSON: {e}"))?;
-        // A whole gateway frame ({"op","t","d"}): its event is under "d".
+        // a whole gateway frame ({"op","t","d"}), the event is under "d"
         let v = match (v.get("op"), v.get("d")) {
             (Some(_), Some(d)) if d.is_object() => d.clone(),
             _ => v,
@@ -357,7 +334,7 @@ impl Store {
                 None => break,
             }
         }
-        // Ids removed by deletes stay in `order` until they reach the front.
+        // ids removed by deletes stay in `order` until they reach the front
         if self.order.len() > MIRROR_MAX * 2 {
             let mirror = &self.mirror;
             self.order.retain(|id| mirror.contains_key(id));
@@ -385,12 +362,10 @@ impl Store {
         }
     }
 
-    /// The latest JSON of message `id`, if it's recent enough to be kept.
     pub(crate) fn raw(&self, id: u64) -> Option<&Vec<u8>> {
         self.raw.get(&id)
     }
 
-    /// Done with message `id`'s JSON (it's shown in the chat as deleted now).
     pub(crate) fn drop_raw(&mut self, id: u64) {
         self.raw.remove(&id);
     }
@@ -413,17 +388,16 @@ impl Store {
         let Some(id) = snowflake(&v["id"]) else {
             return;
         };
-        // A whole message (Discord sends those now): the latest JSON to show
-        // again if it's deleted.
+        // a whole message (discord sends those now): latest json to show again if deleted
         if v["author"].is_object() && v["channel_id"].is_string() {
             self.keep_raw(id, v);
         }
         let Some(new) = v["content"].as_str() else {
-            // Embeds unfurling, pins, and the like: the text didn't change.
+            // embeds unfurling, pins etc, text didn't change
             return;
         };
         let Some(seen) = self.mirror.get_mut(&id) else {
-            // Sent before Cinder was watching: remember it from here on.
+            // sent before cinder was watching, remember it from now on
             if v["author"].is_object() {
                 if let Some(e) = Self::message(v) {
                     self.remember(e);
@@ -467,7 +441,6 @@ impl Store {
         }
     }
 
-    /// Put `e` in the log (replacing an older copy), with names filled in.
     fn log_entry(&mut self, mut e: Entry, now: i64) {
         e.last = now;
         let known = self.names.channels.get(&e.channel_id);
@@ -497,7 +470,6 @@ impl Store {
         self.changed();
     }
 
-    /// Name log entries that were logged before their names were known.
     fn fill_names(&mut self) {
         let mut any = false;
         for e in self.log.values_mut() {
@@ -531,7 +503,7 @@ impl Store {
         };
         let guild = guild.or_else(|| snowflake(&c["guild_id"]));
         let name = text(&c["name"]).map(str::to_string).or_else(|| {
-            // A DM: named after the people in it.
+            // dm: named after the people in it
             let mut who: Vec<String> = Vec::new();
             if let Some(r) = c["recipients"].as_array() {
                 who.extend(r.iter().filter_map(|u| {
@@ -612,7 +584,7 @@ impl Store {
         }
     }
 
-    /// The log, newest first.
+    /// newest first
     pub(crate) fn entries(&self) -> Vec<Entry> {
         let mut out: Vec<Entry> = self.log.values().cloned().collect();
         out.sort_by(|a, b| b.last.cmp(&a.last).then(b.id.cmp(&a.id)));
@@ -637,7 +609,6 @@ impl Store {
         }
     }
 
-    /// Forget every remembered message (the log stays).
     pub(crate) fn forget_mirror(&mut self) {
         self.mirror.clear();
         self.order.clear();
@@ -649,7 +620,6 @@ impl Store {
         self.mirror.len()
     }
 
-    /// Replace the log with entries read from disk.
     pub(crate) fn load(&mut self, entries: Vec<Entry>) {
         self.log = entries.into_iter().map(|e| (e.id, e)).collect();
         self.generation += 1;
@@ -663,7 +633,7 @@ struct File {
     entries: Vec<Entry>,
 }
 
-/// Save the log (atomically: a temp file, then a rename).
+/// temp file + rename
 pub(crate) fn save_to(path: &Path, entries: &[Entry]) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -678,7 +648,6 @@ pub(crate) fn save_to(path: &Path, entries: &[Entry]) -> io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The saved log; empty if there is none or it can't be read.
 pub(crate) fn load_from(path: &Path) -> Vec<Entry> {
     std::fs::read(path)
         .ok()
@@ -687,10 +656,8 @@ pub(crate) fn load_from(path: &Path) -> Vec<Entry> {
         .unwrap_or_default()
 }
 
-/// A message's JSON, changed to show it was deleted: its text in red (an
-/// `ansi` code block, which Discord colours), everything else as it was.
-/// Discord's markup inside is made readable first, since a code block shows
-/// it literally.
+/// the message json changed to show it got deleted: text in red (ansi code block,
+/// discord colours those), markup made readable first since code blocks show it raw
 pub(crate) fn red_update(raw: &[u8]) -> Option<Vec<u8>> {
     let mut v: Value = serde_json::from_slice(raw).ok()?;
     if !v.is_object() || !v["id"].is_string() || !v["channel_id"].is_string() {
@@ -703,7 +670,7 @@ pub(crate) fn red_update(raw: &[u8]) -> Option<Vec<u8>> {
     } else {
         readable(content, &people)
     };
-    // A ``` inside would end the block early.
+    // a ``` inside would close the block early
     let text = text.replace("```", "`\u{200b}`\u{200b}`");
     v["content"] = Value::String(format!("```ansi\n\u{1b}[31m{text}\u{1b}[0m\n```"));
     serde_json::to_vec(&v).ok()
@@ -777,7 +744,6 @@ mod tests {
             None,
         )
         .unwrap();
-        // An embed unfurl: no content, nothing to log.
         s.ingest(
             Kind::Update,
             br#"{"id":"100","channel_id":"10","embeds":[]}"#,
@@ -785,7 +751,6 @@ mod tests {
             None,
         )
         .unwrap();
-        // Same text again: not an edit.
         s.ingest(
             Kind::Update,
             br#"{"id":"100","channel_id":"10","content":"second"}"#,
@@ -828,7 +793,6 @@ mod tests {
             "3 was never seen, so there's nothing to show"
         );
         assert!(s.ingest(Kind::Delete, b"not json", 9, None).is_err());
-        // A whole frame works too.
         create(&mut s, 4, "d");
         s.ingest(
             Kind::Delete,
@@ -886,7 +850,6 @@ mod tests {
         assert_eq!(out["attachments"][0]["filename"], "a.png");
         assert_eq!(out["author"]["username"], "me");
         assert!(out["edited_timestamp"].is_null(), "no (edited) tag");
-        // Only an attachment: still marked.
         let raw = br#"{"id":"5","channel_id":"10","content":""}"#;
         let out: Value = serde_json::from_slice(&red_update(raw).unwrap()).unwrap();
         assert!(out["content"].as_str().unwrap().contains("(deleted)"));

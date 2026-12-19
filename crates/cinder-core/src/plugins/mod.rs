@@ -1,14 +1,9 @@
-//! Cinder's plugins: folders in `%LocalAppData%\Cinder\plugins`, each with a
-//! `plugin.json` and a WebAssembly component (see `catalog` and the WIT in
-//! `cinder-plugin-api/wit`).
+//! plugins: folders in %LocalAppData%\Cinder\plugins with plugin.json + a wasm component
 //!
-//! One thread ("cinder-plugins") runs them all. Every few seconds, and when
-//! the settings change, it compares what's switched on with what's running:
-//! it starts plugins that were switched on, stops ones switched off, and
-//! restarts ones whose files changed. It also fires their timers and hands
-//! them events. A plugin that fails (traps, takes too long, refuses to start)
-//! is stopped and its error is shown on the Plugins page until it's switched
-//! off and on again or its files change.
+//! one thread runs all of them. every few secs (and on settings changes) it starts
+//! what got switched on, stops what got switched off, restarts what changed, fires
+//! timers and hands out events. a plugin that traps / hangs / won't start stays
+//! failed until it's toggled or its files change
 
 mod runtime;
 mod storage;
@@ -21,12 +16,10 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-/// How often the plugins folder and settings are checked.
 const SYNC_EVERY: Duration = Duration::from_secs(3);
-/// The plugin thread's stack: WebAssembly runs on it.
+/// wasm runs on this stack
 const STACK: usize = 16 << 20;
 
-/// What a plugin is doing, for the Plugins page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
     Off,
@@ -62,28 +55,25 @@ fn set_status(id: &str, s: Status) {
     }
 }
 
-/// Look at the settings and plugins folder now (e.g. after a toggle).
 pub fn sync() {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Msg::Sync);
     }
 }
 
-/// Stop plugin `id` and start it again (also retries one that failed).
+/// also retries one that failed
 pub fn restart(id: &str) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Msg::Restart(id.to_string()));
     }
 }
 
-/// Tell the plugins that want it that `name` happened (`data` is JSON).
 pub fn emit(name: &str, data: &str) {
     if let Some(tx) = TX.get() {
         let _ = tx.send(Msg::Event(name.to_string(), data.to_string()));
     }
 }
 
-/// Start the plugin thread. Once per session.
 pub fn start() {
     let (tx, rx) = std::sync::mpsc::channel();
     if TX.set(tx).is_err() {
@@ -104,14 +94,13 @@ pub fn start() {
     }
 }
 
-/// A running plugin and what it was started from.
 struct Running {
     plugin: Loaded,
     stamp: Stamp,
     events: Vec<String>,
 }
 
-/// What a plugin was loaded from: if any of it changes, it's restarted.
+/// if any of this changes the plugin restarts
 #[derive(Clone, PartialEq, Eq, Debug)]
 struct Stamp {
     files: Vec<(u64, Option<SystemTime>)>,
@@ -143,7 +132,7 @@ fn run(rx: Receiver<Msg>) {
             return;
         }
     };
-    // What plugins can change in Discord, found before any of them asks.
+    // find what plugins can patch before any of them asks
     crate::typing::warm_up();
     crate::hidden_channels::warm_up();
     crate::message_log::warm_up();
@@ -152,8 +141,7 @@ fn run(rx: Receiver<Msg>) {
     crate::anchors::warm_up();
     log::info!("plugins: ready (plugin API {})", catalog::PLUGIN_API);
     let mut running: BTreeMap<String, Running> = BTreeMap::new();
-    // Plugins that failed, and what they failed with: not retried until
-    // switched off and on, or their files change.
+    // failed plugins aren't retried until toggled or their files change
     let mut failed: BTreeMap<String, Stamp> = BTreeMap::new();
     let mut last_sync: Option<Instant> = None;
     loop {
@@ -186,7 +174,6 @@ fn run(rx: Receiver<Msg>) {
     }
 }
 
-/// Start, stop and restart plugins to match the settings and the folder.
 fn sync_with_settings(
     rt: &Runtime,
     running: &mut BTreeMap<String, Running>,
@@ -205,7 +192,7 @@ fn sync_with_settings(
             set_status(&e.id, Status::Failed(e.problems.join("; ")));
             continue;
         }
-        // Granted = asked for in plugin.json and allowed by the user.
+        // granted = asked for in plugin.json and allowed in settings
         let allowed = settings
             .plugin_permissions
             .get(&e.id)
@@ -221,7 +208,6 @@ fn sync_with_settings(
         wanted.insert(e.id.clone(), (e, st));
     }
 
-    // Stop what's switched off, gone, or changed.
     let stale: Vec<String> = running
         .iter()
         .filter(|(id, r)| wanted.get(*id).is_none_or(|(_, st)| *st != r.stamp))
@@ -237,7 +223,6 @@ fn sync_with_settings(
             set_status(&id, Status::Off);
         }
     }
-    // Forget failures of plugins that were switched off or changed.
     failed.retain(|id, st| wanted.get(id).is_some_and(|(_, now)| now == st));
     let known: BTreeSet<&String> = wanted.keys().collect();
     if let Ok(mut m) = STATUS.lock() {
@@ -247,7 +232,6 @@ fn sync_with_settings(
         });
     }
 
-    // Start what's switched on and not running.
     for (id, (entry, st)) in wanted {
         if running.contains_key(&id) || failed.contains_key(&id) {
             continue;
@@ -292,7 +276,7 @@ fn sync_with_settings(
     }
 }
 
-/// Whatever a stopped plugin switched on in Discord ends with it.
+/// whatever a stopped plugin turned on in discord goes off with it
 fn undo_changes(id: &str) {
     crate::typing::release(id);
     crate::hidden_channels::release(id);
@@ -301,7 +285,6 @@ fn undo_changes(id: &str) {
     crate::read_all::release(id);
 }
 
-/// Stop a plugin that failed while running.
 fn fail(running: &mut BTreeMap<String, Running>, id: &str, what: &str, e: String) {
     log::warn!("plugins: {id} failed in {what}: {e}; stopped");
     running.remove(id);

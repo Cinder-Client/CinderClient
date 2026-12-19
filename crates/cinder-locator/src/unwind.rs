@@ -1,11 +1,6 @@
-//! Function-start resolution via the `.pdata` exception directory.
-//!
-//! x64 Windows requires a `RUNTIME_FUNCTION` for (almost) every non-leaf
-//! function: a 12-byte `{ begin_rva, end_rva, unwind_info_rva }` record, sorted
-//! by `begin_rva`. Phoenix ships ~1.9M of them. Given any code RVA we binary
-//! search for the record covering it; if that record's unwind info is *chained*
-//! (`UNW_FLAG_CHAININFO`) we follow the chain to the primary record, whose
-//! `begin_rva` is the real function entry — the address we hook.
+//! function starts from .pdata
+//! sorted {begin, end, unwind} records (~1.9M in phoenix). binary search the one
+//! covering an rva, follow chained unwind info back to the real entry
 
 use crate::pe::{dir, Pe};
 
@@ -18,7 +13,6 @@ pub struct RuntimeFunction {
     pub unwind_rva: u32,
 }
 
-/// Parsed, sorted view over `.pdata`.
 pub struct FunctionTable<'a> {
     pe: &'a Pe<'a>,
     table_rva: u32,
@@ -54,7 +48,6 @@ impl<'a> FunctionTable<'a> {
         })
     }
 
-    /// The `RUNTIME_FUNCTION` whose `[begin, end)` range covers `rva`.
     fn covering(&self, rva: u32) -> Option<RuntimeFunction> {
         let (mut lo, mut hi) = (0usize, self.count);
         while lo < hi {
@@ -71,12 +64,10 @@ impl<'a> FunctionTable<'a> {
         None
     }
 
-    /// Resolve `rva` to the entry RVA of the function that contains it,
-    /// following chained unwind info to the primary record.
     pub fn function_start(&self, rva: u32) -> Option<u32> {
         let mut cur = self.covering(rva)?;
         for _ in 0..16 {
-            // bounded: guard against a malformed chain cycle
+            // cap it in case a chain loops
             match self.chained_parent(cur.unwind_rva) {
                 Some(parent) => cur = parent,
                 None => return Some(cur.begin_rva),
@@ -85,8 +76,6 @@ impl<'a> FunctionTable<'a> {
         Some(cur.begin_rva)
     }
 
-    /// If the UNWIND_INFO at `unwind_rva` has `UNW_FLAG_CHAININFO`, decode the
-    /// trailing `RUNTIME_FUNCTION` that points at the parent.
     fn chained_parent(&self, unwind_rva: u32) -> Option<RuntimeFunction> {
         let hdr = self.pe.read_rva(unwind_rva, 4)?;
         let ver_flags = hdr[0];
@@ -95,7 +84,6 @@ impl<'a> FunctionTable<'a> {
             return None;
         }
         let code_count = hdr[2] as u32;
-        // UNWIND_CODE array is code_count u16s, padded to an even count.
         let padded = code_count + (code_count & 1);
         let chain_off = unwind_rva + 4 + padded * 2;
         let b = self.pe.read_rva(chain_off, 12)?;

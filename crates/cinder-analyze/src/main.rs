@@ -1,8 +1,6 @@
-//! `cinder-analyze` — offline inspection of the Phoenix executable.
-//!
-//! Everything here runs against the exe **on disk**; it never touches a running
-//! process and never writes into Discord's folder. It is how we author and
-//! sanity-check locators before `cinder-core` trusts them at runtime.
+//! cinder-analyze: offline poking at the phoenix exe on disk
+//! never touches a running process or discord's folder. this is where locators get
+//! written and sanity-checked before cinder-core trusts them live
 
 use anyhow::{bail, Context, Result};
 use cinder_locator::pe::{dir, Backing, Pe};
@@ -22,7 +20,6 @@ struct Cli {
     cmd: Cmd,
 }
 
-/// Shared "which exe" argument: explicit path, or auto-detected Phoenix.
 #[derive(clap::Args)]
 struct Target {
     /// Path to Discord.exe (Phoenix). If omitted, auto-detects the installed
@@ -202,10 +199,9 @@ fn main() -> Result<()> {
     }
 }
 
-/// mmap the exe and hand a parsed `Pe` (file backing) to `f`.
 fn with_pe(path: &Path, f: impl FnOnce(&Pe, &Path) -> Result<()>) -> Result<()> {
     let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    // SAFETY: we only read; the file is a local executable we are inspecting.
+    // read only, it's a local exe being inspected
     let mmap = unsafe { memmap2::Mmap::map(&file) }
         .with_context(|| format!("mmapping {}", path.display()))?;
     let pe = Pe::parse(&mmap, Backing::File)?;
@@ -320,7 +316,6 @@ fn cmd_xrefs(pe: &Pe, needle: &[u8]) -> Result<()> {
             x.mnemonic, x.insn_rva, x.target_rva
         );
     }
-    // distinct functions
     if let Some(ft) = ft {
         let mut fns: Vec<u32> = xrefs
             .iter()
@@ -500,7 +495,7 @@ fn cmd_paths(pe: &Pe, from: &[u32], to: &[u32], depth: usize) -> Result<()> {
         let target = if insn.is_call_near() {
             ft.function_start(t).unwrap_or(t)
         } else {
-            // Only jumps that leave the function are calls.
+            // only jumps leaving the function count as calls
             match ft.function_start(t) {
                 Some(g) if g != f => g,
                 None if t != f => t,
@@ -585,7 +580,6 @@ fn cmd_calls(pe: &Pe, rva: u32) -> Result<()> {
     Ok(())
 }
 
-/// A short printable string at `rva`, if there is one.
 fn peek_string(pe: &Pe, rva: u32) -> Option<String> {
     let bytes = pe.read_rva(rva, 48)?;
     let n = bytes.iter().take_while(|&&b| is_printable(b)).count();
@@ -666,14 +660,14 @@ fn cmd_locate(pe: &Pe, string: &str) -> Result<()> {
     }
 }
 
-// ---- helpers ----
+// helpers
 
 fn debug_pdb_name(pe: &Pe) -> Option<String> {
     let d = pe.data_dirs.get(dir::DEBUG)?;
     if d.size == 0 {
         return None;
     }
-    // Walk IMAGE_DEBUG_DIRECTORY entries (28 bytes) for a CodeView (type 2).
+    // IMAGE_DEBUG_DIRECTORY entries are 28 bytes, codeview = type 2
     for i in 0..(d.size as usize / 28) {
         let e = pe.read_rva(d.rva + (i * 28) as u32, 28)?;
         let typ = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);

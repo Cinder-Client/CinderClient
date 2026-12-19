@@ -1,8 +1,5 @@
-//! Calling COM objects (Direct3D, DXGI, DirectComposition) through their
-//! vtables, without the `windows` crate.
-//!
-//! Method slots are Microsoft's published interface layouts (checked against
-//! the Windows SDK headers), not offsets into Discord.
+//! calling com objects (d3d, dxgi, dcomp) through their vtables without the windows crate
+//! slots are the sdk's published layouts, not offsets into discord
 
 use std::ffi::c_void;
 use windows_sys::core::{GUID, HRESULT};
@@ -14,18 +11,15 @@ const QUERY_INTERFACE: usize = 0;
 const ADD_REF: usize = 1;
 const RELEASE: usize = 2;
 
-/// The COM method at `slot` of `obj`'s vtable, as `F`.
-///
 /// # Safety
-/// `obj` must be a live COM object whose vtable has `slot`, and `F` must be
-/// that method's signature.
+/// `obj` is a live com object with `slot` in its vtable and `F` is that method's signature
 pub(crate) unsafe fn method<F: Copy>(obj: Obj, slot: usize) -> F {
     let vtbl = *(obj as *const *const usize);
     std::mem::transmute_copy(&*vtbl.add(slot))
 }
 
 /// # Safety
-/// `obj` is null or a live COM object we hold a reference to.
+/// `obj` is null or a live com object i hold a ref to
 pub(crate) unsafe fn release(obj: Obj) {
     if !obj.is_null() {
         method::<unsafe extern "system" fn(Obj) -> u32>(obj, RELEASE)(obj);
@@ -33,13 +27,13 @@ pub(crate) unsafe fn release(obj: Obj) {
 }
 
 /// # Safety
-/// `obj` is a live COM object.
+/// `obj` is a live com object
 pub(crate) unsafe fn add_ref(obj: Obj) {
     method::<unsafe extern "system" fn(Obj) -> u32>(obj, ADD_REF)(obj);
 }
 
 /// # Safety
-/// `obj` is a live COM object.
+/// `obj` is a live com object
 pub(crate) unsafe fn query(obj: Obj, iid: &GUID) -> Option<Com> {
     let qi: unsafe extern "system" fn(Obj, *const GUID, *mut Obj) -> HRESULT =
         method(obj, QUERY_INTERFACE);
@@ -47,14 +41,12 @@ pub(crate) unsafe fn query(obj: Obj, iid: &GUID) -> Option<Com> {
     (qi(obj, iid, &mut out) >= 0 && !out.is_null()).then_some(Com(out))
 }
 
-/// One reference to a COM object, released when dropped.
+/// one com ref, released on drop
 pub(crate) struct Com(pub Obj);
 
 impl Com {
-    /// Take a new reference to `obj`.
-    ///
     /// # Safety
-    /// `obj` is a live COM object.
+    /// `obj` is a live com object
     pub unsafe fn add(obj: Obj) -> Com {
         add_ref(obj);
         Com(obj)
@@ -67,13 +59,10 @@ impl Drop for Com {
     }
 }
 
-// Direct3D 11 devices and their resources, DXGI swap chains and
-// DirectComposition objects are free-threaded: a reference may move between
-// threads (and is released wherever it drops). Using one from two threads at
-// once is still up to the caller.
+// d3d11, dxgi and dcomp objects are free-threaded so refs can move threads
 unsafe impl Send for Com {}
 
-/// A function exported by a system DLL (loaded if it isn't yet).
+/// export of a system dll, loads it if needed
 pub(crate) fn proc_address(dll: &str, name: &[u8]) -> Result<usize, String> {
     let wide: Vec<u16> = dll.encode_utf16().chain(Some(0)).collect();
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };
@@ -90,7 +79,6 @@ pub(crate) fn proc_address(dll: &str, name: &[u8]) -> Result<usize, String> {
         })
 }
 
-/// An `HRESULT` as a `Result`.
 pub(crate) fn check(hr: HRESULT, what: &str) -> Result<(), String> {
     if hr >= 0 {
         Ok(())
@@ -99,7 +87,6 @@ pub(crate) fn check(hr: HRESULT, what: &str) -> Result<(), String> {
     }
 }
 
-/// A raw `*mut c_void` out-parameter turned into a [`Com`].
 pub(crate) fn out(hr: HRESULT, obj: Obj, what: &str) -> Result<Com, String> {
     check(hr, what)?;
     if obj.is_null() {

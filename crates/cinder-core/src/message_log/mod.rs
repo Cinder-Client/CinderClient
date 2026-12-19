@@ -1,25 +1,18 @@
-//! The message logger: deleted and edited messages, kept for the user.
+//! message logger: keeps deleted and edited messages
 //!
-//! Discord's gateway events are handled by functions listed in a table of
-//! `{event name, handler}` records, and each handler gets the event's JSON
-//! (a pointer and a length at `+0x10`/`+0x18` of its third argument). While a
-//! plugin has the logger on, Cinder copies the JSON of a few events and lets
-//! Discord's handler run exactly as before (an observing hook: every register
-//! and stack argument passes through untouched):
+//! gateway events go to handlers listed in a {event name, handler} table, each handler
+//! gets the event json (ptr/len at +0x10/+0x18 of its 3rd arg). while the logger is on,
+//! cinder copies the json of a few events and lets discord's handler run as normal
+//! (observing hook, every reg + stack arg untouched):
+//! - MESSAGE_CREATE: remembered (memory only)
+//! - MESSAGE_UPDATE: old text goes into the edit history
+//! - MESSAGE_DELETE / _BULK: the remembered message moves into the log as deleted
+//! - READY, GUILD_*, CHANNEL_*, THREAD_*: channel and server names
 //!
-//! - `MESSAGE_CREATE`: the message is remembered (in memory only);
-//! - `MESSAGE_UPDATE`: the old text goes into the message's edit history;
-//! - `MESSAGE_DELETE` / `MESSAGE_DELETE_BULK`: the remembered message moves
-//!   into the log, marked deleted;
-//! - `READY`, `GUILD_*`, `CHANNEL_*`, `THREAD_*`: channel and server names.
-//!
-//! Where (no offsets): the gateway's records are the ones near a
-//! `MESSAGE_CREATE` record (that name only appears in the gateway tables),
-//! read by name. The two copies of the table in Discord must agree.
-//!
-//! A payload that isn't readable memory or doesn't look like JSON switches
-//! that hook off (Discord carries on as normal), and says so in the log.
-//! Message text never goes into Cinder's log file.
+//! finding it: the gateway records sit near a MESSAGE_CREATE record (that name only
+//! shows up in the gateway tables), read by name. both copies of the table must agree
+//! a payload that isn't readable or doesn't look like json turns that hook off and
+//! logs it. message text never goes in cinder's log file
 
 pub(crate) mod channels;
 pub(crate) mod store;
@@ -36,7 +29,7 @@ use std::time::{Duration, Instant};
 pub use store::Entry;
 use store::{Kind, Store};
 
-/// The events Cinder reads, what they are, and whether it can do without.
+/// (event, kind, required)
 const EVENTS: &[(&str, Kind, bool)] = &[
     ("MESSAGE_CREATE", Kind::Create, true),
     ("MESSAGE_UPDATE", Kind::Update, true),
@@ -49,47 +42,39 @@ const EVENTS: &[(&str, Kind, bool)] = &[
     ("CHANNEL_UPDATE", Kind::Channel, false),
     ("THREAD_CREATE", Kind::Channel, false),
     ("THREAD_LIST_SYNC", Kind::Threads, false),
-    // Frequent events: only a chance, on Discord's thread, to take messages
-    // the user removed from the log out of the chat (see `take_out_of_chat`).
+    // frequent events, just a chance on discord's thread to pull messages removed
+    // from the log out of the chat (take_out_of_chat)
     ("PRESENCE_UPDATE", Kind::Tick, false),
     ("TYPING_START", Kind::Tick, false),
     ("MESSAGE_ACK", Kind::Tick, false),
 ];
-/// The record that finds the table.
 const ANCHOR: &str = "MESSAGE_CREATE";
-/// A table record: name pointer, name length, handler.
+/// name ptr, name len, handler
 const RECORD: usize = 24;
-/// How far from a MESSAGE_CREATE record the gateway table's other records
-/// are looked for (they're within ~2 KB in 2.0.101321).
+/// the other gateway records are within ~2KB in 2.0.101321
 const WINDOW: u32 = 0x4000;
-/// Hooks: one per distinct handler, and one on the request your own deletes
-/// go through.
+/// one per distinct handler + one on the request own deletes go through
 const SLOTS: usize = 16;
-/// The biggest payload copied (READY can be tens of MB).
+/// READY can be tens of MB
 const MAX_PAYLOAD: usize = 64 << 20;
-/// Payloads waiting for the worker; more are dropped.
+/// over this gets dropped
 const QUEUE: usize = 1024;
-/// How often a changed log is saved, when it's kept on disk.
 const SAVE_EVERY: Duration = Duration::from_secs(2);
 
-// ---------------------------------------------------------------- locate ---
+// locate
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
     pub name: String,
     pub handler: u32,
-    /// The table record it was read from.
     pub record: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
     pub events: Vec<Found>,
-    /// Where channel names are read from (see [`channels`]), if found.
     pub channels: Option<channels::ChannelLookup>,
-    /// How to skip Discord's delete handler (see [`keep_in_chat`]), if found.
     pub keep: Option<channels::Keep>,
-    /// The request your own message deletes go through, if found.
     pub local_delete: Option<u32>,
 }
 
@@ -97,7 +82,6 @@ fn kind_of(name: &str) -> Option<Kind> {
     EVENTS.iter().find(|e| e.0 == name).map(|e| e.1)
 }
 
-/// Read the table record at `.rdata` offset `i`: its name and handler RVA.
 fn record<'a>(
     pe: &Pe<'a>,
     blob: &[u8],
@@ -131,9 +115,8 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let blob = pe.section_bytes(rdata).ok_or("can't read .rdata")?;
     let rva = |i: usize| rdata.virtual_address + i as u32;
 
-    // Every record for an event Cinder reads; the gateway tables' ones sit
-    // near a MESSAGE_CREATE record (the right-click menu's MESSAGE_DELETE
-    // action, for one, is in a table far away).
+    // every record for an event cinder reads. the gateway ones sit near a MESSAGE_CREATE
+    // record (the right-click menu's MESSAGE_DELETE action is in a table far away)
     let mut wanted: Vec<(String, u32, u32)> = Vec::new();
     let mut anchors: Vec<u32> = Vec::new();
     for i in (0..blob.len().saturating_sub(RECORD)).step_by(8) {
@@ -225,7 +208,6 @@ fn create_handler(events: &[Found]) -> Option<u32> {
     handler_of(events, "MESSAGE_CREATE")
 }
 
-/// One hook per distinct handler, with the kind of event it handles.
 fn hooks_for(events: &[Found]) -> Result<Vec<(u32, Kind)>, String> {
     let mut by_handler: BTreeMap<u32, Kind> = BTreeMap::new();
     for f in events {
@@ -246,7 +228,6 @@ fn hooks_for(events: &[Found]) -> Result<Vec<(u32, Kind)>, String> {
     Ok(by_handler.into_iter().collect())
 }
 
-/// Each cached record still names the same event and handler.
 fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     let (Ok((tva, code)), Some(ft)) = (switch::text(pe), FunctionTable::new(pe)) else {
         return false;
@@ -264,8 +245,9 @@ fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
         .all(|e| l.events.iter().any(|f| f.name == e.0));
     let channels_ok = match (&l.channels, create_handler(&l.events)) {
         (None, _) => true,
-        (Some(c), Some(h)) => channels::channel_lookup(pe, h, c.kind)
-            .is_ok_and(|(map, f)| map == c.map && channels::same_code(pe, f, c.lookup)),
+        (Some(c), Some(h)) => channels::channel_lookup(pe, h, c.kind).is_ok_and(|(map, f, e)| {
+            map == c.map && e == c.index && channels::same_code(pe, f, c.lookup)
+        }),
         (Some(_), None) => false,
     };
     let keep_ok = match (&l.keep, handler_of(&l.events, "MESSAGE_DELETE")) {
@@ -288,8 +270,8 @@ fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
         })
 }
 
-/// The cache file's format (bumped when it changes, so old files are redone).
-const CACHE_VERSION: &str = "v4";
+/// bump on format changes so old files get redone
+const CACHE_VERSION: &str = "v5";
 
 fn format(l: &Located) -> String {
     let mut out = format!("{CACHE_VERSION}\n");
@@ -298,9 +280,13 @@ fn format(l: &Located) -> String {
     }
     if let Some(c) = &l.channels {
         out.push_str(&format!(
-            "@channels {:x} {:x} {:x} {:x}\n",
+            "@channels {:x} {:x} {:x} {:x}",
             c.map, c.lookup, c.name, c.kind
         ));
+        if let Some(e) = c.index {
+            out.push_str(&format!(" {:x} {:x} {:x}", e.ptr, e.len, e.stride));
+        }
+        out.push('\n');
     }
     if let Some(k) = &l.keep {
         out.push_str(&format!("@keep {:x}\n", k.ok));
@@ -325,11 +311,26 @@ fn parse(s: &str) -> Option<Located> {
         let mut w = l.split_whitespace();
         match w.next() {
             Some("@channels") => {
+                let (map, lookup, name, kind) = (
+                    hex(w.next())?,
+                    hex(w.next())?,
+                    hex(w.next())?,
+                    hex(w.next())?,
+                );
+                let index = match w.next() {
+                    None => None,
+                    first => Some(channels::Entries {
+                        ptr: hex(first)?,
+                        len: hex(w.next())?,
+                        stride: hex(w.next())?,
+                    }),
+                };
                 channels = Some(channels::ChannelLookup {
-                    map: hex(w.next())?,
-                    lookup: hex(w.next())?,
-                    name: hex(w.next())?,
-                    kind: hex(w.next())?,
+                    map,
+                    lookup,
+                    name,
+                    kind,
+                    index,
                 });
             }
             Some("@keep") => {
@@ -374,32 +375,24 @@ pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     )
 }
 
-// ----------------------------------------------------------------- hooks ---
+// hooks
 
-/// Each hooked handler, past its hook.
 static ORIGINAL: [AtomicUsize; SLOTS] = [const { AtomicUsize::new(0) }; SLOTS];
-/// What each hook's events are (`Kind` as a number).
 static SLOT_KIND: [AtomicU8; SLOTS] = [const { AtomicU8::new(u8::MAX) }; SLOTS];
-/// Hooks whose payloads weren't what Cinder expects: they pass straight on.
+/// payloads weren't what cinder expects, they pass straight on
 static SLOT_OFF: [AtomicBool; SLOTS] = [const { AtomicBool::new(false) }; SLOTS];
-/// The logger is on: copy payloads.
 static ON: AtomicBool = AtomicBool::new(false);
 static HOLDERS: Switch = Switch::new(&ON);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
-/// An event for the worker: its kind, its JSON, and (for messages) the name of
-/// its channel, read from Discord's channel store.
+/// kind, json, and for messages the channel name from discord's store
 type Event = (Kind, Vec<u8>, Option<String>);
 static SENDER: OnceLock<SyncSender<Event>> = OnceLock::new();
-/// Where channel names come from: (module base, lookup, the hook slot of the
-/// handler it was found in).
+/// (module base, lookup, hook slot of the handler it was found in)
 static CHANNELS: OnceLock<(usize, channels::ChannelLookup, usize)> = OnceLock::new();
-/// Skipping the delete handler: its "Ok" result, and the hook slots of the
-/// delete and update handlers.
 static KEEP: OnceLock<KeepSlots> = OnceLock::new();
-/// What a skipped handler writes to its result slot (read by the hook stub).
+/// read by the hook stub
 static OK_RESULT: AtomicU64 = AtomicU64::new(0);
-/// Deleted messages stay in the chat, in red (the user's choice; on unless
-/// they untick it).
+/// deleted messages stay in chat in red (on unless unticked)
 static IN_CHAT: AtomicBool = AtomicBool::new(true);
 
 #[derive(Debug, Clone, Copy)]
@@ -408,7 +401,6 @@ struct KeepSlots {
     delete: usize,
     update: usize,
 }
-/// Payloads dropped because the worker was behind.
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 
 const KINDS: [Kind; 9] = [
@@ -427,10 +419,8 @@ fn kind_code(k: Kind) -> u8 {
     KINDS.iter().position(|x| *x == k).unwrap_or(0) as u8
 }
 
-/// Whether `[p, p + len)` is committed, readable memory.
-///
 /// # Safety
-/// Only queries the address space; never dereferences `p`.
+/// only queries the address space, never dereferences `p`
 pub(crate) unsafe fn readable(p: *const u8, len: usize) -> bool {
     use windows_sys::Win32::System::Memory::{
         VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READ,
@@ -475,11 +465,8 @@ fn switch_off(slot: usize, why: &str) {
     }
 }
 
-/// The JSON at `payload` (`+0x10` pointer, `+0x18` length), checked.
-///
 /// # Safety
-/// `payload` is the handler's third argument; it is only read after the
-/// memory is checked.
+/// `payload` is the handler's 3rd arg, only read after the memory is checked
 unsafe fn payload_json<'a>(payload: *const u8) -> Result<&'a [u8], &'static str> {
     if !readable(payload, 0x20) {
         return Err("its event isn't readable memory");
@@ -496,7 +483,6 @@ unsafe fn payload_json<'a>(payload: *const u8) -> Result<&'a [u8], &'static str>
     }
 }
 
-/// Events that carry only names (servers, channels, DMs), never messages.
 fn names_only(kind: Kind) -> bool {
     matches!(
         kind,
@@ -504,11 +490,8 @@ fn names_only(kind: Kind) -> bool {
     )
 }
 
-/// The name of the channel a `MESSAGE_CREATE` is in, from Discord's store.
-///
 /// # Safety
-/// `state` is the handler's second argument; this runs on Discord's thread
-/// before the handler.
+/// `state` is the handler's 2nd arg, runs on discord's thread before the handler
 unsafe fn channel_name(slot: usize, json: &[u8], state: *const u8) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Ids {
@@ -526,7 +509,6 @@ unsafe fn channel_name(slot: usize, json: &[u8], state: *const u8) -> Option<Str
     channels::name_of(base, lookup, state, id)
 }
 
-/// A gateway payload as Discord's handlers take it (their third argument).
 #[repr(C)]
 struct Payload {
     name: *const u8,
@@ -535,13 +517,11 @@ struct Payload {
     json_len: usize,
 }
 
-/// Call Discord's handler in hook `slot` directly (past the hook, so Cinder
-/// doesn't see its own event), with an event made up here. True if it
-/// returned "Ok".
+/// calls discord's handler past the hook (so cinder doesn't see its own event) with a
+/// made-up event. true if it returned "Ok"
 ///
 /// # Safety
-/// Discord's thread, inside a handler's call, with that call's `state` and
-/// `extra` (second and fourth arguments).
+/// discord's thread inside a handler call, with that call's `state` and `extra` (2nd and 4th args)
 unsafe fn call_handler(
     slot: usize,
     name: &str,
@@ -560,7 +540,7 @@ unsafe fn call_handler(
         json: json.as_ptr(),
         json_len: json.len(),
     };
-    // Room for whatever the handler writes back (its result is a few words).
+    // room for whatever the handler writes back
     let mut result = [0u64; 64];
     let f: extern "win64" fn(*mut u64, *const u8, *const Payload, *const u8) -> *mut u64 =
         std::mem::transmute(f);
@@ -568,13 +548,12 @@ unsafe fn call_handler(
     result[0] == ok
 }
 
-/// A `MESSAGE_DELETE`/`_BULK`, about to reach Discord: show the messages
-/// Cinder knows again in the chat, their text in red (by handing Discord's
-/// own `MESSAGE_UPDATE` handler the message, changed), and let the rest be
-/// deleted as usual. True if Discord's delete handler should be skipped.
+/// a delete about to reach discord: messages cinder knows get shown again in red
+/// (handing discord's own MESSAGE_UPDATE handler the changed message), the rest get
+/// deleted normally. true = skip discord's delete handler
 ///
 /// # Safety
-/// As [`call_handler`].
+/// same as call_handler
 unsafe fn keep_in_chat(json: &[u8], state: *const u8, extra: *const u8) -> bool {
     let Some(k) = KEEP.get().copied() else {
         return false;
@@ -587,7 +566,7 @@ unsafe fn keep_in_chat(json: &[u8], state: *const u8, extra: *const u8) -> bool 
         Some(a) => (a.iter().filter_map(snowflake).collect(), true),
         None => (snowflake(&v["id"]).into_iter().collect(), false),
     };
-    // Messages you deleted yourself are deleted as usual.
+    // own deletes go through as usual
     let yours = recent_local_deletes();
     let known: Vec<(u64, Vec<u8>)> = with(|s| {
         ids.iter()
@@ -616,7 +595,7 @@ unsafe fn keep_in_chat(json: &[u8], state: *const u8, extra: *const u8) -> bool 
     with(|s| kept.iter().for_each(|&id| s.store.drop_raw(id)));
     let rest: Vec<u64> = ids.into_iter().filter(|id| !kept.contains(id)).collect();
     if bulk && !rest.is_empty() {
-        // The ones Cinder didn't know still get deleted, by Discord's handler.
+        // ones cinder didn't know still get deleted by discord's handler
         let mut trimmed = v.clone();
         trimmed["ids"] = serde_json::Value::Array(
             rest.iter()
@@ -634,23 +613,19 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Deleted messages shown in the chat right now: id -> (channel, server).
+/// id -> (channel, server)
 static IN_CHAT_NOW: Mutex<BTreeMap<u64, (u64, Option<u64>)>> = Mutex::new(BTreeMap::new());
-/// Shown messages the user removed from the log: to take out of the chat on
-/// Discord's thread, at its next event.
+/// removed from the log, to pull out of the chat at discord's next event
 static TAKE_OUT: Mutex<Vec<(u64, u64, Option<u64>)>> = Mutex::new(Vec::new());
 static TAKE_OUT_ANY: AtomicBool = AtomicBool::new(false);
-/// Ids in requests your own deletes went through, and when.
 static LOCAL: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
-/// How long a delete you made is recognised for.
 const LOCAL_FOR: Duration = Duration::from_secs(120);
 
-/// The request your delete goes through is running: note the message ids in
-/// it. Snowflakes (above 2^56) can't be mistaken for pointers (below 2^48).
+/// the request behind an own delete is running: note the ids in it. snowflakes
+/// (above 2^56) can't be mistaken for pointers (below 2^48)
 ///
 /// # Safety
-/// `request` is the request's state (its second argument); only read after
-/// it's checked to be readable.
+/// `request` is its 2nd arg, only read after it's checked readable
 unsafe fn note_local_delete(request: *const u8) {
     const WORDS: usize = 32;
     if !readable(request, WORDS * 8) {
@@ -672,8 +647,8 @@ unsafe fn note_local_delete(request: *const u8) {
             }
         }
     }
-    // Deleting a message shown in red: Discord's servers no longer have it,
-    // so no MESSAGE_DELETE will come back. Take it out of the chat here.
+    // deleting a message shown in red: the servers don't have it anymore so no
+    // MESSAGE_DELETE comes back, take it out of the chat here
     take_out(ids);
 }
 
@@ -683,11 +658,10 @@ fn recent_local_deletes() -> Vec<u64> {
     local.iter().map(|(id, _)| *id).collect()
 }
 
-/// Take the shown messages the user removed from the log out of the chat:
-/// Discord's own delete handler gets a `MESSAGE_DELETE` for each.
+/// discord's own delete handler gets a MESSAGE_DELETE for each
 ///
 /// # Safety
-/// As [`call_handler`].
+/// same as call_handler
 unsafe fn take_out_of_chat(state: *const u8, extra: *const u8) {
     if !TAKE_OUT_ANY.swap(false, Ordering::SeqCst) {
         return;
@@ -707,13 +681,11 @@ unsafe fn take_out_of_chat(state: *const u8, extra: *const u8) {
     }
 }
 
-/// Tests: the hook slot whose handler `observe` says to skip.
 #[cfg(test)]
 static TEST_SKIP: AtomicUsize = AtomicUsize::new(usize::MAX);
 
-/// Called by every hook before Discord's handler runs, with the handler's
-/// payload, state and fourth argument. Returns non-zero if the handler is to
-/// be skipped (it was dealt with here).
+/// every hook calls this before discord's handler (payload, state, 4th arg)
+/// non-zero = skip the handler, it got dealt with here
 extern "win64" fn observe(
     slot: u64,
     payload: *const u8,
@@ -733,7 +705,7 @@ extern "win64" fn observe(
             return false;
         };
         if kind == Kind::LocalDelete {
-            // Not a gateway handler: its second argument is the request.
+            // not a gateway handler, its 2nd arg is the request
             unsafe { note_local_delete(state) };
             return false;
         }
@@ -742,8 +714,7 @@ extern "win64" fn observe(
         if kind == Kind::Tick {
             return false;
         }
-        // Message events only while the logger is on; names whenever the
-        // hooks are in (so they're known from READY on).
+        // message events only while on, names whenever the hooks are in (so READY gets seen)
         let on = ON.load(Ordering::Relaxed);
         if !on && !names_only(kind) {
             return false;
@@ -774,13 +745,10 @@ extern "win64" fn observe(
     matches!(skip, Ok(true)) as u64
 }
 
-// One hook per slot: save the argument registers, tell `observe` about the
-// event (slot, payload = r8, state = rdx, extra = r9), restore them, and jump
-// into Discord's handler as if called directly. If `observe` dealt with the
-// event (non-zero), the handler is skipped instead: its result slot (rcx)
-// gets "Ok" and the hook returns that slot, as the handler would.
-// Frame (0x88 bytes): [0, 0x20) shadow space, 0x20..0x40 rcx/rdx/r8/r9,
-// 0x40..0x80 xmm0-3.
+// one hook per slot: save arg regs, tell observe (slot, payload = r8, state = rdx,
+// extra = r9), restore, jump into discord's handler. if observe dealt with it the
+// handler is skipped: result slot (rcx) gets "Ok" and the hook returns it
+// frame 0x88: [0,0x20) shadow, 0x20..0x40 rcx/rdx/r8/r9, 0x40..0x80 xmm0-3
 macro_rules! hook {
     ($name:literal, $slot:literal, $off:literal) => {
         std::arch::global_asm!(
@@ -890,13 +858,12 @@ fn hook_address(slot: usize) -> *const () {
     all[slot] as *const ()
 }
 
-// ----------------------------------------------------------------- store ---
+// store
 
 struct Shared {
     store: Store,
-    /// Whether the log is kept on disk; `None` until settings are read.
+    /// None until settings are read
     on_disk: Option<bool>,
-    /// When the log was last saved.
     saved: Option<Instant>,
 }
 
@@ -906,7 +873,7 @@ fn log_file() -> Option<PathBuf> {
     crate::paths::root().map(|r| r.join("message-log.json"))
 }
 
-/// Run `f` on the store, reading the saved log first if it's kept on disk.
+/// reads the saved log first if it's kept on disk
 fn with<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
     let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     let shared = guard.get_or_insert_with(|| Shared {
@@ -1047,20 +1014,18 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Put the gateway hooks in (for others that need Discord's events, like
-/// Read All); message events are only logged while the logger is on.
+/// for others that need discord's events (read all). messages only get logged while on
 pub(crate) fn install_hooks() -> Result<(), String> {
     install()
 }
 
-/// The logger was on when Discord last closed (plugins aren't stopped then).
+/// logger was on when discord last closed (plugins don't get stopped then)
 fn marker() -> Option<PathBuf> {
     crate::paths::root().map(|r| r.join("message-log.on"))
 }
 
-/// At start-up, before Discord connects: if the logger was on last time, put
-/// the hooks in now, so the names in READY (servers, channels, DMs) are seen.
-/// Only names are read until a plugin turns the logger on.
+/// at startup before discord connects, if the logger was on last time, so READY's
+/// names get seen. only names until a plugin turns it on
 pub(crate) fn arm_at_startup() {
     if !marker().is_some_and(|m| m.exists()) {
         return;
@@ -1071,7 +1036,6 @@ pub(crate) fn arm_at_startup() {
     }
 }
 
-/// Find the event table ahead of time (cached per Discord build).
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -1082,7 +1046,6 @@ pub(crate) fn warm_up() {
     }
 }
 
-/// Plugin `by` wants deleted and edited messages logged (or not any more).
 pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     if on {
         install().map_err(|e| format!("can't log messages in this version of Discord: {e}"))?;
@@ -1096,7 +1059,7 @@ pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
             };
         }
         if !now {
-            // Stop remembering messages; the log stays until cleared.
+            // stop remembering messages, the log stays until cleared
             with(|s| s.store.forget_mirror());
         }
         log::info!("message log: {}", if now { "on" } else { "off" });
@@ -1104,29 +1067,24 @@ pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Plugin `by` stopped.
 pub(crate) fn release(by: &str) {
     let _ = set_on(by, false);
 }
 
-// ------------------------------------------------------------ for the UI ---
+// for the ui
 
-/// Whether the logger is on.
 pub(crate) fn capturing() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Whether plugin `id` is one that turned the logger on.
 pub(crate) fn held_by(id: &str) -> bool {
     HOLDERS.holds(id)
 }
 
-/// The log, newest first, if it changed since `generation`.
 pub(crate) fn entries_since(generation: u64) -> Option<(u64, Vec<Entry>)> {
     with(|s| (s.store.generation != generation).then(|| (s.store.generation, s.store.entries())))
 }
 
-/// Messages shown in the chat as deleted go too, at Discord's next event.
 fn take_out(ids: impl IntoIterator<Item = u64>) {
     let mut shown = lock(&IN_CHAT_NOW);
     let mut out = lock(&TAKE_OUT);
@@ -1140,7 +1098,6 @@ fn take_out(ids: impl IntoIterator<Item = u64>) {
     }
 }
 
-/// Remove a message from the log (and from the chat, if it's shown there).
 pub(crate) fn remove(id: u64) {
     with(|s| {
         s.store.remove(id);
@@ -1149,7 +1106,6 @@ pub(crate) fn remove(id: u64) {
     take_out([id]);
 }
 
-/// Clear the log (and take every deleted message shown out of the chat).
 pub(crate) fn clear() {
     with(|s| {
         s.store.clear_log();
@@ -1159,8 +1115,7 @@ pub(crate) fn clear() {
     take_out(all);
 }
 
-/// Keep the log on disk (saved now), or only in memory (the saved copy is
-/// deleted).
+/// on = saved now, off = the saved copy gets deleted
 pub(crate) fn set_on_disk(on: bool) {
     with(|s| {
         s.on_disk = Some(on);
@@ -1173,17 +1128,15 @@ pub(crate) fn set_on_disk(on: bool) {
     });
 }
 
-/// Keep deleted messages in the chat, in red (or let Discord delete them).
 pub(crate) fn set_in_chat(on: bool) {
     IN_CHAT.store(on, Ordering::SeqCst);
 }
 
-/// Whether deleted messages can stay in the chat in this version of Discord.
 pub(crate) fn can_keep_in_chat() -> bool {
     KEEP.get().is_some()
 }
 
-/// Messages remembered right now, and events dropped so far.
+/// remembered right now, dropped so far
 pub(crate) fn stats() -> (usize, u64) {
     (
         with(|s| s.store.mirror_len()),
@@ -1231,10 +1184,26 @@ mod tests {
                 lookup: 0xd87f950,
                 name: 0x60,
                 kind: 0xbc,
+                index: None,
             }),
             ..l.clone()
         };
         assert_eq!(parse(&format(&with)), Some(with.clone()));
+        let indexed = Located {
+            channels: Some(channels::ChannelLookup {
+                map: 0x3af0,
+                lookup: 0xca97870,
+                name: 0x60,
+                kind: 0xbc,
+                index: Some(channels::Entries {
+                    ptr: 0x28,
+                    len: 0x30,
+                    stride: 0xc0,
+                }),
+            }),
+            ..l.clone()
+        };
+        assert_eq!(parse(&format(&indexed)), Some(indexed.clone()));
         let kept = Located {
             keep: Some(channels::Keep {
                 ok: 0xFFFF_FFFF_FFFF_FFFE,
@@ -1263,7 +1232,7 @@ mod tests {
 
     static SKIPPED_RAN: AtomicUsize = AtomicUsize::new(0);
 
-    /// Stands in for a handler with a result slot (Discord's first argument).
+    /// stand-in for a handler with a result slot (its 1st arg)
     #[inline(never)]
     extern "win64" fn with_result(
         out: *mut u64,
@@ -1276,8 +1245,7 @@ mod tests {
         out
     }
 
-    /// When `observe` deals with an event, the handler doesn't run: its
-    /// result slot gets "Ok" and the hook returns the slot, as it would.
+    /// when observe deals with it the handler doesn't run, the slot gets "Ok"
     #[test]
     fn a_skipped_handler_returns_ok() {
         let slot = 10;
@@ -1299,15 +1267,15 @@ mod tests {
         TEST_SKIP.store(usize::MAX, Ordering::SeqCst);
         assert_eq!((out, got), (0xFFFF_FFFF_FFFF_FFFE, &mut out as *mut u64));
         assert_eq!(SKIPPED_RAN.load(Ordering::SeqCst), 0, "skipped");
-        // Not skipped: the handler runs as usual.
+        // not skipped: handler runs as usual
         let got = f(&mut out, 0, &p, 0);
         assert_eq!((out, got), (7, &mut out as *mut u64));
         assert_eq!(SKIPPED_RAN.load(Ordering::SeqCst), 1);
         unsafe { d.disable() }.unwrap();
     }
 
-    /// Your delete's request holds the message id among pointers and small
-    /// numbers: only the snowflakes are noted, and only for a while.
+    /// the delete request has the id among pointers and small numbers, only snowflakes
+    /// get noted and only for a while
     #[test]
     fn your_deletes_are_noted_from_the_request() {
         let mut request = [0u64; 32];
@@ -1323,8 +1291,7 @@ mod tests {
         unsafe { note_local_delete(std::ptr::null()) }; // unreadable: ignored
     }
 
-    /// Deleting a message shown in red (Discord's own delete) takes it out of
-    /// the chat; deleting other messages queues nothing.
+    /// deleting a red message takes it out of the chat, other deletes queue nothing
     #[test]
     fn deleting_a_red_message_takes_it_out_of_the_chat() {
         lock(&IN_CHAT_NOW).insert(1_456_000_000_000_000_042, (10, None));
@@ -1337,7 +1304,6 @@ mod tests {
         assert!(!queued.iter().any(|q| q.0 == 1_456_000_000_000_000_043));
     }
 
-    /// Removing from the log queues the chat copy, only for messages shown.
     #[test]
     fn removing_queues_shown_messages() {
         lock(&IN_CHAT_NOW).insert(77, (10, Some(1)));
@@ -1387,7 +1353,7 @@ mod tests {
 
     static SEEN: AtomicUsize = AtomicUsize::new(0);
 
-    /// Stands in for a handler: four register and two stack arguments.
+    /// stand-in handler: 4 register + 2 stack args
     #[inline(never)]
     extern "win64" fn handler(
         a: u64,
@@ -1401,8 +1367,7 @@ mod tests {
         a + b + unsafe { (*payload).json_len } as u64 + d + e + f
     }
 
-    /// The hook passes every argument through, and hands `observe` the
-    /// payload, which reaches the worker's queue as the slot's kind of event.
+    /// every arg passes through and the payload reaches the worker queue as the slot's kind
     #[test]
     fn the_hook_observes_and_passes_everything_through() {
         let (tx, rx) = sync_channel::<Event>(8);
@@ -1431,7 +1396,7 @@ mod tests {
         );
         unsafe { d.disable() }.unwrap();
         assert_eq!(SEEN.load(Ordering::SeqCst), 2);
-        // Only the test's own sender exists if this is the first set.
+        // only the test's own sender exists if this is the first set
         if let Ok((kind, got, channel)) = rx.try_recv() {
             assert_eq!(channel, None, "only MESSAGE_CREATE reads channel names");
             assert!(!names_only(kind));
@@ -1460,8 +1425,7 @@ mod tests {
         }
         println!("({} ms)", t0.elapsed().as_millis());
         assert!(verify(&pe, base, &l));
-        // 9 message and name handlers, and 3 frequent events (presence,
-        // typing, read acks) as chances to act on Discord's thread.
+        // 9 message + name handlers and 3 frequent events (presence, typing, read acks)
         assert_eq!(hooks_for(&l.events).unwrap().len(), 12);
         assert!(l.channels.is_some(), "channel names");
         assert!(l.keep.is_some(), "deleted messages in the chat");

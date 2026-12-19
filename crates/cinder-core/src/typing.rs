@@ -1,17 +1,12 @@
-//! Hiding "… is typing" from everyone else.
+//! hides "... is typing" from everyone else
 //!
-//! When you type, Discord's typing op (`libdiscord::ops::typing`) decides
-//! whether to tell the server, and starts the `POST /channels/<id>/typing`
-//! request. While a plugin asks for it, Cinder makes that op return at once:
-//! nothing is sent, and nothing else in Discord changes.
+//! discord's typing op (libdiscord::ops::typing) decides whether to tell the server
+//! and fires POST /channels/<id>/typing. while a plugin wants it hidden the op just
+//! returns, nothing gets sent and nothing else changes
 //!
-//! Finding the op (no offsets): Rust keeps a record of where each possible
-//! panic is (file, line, column). Discord's typing op file is
-//! `…/libdiscord/crates/client/src\ops\typing.rs`; the op is the one function
-//! that uses three or more different records of that file (the request it
-//! starts uses two, other helpers one).
-//!
-//! Its callers ignore what it returns, so returning early is safe.
+//! finding it: rust keeps panic location records (file, line, col). the op is the one
+//! function using 3+ different records of ...\ops\typing.rs (the request uses 2, helpers 1)
+//! callers ignore its return value so bailing early is safe
 
 use crate::switch::{self, lea_refs, text, Switch};
 use cinder_locator::scan::find_bytes;
@@ -22,23 +17,17 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// The end of the typing op's source path, as Rust records it.
 const SOURCE: &[u8] = b"libdiscord/crates/client/src\\ops\\typing.rs";
-/// How many different panic records the op uses, at least.
 const MIN_RECORDS: usize = 3;
-/// How far into the op its records are looked for when re-checking.
 const SPAN: usize = 0x2000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The typing op.
     pub op: u32,
-    /// The panic records of `typing.rs` it uses.
     pub records: Vec<u32>,
 }
 
-/// Panic records (`&str` file, `u32` line, `u32` column) whose file ends with
-/// [`SOURCE`]: their RVAs.
+/// panic records (&str file, u32 line, u32 col) whose file ends with SOURCE
 fn records(pe: &Pe, ptr_base: u64) -> Result<HashSet<u32>, String> {
     let ends: HashSet<u64> = find_bytes(pe, SOURCE, &[".rdata"])
         .into_iter()
@@ -92,8 +81,6 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     }
 }
 
-/// The cached op still starts a function and uses the same records, which
-/// still name the typing file.
 fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     let Some(ft) = FunctionTable::new(pe) else {
         return false;
@@ -145,7 +132,6 @@ fn parse(s: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     switch::cached(
         pe,
@@ -157,19 +143,15 @@ pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     )
 }
 
-// ------------------------------------------------------------------ hook ---
+// hook
 
-/// Discord's typing op, past the hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// Typing is hidden: the op returns at once.
 static HIDE: AtomicBool = AtomicBool::new(false);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
-/// Plugins that asked for typing to be hidden.
 static HIDERS: Switch = Switch::new(&HIDE);
 
-/// Discord's typing op, while typing is hidden: return without doing
-/// anything (its callers ignore the result). Otherwise straight into
-/// Discord's code, every register and stack argument as it came.
+/// while hidden: return right away. otherwise jump into discord's code with every
+/// register and stack arg untouched
 #[unsafe(naked)]
 unsafe extern "win64" fn shim() {
     naked_asm!(
@@ -210,8 +192,7 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Find the typing op ahead of time (cached per Discord build), so a plugin
-/// asking for it doesn't spend its start-up time budget searching.
+/// find it early (cached per build) so the plugin's start budget isn't spent searching
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -222,7 +203,6 @@ pub(crate) fn warm_up() {
     }
 }
 
-/// Plugin `by` wants typing hidden (or not any more).
 pub(crate) fn set_hidden(by: &str, hidden: bool) -> Result<(), String> {
     if hidden {
         install().map_err(|e| format!("can't hide typing in this version of Discord: {e}"))?;
@@ -240,7 +220,6 @@ pub(crate) fn set_hidden(by: &str, hidden: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Plugin `by` stopped: whatever it asked for ends with it.
 pub(crate) fn release(by: &str) {
     let _ = set_hidden(by, false);
 }
@@ -261,15 +240,14 @@ mod tests {
 
     static CALLS: AtomicUsize = AtomicUsize::new(0);
 
-    /// Stands in for Discord's op: four register and two stack arguments.
+    /// stand-in for discord's op: 4 register + 2 stack args
     #[inline(never)]
     extern "win64" fn fake_op(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 {
         CALLS.fetch_add(1, Ordering::SeqCst);
         a + b + c + d + e + f
     }
 
-    /// The hook passes calls (and every argument) through while typing is
-    /// shown, and returns before the op runs while it's hidden.
+    /// passes every arg through while shown, returns before the op while hidden
     #[test]
     fn the_shim_skips_the_op_only_while_hidden() {
         let target = fake_op as *const ();

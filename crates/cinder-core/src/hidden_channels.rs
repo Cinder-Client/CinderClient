@@ -1,26 +1,18 @@
-//! Showing channels you aren't allowed to view.
+//! lists channels the account isn't allowed to view
 //!
-//! Discord's servers send every channel of a server, also the ones you can't
-//! view; the client hides those itself, by checking the "View Channel"
-//! permission it works out for you. While a plugin asks for it, Cinder adds
-//! that permission to the answer, so the channels are listed. Their messages
-//! stay out of reach: Discord's servers refuse them.
+//! discord's servers send every channel, even hidden ones, and the client hides them
+//! by checking the View Channel bit it works out. while a plugin wants it, cinder adds
+//! that bit to the answer so they get listed. messages stay out of reach, the servers refuse
 //!
-//! Where (no offsets):
-//! - Discord's channel-permission calculation for one member is the only
-//!   function that loads the constant `0x1_0231_0400` (the permissions a
-//!   member keeps in some voice channels: view, history, connect, speak,
-//!   voice activity, request to speak). The sidebar, the cached lookup of
-//!   your permissions, and everything else that needs channel permissions
-//!   run through it: it returns the permission bitmask.
-//! - The cached lookup of *your* permissions in a channel is a cross-check:
-//!   it is the caller of that calculation that is itself called from by far
-//!   the most places (over 300 in 2.0.101321; the next has 18).
+//! finding it:
+//! - the per-member permission calc is the only fn loading 0x1_0231_0400 (voice
+//!   perms some members keep: view, history, connect, speak, vad, request to speak).
+//!   everything that needs channel perms runs through it, it returns the bitmask
+//! - cross-check: the cached lookup of my own perms is the caller of that calc that's
+//!   called from by far the most places (300+ in 2.0.101321, next one has 18)
 //!
-//! The hook runs the calculation and, while switched on, adds View Channel to
-//! the bitmask it returns. The sidebar decides a channel is hidden by testing
-//! that bit, so the channels appear. Discord's cache is of the already-added
-//! value, so switching off takes effect as the cache turns over.
+//! the hook runs the calc and ors in View Channel while on. discord caches the
+//! already-changed value, so switching off kicks in as the cache turns over
 
 use crate::switch::{self, text, Switch};
 use cinder_locator::{unwind::FunctionTable, Pe};
@@ -29,26 +21,21 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// The calculation's tell-tale constant, as it sits in `mov r64, imm64`.
 const ANCHOR: [u8; 8] = 0x1_0231_0400u64.to_le_bytes();
-/// The lookup is called from at least this many places...
+/// the lookup is called from at least this many places...
 const MIN_CALLERS: usize = 64;
-/// ...and from this many times more than the next caller of the calculation.
+/// ...and this many times more than the next caller of the calc
 const LEAD: usize = 4;
-/// How far into a function its anchor or call is looked for when re-checking.
 const SPAN: usize = 0x2000;
-/// Discord's "View Channel" permission bit.
 pub(crate) const VIEW_CHANNEL: u64 = 1 << 10;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The lookup of your permissions in a channel: hooked.
+    /// hooked
     pub lookup: u32,
-    /// The calculation it calls.
     pub calc: u32,
 }
 
-/// `mov r64, 0x1_0231_0400` sites in `code` (at `tva`).
 fn anchor_sites(code: &[u8], tva: u32) -> Vec<u32> {
     memchr::memmem::find_iter(code, &ANCHOR)
         .filter(|&i| {
@@ -58,8 +45,6 @@ fn anchor_sites(code: &[u8], tva: u32) -> Vec<u32> {
         .collect()
 }
 
-/// `call rel32` sites in `code` (at `tva`) whose target is in `want`:
-/// (site, target).
 fn calls_to(code: &[u8], tva: u32, want: &HashSet<u32>) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for i in memchr::memchr_iter(0xe8, code) {
@@ -112,8 +97,6 @@ pub(crate) fn locate(pe: &Pe) -> Result<Located, String> {
     Ok(Located { lookup, calc })
 }
 
-/// Both still start functions, the calculation still holds the constant, and
-/// the lookup still calls it.
 fn verify(pe: &Pe, l: &Located) -> bool {
     let Some(ft) = FunctionTable::new(pe) else {
         return false;
@@ -143,7 +126,6 @@ fn parse(s: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe) -> Result<Located, String> {
     switch::cached(
         pe,
@@ -155,20 +137,15 @@ pub(crate) fn locate_cached(pe: &Pe) -> Result<Located, String> {
     )
 }
 
-// ------------------------------------------------------------------ hook ---
+// hook
 
-/// Discord's permission lookup, past the hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// Hidden channels are shown: the lookup's answer gets View Channel.
 static SHOW: AtomicBool = AtomicBool::new(false);
 static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
-/// Plugins that asked for hidden channels to be shown.
 static SHOWERS: Switch = Switch::new(&SHOW);
 
-// The hook: call the calculation (its arguments pass straight through in the
-// registers they came in), then add View Channel to the bitmask it returns
-// while switched on. It has a stack frame of its own, so it comes with unwind
-// info (`.seh_*`): a panic inside Discord's code can still unwind through it.
+// runs the calc (args pass through in their regs) then ors in View Channel while on
+// has its own frame + seh unwind info so a panic in discord can still unwind through it
 std::arch::global_asm!(
     ".text",
     ".globl cinder_view_channel_shim",
@@ -228,8 +205,7 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
-/// Find the calculation ahead of time (cached per Discord build), so a plugin
-/// asking for it doesn't spend its start-up time budget searching.
+/// find it early (cached per build) so the plugin's start budget isn't spent searching
 pub(crate) fn warm_up() {
     let Some(module) = crate::image::MainModule::current() else {
         return;
@@ -240,7 +216,6 @@ pub(crate) fn warm_up() {
     }
 }
 
-/// Plugin `by` wants hidden channels shown (or not any more).
 pub(crate) fn set_shown(by: &str, show: bool) -> Result<(), String> {
     if show {
         install()
@@ -255,7 +230,6 @@ pub(crate) fn set_shown(by: &str, show: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Plugin `by` stopped: whatever it asked for ends with it.
 pub(crate) fn release(by: &str) {
     let _ = set_shown(by, false);
 }
@@ -276,7 +250,7 @@ mod tests {
 
     #[test]
     fn finds_anchor_loads_and_calls() {
-        // mov rax, imm; nop; mov r9, imm; then the bare constant (not a mov).
+        // mov rax,imm; nop; mov r9,imm; then the bare constant (not a mov)
         let mut code = vec![0x48, 0xb8];
         code.extend(ANCHOR);
         code.push(0x90);
@@ -286,7 +260,7 @@ mod tests {
         code.extend(ANCHOR);
         assert_eq!(anchor_sites(&code, 0x1000), vec![0x1000, 0x100b]);
 
-        // call +0 at 0x2000 lands on 0x2005; call -10 at 0x2005 back on 0x2000.
+        // call +0 at 0x2000 lands on 0x2005, call -10 at 0x2005 back on 0x2000
         let code = [0xe8, 0, 0, 0, 0, 0xe8, 0xf6, 0xff, 0xff, 0xff];
         let want = HashSet::from([0x2005, 0x2000]);
         assert_eq!(
@@ -295,14 +269,12 @@ mod tests {
         );
     }
 
-    /// Stands in for Discord's lookup.
     #[inline(never)]
     extern "win64" fn fake_lookup(state: u64, channel: u64) -> u64 {
         state ^ channel
     }
 
-    /// The hook passes both arguments and the answer through while switched
-    /// off, and adds View Channel while on.
+    /// passes args + answer through while off, adds View Channel while on
     #[test]
     fn the_shim_adds_view_channel_only_while_on() {
         let target = fake_lookup as *const ();
@@ -325,7 +297,7 @@ mod tests {
         fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut ()) -> *const u32;
     }
 
-    /// Windows can unwind through the hook (it has a function record).
+    /// windows can unwind through the hook (it has a function record)
     #[test]
     fn the_shim_has_unwind_info() {
         let pc = shim_address() as u64 + 8;

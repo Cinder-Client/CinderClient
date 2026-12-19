@@ -1,22 +1,15 @@
-//! High-level structural locators.
-//!
-//! A locator names *what* we want and *how* to anchor it structurally, never
-//! where it is. Resolution must be **unambiguous**: if a locator resolves to
-//! zero or to more than one function it is a miss, and the circuit breaker in
-//! `cinder-core` disables only that feature. We never "pick the first".
+//! locators say what to anchor on, never where it is
+//! zero or several matches = miss, and only that feature gets turned off. never pick the first
 
 use crate::pe::Pe;
 use crate::scan::{find_bytes, scan_xrefs};
 use crate::unwind::FunctionTable;
 use crate::LocatorError;
 
-/// How a locator is anchored to durable structure in the binary.
 #[derive(Clone, Debug)]
 pub enum Anchor {
-    /// The unique function whose body contains a RIP-relative reference to the
-    /// given byte string (a pooled Rust string literal, a panic message, a
-    /// type name, …). All matching string occurrences are considered together;
-    /// the union of referencing functions must be exactly one.
+    /// the one function that rip-references this string (literal, panic msg, type name...)
+    /// all copies of the string count together, the union has to be exactly one function
     StringXref {
         needle: Vec<u8>,
         data_sections: Vec<String>,
@@ -30,13 +23,10 @@ pub struct Locator {
     pub anchor: Anchor,
 }
 
-/// A successfully resolved locator.
 #[derive(Clone, Debug)]
 pub struct Resolved {
     pub name: String,
-    /// RVA of the function entry (hook target).
     pub function_rva: u32,
-    /// Human-readable description for the log/cache.
     pub detail: String,
 }
 

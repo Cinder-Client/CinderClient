@@ -1,31 +1,22 @@
-//! Palette themes: derive every colour from Discord's own.
+//! palette themes: every colour derived from discord's own
 //!
-//! A palette theme gives a **tint** (the main background colour it wants) and
-//! an **accent** (replacing Discord's blurple). Each of Phoenix's 752 colours is
-//! then transformed:
+//! a palette gives a tint (main background) and an accent (replaces blurple),
+//! then each of the 752 colours gets:
+//! - neutrals take the tint's hue/sat. background-ish ones also shift lightness
+//!   toward it, text-ish ones keep lightness so text stays readable
+//! - blurple family takes the accent's hue/sat but keeps relative lightness
+//!   (hover/pressed stay distinct)
+//! - everything else (status colours, links...) untouched
 //!
-//! - **neutrals** (greys, near-black, near-white) take the tint's hue and
-//!   saturation; background-like ones (dark greys in a dark theme) also shift
-//!   lightness towards the tint, while text-like ones keep their lightness so
-//!   text stays readable;
-//! - **brand** colours (Discord's blurple family) take the accent's hue and
-//!   saturation, keeping their relative lightness (hover/pressed shades stay
-//!   distinct);
-//! - everything else (red/green/yellow status colours, links, ...) is kept.
-//!
-//! Alpha is always kept. Colours are `0xRRGGBBAA`, as Phoenix stores them.
+//! alpha always kept. colours are 0xRRGGBBAA like phoenix stores them
 
-/// Discord's brand blurple (`background-brand` in Dark): the reference the
-/// accent is measured against.
+/// dark theme's background-brand, what the accent gets measured against
 const BRAND_REF: u32 = 0x5865_f2ff;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
-    /// Wanted main background colour (replaces `background-base-lower`).
     pub tint: Option<u32>,
-    /// Replaces Discord's blurple.
     pub accent: Option<u32>,
-    /// 0..1: how strongly neutrals follow the tint.
     pub strength: f32,
 }
 
@@ -106,7 +97,7 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 fn is_brand(c: Hsl) -> bool {
-    // Blurple family: hue ~220°-250°, clearly saturated, not near black/white.
+    // blurple family: hue ~220-250, saturated, not near black/white
     (0.61..=0.70).contains(&c.h) && c.s >= 0.45 && (0.25..=0.9).contains(&c.l)
 }
 
@@ -114,8 +105,7 @@ fn is_neutral(c: Hsl) -> bool {
     c.s < 0.2 || c.l < 0.08 || c.l > 0.95
 }
 
-/// Transform one colour. `reference_bg` is the Phoenix theme's own main
-/// background (its original `background-base-lower`); `dark` is its mode.
+/// `reference_bg` = the theme's own background-base-lower, `dark` = its mode
 pub fn transform(orig: u32, reference_bg: u32, dark: bool, p: &Palette) -> u32 {
     let (r, g, b, a) = channels(orig);
     let c = to_hsl(r, g, b);
@@ -136,22 +126,18 @@ pub fn transform(orig: u32, reference_bg: u32, dark: bool, p: &Palette) -> u32 {
         let t = hsl_of(tint);
         let reference = hsl_of(reference_bg);
         let k = p.strength.clamp(0.0, 1.0);
-        // Work in "depth": distance from the background end of the scale
-        // (lightness in a dark theme, darkness in a light one).
+        // "depth" = distance from the background end (lightness in dark, darkness in light)
         let depth = |l: f32| if dark { l } else { 1.0 - l };
         let undepth = |d: f32| if dark { d } else { 1.0 - d };
         let (d, rd, td) = (depth(c.l), depth(reference.l), depth(t.l));
-        // How background-like this colour is: 1 for the main background and
-        // anything deeper, fading to 0 by mid-grey, where text-like colours
-        // start; those keep their lightness so text stays readable.
+        // 1 for the main bg and deeper, fading to 0 by mid grey where text starts
         let w = if d <= rd {
             1.0
         } else {
             ((0.55 - d) / (0.55 - rd).max(0.01)).clamp(0.0, 1.0)
         };
         let out_d = if d <= rd && rd > 0.01 {
-            // Deeper than the main background: scale, so the steps between
-            // backgrounds survive instead of clamping to black/white.
+            // deeper than the main bg: scale it so the steps between backgrounds survive
             lerp(d, d * td / rd, k)
         } else {
             d + (td - rd) * k * w
@@ -207,7 +193,6 @@ mod tests {
             out, accent,
             "the reference brand colour becomes exactly the accent"
         );
-        // A darker brand shade stays darker than the accent, with the accent's hue.
         let hover = transform(0x4752_c4ff, BG, true, &p(0x2219_16ff, accent));
         assert!((hsl_of(hover).h - hsl_of(accent).h).abs() < 0.01);
         assert!(hsl_of(hover).l < hsl_of(accent).l);
@@ -217,7 +202,6 @@ mod tests {
     fn background_greys_follow_the_tint() {
         let tint = 0x0f1a_2bff; // deep navy
         let out = transform(BG, BG, true, &p(tint, 0x2ec5_ffff));
-        // The reference background becomes (almost exactly) the tint.
         let (o, t) = (hsl_of(out), hsl_of(tint));
         assert!(
             (o.h - t.h).abs() < 0.01 && (o.l - t.l).abs() < 0.02,
@@ -244,7 +228,6 @@ mod tests {
 
     #[test]
     fn background_steps_keep_their_order() {
-        // app frame < base-lowest < base-lower < base-low, in Dark.
         let greys = [0x2526_2aff_u32, 0x2c2d_32ff, BG, 0x3637_3eff, 0x4142_4aff];
         for tint in [0x0e0e_10ff_u32, 0x0d16_26ff, 0x2119_15ff] {
             let out: Vec<f32> = greys
@@ -274,7 +257,6 @@ mod tests {
             (o.l - t.l).abs() < 0.02 && (o.h - t.h).abs() < 0.02,
             "{out:08x}"
         );
-        // Dark text in a light theme stays dark.
         let text = 0x2e30_35ff;
         assert!((hsl_of(transform(text, reference, false, &pal)).l - hsl_of(text).l).abs() < 0.01);
     }

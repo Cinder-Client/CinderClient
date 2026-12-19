@@ -1,25 +1,19 @@
-//! Switching themes while Discord runs.
+//! switching themes while discord runs
 //!
-//! After start-up Phoenix keeps its colours, as `u32` `0xRRGGBBAA` in document
-//! order, in two kinds of place:
+//! after startup phoenix keeps its colours (u32 0xRRGGBBAA, document order) in:
+//! - the parsed theme table in .data, one block per theme
+//! - a few heap objects with a copy of the active palette
 //!
-//! - the parsed theme table in its globals (`.data`): one block per theme;
-//! - a few heap objects holding a copy of the active theme's palette.
+//! each is one contiguous run of a theme's ~750 colours (~3KB) and i know exactly what
+//! it holds right now (last table written, or discord's originals). so instead of any
+//! address, search the process for those exact runs and swap them. thousands of
+//! specific bytes don't match by accident
 //!
-//! Each is a contiguous run of one theme's full colour list (~750 values,
-//! ~3 KB), and we know exactly what that run holds right now (the table we last
-//! wrote, or Discord's originals). So rather than relying on any address, we
-//! search our own process for those exact runs and replace them with the new
-//! table. A run of thousands of specific bytes doesn't occur by accident.
-//!
-//! Safety:
-//! - memory is read with `ReadProcessMemory` on our own process, so a region
-//!   freed while we scan just fails the read instead of crashing Discord;
-//! - our own copies of the tables are excluded;
-//! - every match must still hold the old run, checked again right before the
-//!   write, with Discord's threads paused so nothing changes in between;
-//! - each theme's block must be found exactly once in Discord's image, or we
-//!   change nothing (Discord's layout isn't what we expect: restart instead).
+//! safety:
+//! - reads go through ReadProcessMemory on my own process, freed memory just fails the read
+//! - my own table copies are excluded
+//! - every match is re-checked right before the write with discord's threads paused
+//! - each theme block must be found exactly once in the image or nothing changes (restart instead)
 
 use super::Table;
 use crate::{image, threads::ThreadFreeze};
@@ -38,24 +32,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PostMessageW, SIZE_MAXIMIZED, SIZE_RESTORED, WM_SIZE,
 };
 
-/// What a live switch did.
 #[derive(Debug, Clone, Default)]
 pub struct Report {
-    /// Theme blocks rewritten in Discord's parsed table.
     pub table_blocks: usize,
-    /// Copies of the active palette rewritten on the heap.
     pub heap_copies: usize,
-    /// Matches that changed before we could write them (left alone).
+    /// changed before they could be written, left alone
     pub skipped: usize,
-    /// Discord windows asked to redraw.
     pub windows: usize,
     pub scanned_mb: usize,
     pub millis: u128,
 }
 
-/// Bytes read per `ReadProcessMemory` call.
 const CHUNK: usize = 4 << 20;
-/// Memory pages, for scanning around memory that went away mid-scan.
 const PAGE: usize = 4096;
 
 struct Hit {
@@ -64,8 +52,7 @@ struct Hit {
     in_image: bool,
 }
 
-/// Replace every run of `current[n]` with `target[n]`, for each theme that
-/// changes. `ours` are (address, byte length) ranges of our own buffers.
+/// swaps every run of current[n] for target[n]. `ours` = my own buffers (addr, len)
 pub fn rewrite(current: &Table, target: &Table, ours: &[(usize, usize)]) -> Result<Report, String> {
     let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
     let image_range = (module.base as usize, module.base as usize + module.size);
@@ -83,8 +70,7 @@ pub fn rewrite(current: &Table, target: &Table, ours: &[(usize, usize)]) -> Resu
     Ok(report)
 }
 
-/// [`rewrite`] without the redraw; `image` is the address range holding the
-/// parsed table (Discord's main module).
+/// rewrite() without the redraw, `image` = range holding the parsed table
 fn rewrite_in(
     image: (usize, usize),
     current: &Table,
@@ -104,7 +90,6 @@ fn rewrite_in(
         return Ok(report);
     }
 
-    // Search.
     let needles: Vec<(usize, &[u8])> = changed
         .iter()
         .map(|&n| (n, as_bytes(&current[n])))
@@ -116,8 +101,7 @@ fn rewrite_in(
     let mut hits: Vec<Hit> = Vec::new();
     let mut scanned = 0usize;
 
-    // Matches in `data` (read from `pos`) that start within its first `main`
-    // bytes; later ones are found again by the next window.
+    // matches starting in the first `main` bytes, later ones get found by the next window
     let find = |pos: usize, data: &[u8], main: usize, hits: &mut Vec<Hit>| {
         for (n, f) in &finders {
             for off in f.find_iter(data) {
@@ -154,14 +138,11 @@ fn rewrite_in(
                     &mut hits,
                 );
             } else {
-                // Part of the chunk went away (another thread freed it):
-                // look at what's left, a page at a time.
+                // part of the chunk went away (freed by another thread), go page by page
                 let mut page = pos;
                 while page < pos + main {
                     let p_main = (pos + main - page).min(PAGE);
                     let p_len = (end - page).min(PAGE + longest);
-                    // With the overlap into the next page if that's still
-                    // there, else this page alone.
                     let got = if read(page, &mut buf[..p_len]) {
                         p_len
                     } else if read(page, &mut buf[..p_main]) {
@@ -197,8 +178,7 @@ fn rewrite_in(
         }
     }
 
-    // Write: pause Discord, check each match still holds the old run, replace.
-    // No allocation, logging or locks while threads are paused.
+    // pause discord, re-check each match, replace. no alloc/logging/locks while paused
     let mut check = vec![0u8; longest];
     let (mut blocks, mut heap, mut skipped) = (0usize, 0usize, 0usize);
     {
@@ -226,8 +206,7 @@ fn rewrite_in(
 }
 
 fn as_bytes(v: &[u32]) -> &[u8] {
-    // u32 has no padding and Windows on x64 is little-endian, which matches
-    // Phoenix's in-memory layout.
+    // u32 has no padding and x64 is little endian, same as phoenix's layout
     unsafe { std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), std::mem::size_of_val(v)) }
 }
 
@@ -259,9 +238,8 @@ fn write(addr: usize, data: &[u8]) -> bool {
     ok != 0 && put == data.len()
 }
 
-/// Committed, writable regions that may hold Discord's colours: private memory
-/// (heaps) and Discord's own image. Not mapped files or shared GPU memory, and
-/// not other modules (ours included).
+/// committed writable regions that can hold discord's colours: private memory and
+/// discord's image. no mapped files, gpu memory or other modules (mine included)
 fn writable_regions(image: (usize, usize)) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut addr = 0usize;
@@ -297,7 +275,7 @@ fn writable_regions(image: (usize, usize)) -> Vec<(usize, usize)> {
     out
 }
 
-// --------------------------------------------------------------- repaint ---
+// repaint
 
 struct Collect {
     pid: u32,
@@ -315,8 +293,7 @@ unsafe extern "system" fn collect(hwnd: HWND, lparam: LPARAM) -> i32 {
     1
 }
 
-/// Ask Discord's windows to lay out and draw again. A same-size `WM_SIZE`
-/// makes GPUI refresh the whole window rather than reuse its last frame.
+/// same-size WM_SIZE makes gpui redraw everything instead of reusing the last frame
 fn repaint() -> usize {
     let mut c = Collect {
         pid: unsafe { GetCurrentProcessId() },
@@ -360,14 +337,12 @@ mod tests {
     use super::*;
 
     fn palette(seed: u32) -> Vec<u32> {
-        // Values unlikely to occur anywhere else in the test process.
         (0..752u32)
             .map(|i| seed ^ i.wrapping_mul(0x9E37_79B9))
             .collect()
     }
 
-    /// Plants a "parsed table" and "heap copies" of a palette, and checks
-    /// they get replaced while our own buffers are left alone.
+    /// plants a fake table + heap copies, they get replaced and my own buffers don't
     #[test]
     fn table_and_heap_copies_are_rewritten_and_ours_are_not() {
         let old = palette(0xC1D0_0001);

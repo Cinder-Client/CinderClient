@@ -1,17 +1,13 @@
-//! Cinder's rows in Discord's settings sidebar.
+//! cinder's rows in discord's settings sidebar
 //!
-//! A sidebar row is one of the client's compiled settings pages, and the
-//! sidebar asks a label function for each row's text: `(out, page) -> out`.
-//! That function builds the text from an i18n key, its hash and English
-//! fallback text, then hands them to one shared resolver.
+//! a row is one of the compiled settings pages and the sidebar asks a label fn
+//! (out, page) -> out for its text. that fn builds an i18n key + hash + english
+//! fallback and hands them to one shared resolver
 //!
-//! Our rows borrow pages that no sidebar section and no settings id uses, so
-//! nothing else in the sidebar shows them. The label function is hooked: when
-//! one of the sidebar's own label calls asks about one of those pages, the
-//! hook calls the resolver with Cinder's key and text instead. So does the
-//! settings header's title call ([`TITLE_RETURN`]) while that row's page is
-//! showing (see [`crate::page_nav`]). Every other caller, and every other
-//! page, goes to Discord's function unchanged.
+//! the rows borrow pages no section or settings id uses. the label fn is hooked:
+//! when the sidebar's own label calls (or the header title call, TITLE_RETURN, while
+//! that page shows) ask about one of those pages, the resolver gets cinder's text
+//! instead. every other caller and page goes straight to discord
 
 use cinder_locator::{unwind::FunctionTable, Pe};
 use retour::RawDetour;
@@ -19,27 +15,21 @@ use std::arch::naked_asm;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
-/// How far past the sidebar function's start its call sites are looked for
-/// (each one is checked to belong to the function).
+/// every call site found gets checked to belong to the function
 const SIDEBAR_SPAN: usize = 0x10000;
-/// How much of the label function is read when checking it.
 const LABEL_SPAN: usize = 0x1000;
 
-/// (i18n key, English text) of each row, in order.
+/// (i18n key, english text) per row
 pub(crate) const ROWS: [(&str, &str); 2] =
     [("CINDER_PLUGINS", "Plugins"), ("CINDER_THEMES", "Themes")];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The label function.
     pub label: u32,
-    /// The resolver it hands the key, hash and text to.
     pub resolver: u32,
-    /// Return addresses of the sidebar's calls to the label function.
     pub returns: Vec<u32>,
 }
 
-/// Target of a `call rel32` at `i`.
 pub(crate) fn call_target(code: &[u8], code_rva: u32, i: usize) -> Option<u32> {
     if i + 5 > code.len() || code[i] != 0xe8 {
         return None;
@@ -48,10 +38,8 @@ pub(crate) fn call_target(code: &[u8], code_rva: u32, i: usize) -> Option<u32> {
     u32::try_from(code_rva as i64 + i as i64 + 5 + rel as i64).ok()
 }
 
-/// Does the function at `f` start by dispatching on the page in `dl`
-/// (`movzx eax, dl` then a jump table), and hand most cases to one resolver
-/// through a shared tail (`mov rcx, rsi; call resolver`, which many cases
-/// jump to)? Returns the resolver.
+/// starts with movzx eax,dl + a jump table and sends most cases to one resolver
+/// through a shared tail (mov rcx,rsi; call resolver)? returns the resolver
 fn label_resolver(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<u32> {
     let code = pe.read_rva(f, LABEL_SPAN)?;
     let head = &code[..0x20];
@@ -61,7 +49,6 @@ fn label_resolver(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<u32> {
         return None;
     }
     let inside = |i: usize| ft.function_start(f + i as u32) == Some(f);
-    // `jmp rel32` / `jmp rel8` targets inside the function, as offsets.
     let jumps: Vec<usize> = (0..code.len())
         .filter(|&i| inside(i))
         .filter_map(|i| match code[i] {
@@ -76,7 +63,6 @@ fn label_resolver(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<u32> {
             _ => None,
         })
         .collect();
-    // Candidate tails, with how many jumps land on them.
     let mut tails: Vec<(usize, u32)> = code
         .windows(4)
         .enumerate()
@@ -96,7 +82,6 @@ fn label_resolver(pe: &Pe, ft: &FunctionTable, f: u32) -> Option<u32> {
     }
 }
 
-/// Find the label function from the sidebar function at `sidebar`.
 pub(crate) fn locate(pe: &Pe, sidebar: u32) -> Result<Located, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let text = pe.section_by_name(".text").ok_or("no .text section")?;
@@ -105,7 +90,6 @@ pub(crate) fn locate(pe: &Pe, sidebar: u32) -> Result<Located, String> {
     let lo = (sidebar - tva) as usize;
     let hi = (lo + SIDEBAR_SPAN).min(code.len());
 
-    // Direct calls made by the sidebar function: (call rva, target).
     let mut calls: Vec<(u32, u32)> = Vec::new();
     for i in memchr::memchr_iter(0xe8, &code[lo..hi]).map(|j| lo + j) {
         let Some(t) = call_target(code, tva, i) else {
@@ -141,9 +125,8 @@ pub(crate) fn locate(pe: &Pe, sidebar: u32) -> Result<Located, String> {
     })
 }
 
-// ------------------------------------------------------------------ hook ---
+// hook
 
-/// What Discord's label code passes the resolver as the English fallback.
 #[repr(C)]
 struct Fallback {
     ptr: *const u8,
@@ -158,11 +141,10 @@ type ResolverFn =
 
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
 static RESOLVER: AtomicUsize = AtomicUsize::new(0);
-/// Our pages, one per row, as `page + 1` (0 = unset).
+/// page + 1 per row, 0 = unset
 static PAGES: [AtomicU64; ROWS.len()] = [AtomicU64::new(0), AtomicU64::new(0)];
-/// Absolute return addresses of the sidebar's label calls.
 static RETURNS: OnceLock<Vec<usize>> = OnceLock::new();
-/// Absolute return address of the settings header's title label call (0 = unknown).
+/// 0 = unknown
 pub(crate) static TITLE_RETURN: AtomicUsize = AtomicUsize::new(0);
 
 fn key_hash(key: &str) -> u64 {
@@ -171,8 +153,7 @@ fn key_hash(key: &str) -> u64 {
     })
 }
 
-/// Install the label hook, giving row `i` page `pages[i]`. Runs from
-/// `DllMain`, before any of Discord's code (see `sidebar_hook::install`).
+/// runs from DllMain before any discord code (see sidebar_hook::install)
 pub(crate) fn install(module_base: usize, l: &Located, pages: &[u8]) -> Result<(), String> {
     if pages.len() != ROWS.len() {
         return Err("wrong number of pages for Cinder's rows".into());
@@ -197,13 +178,12 @@ pub(crate) fn install(module_base: usize, l: &Located, pages: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Entry from Discord: passes the return address on to [`label_impl`].
 #[unsafe(naked)]
 unsafe extern "win64" fn shim() {
     naked_asm!("mov r8, [rsp]", "jmp {imp}", imp = sym label_impl)
 }
 
-/// Same contract as Discord's label function. No allocation, no locks.
+/// same contract as discord's label fn. no alloc, no locks
 unsafe extern "win64" fn label_impl(out: *mut u8, page: u32, ret: usize) -> *mut u8 {
     let page = page as u8 as u64 + 1;
     if let Some(row) = PAGES.iter().position(|p| p.load(Ordering::Relaxed) == page) {
@@ -234,13 +214,11 @@ mod tests {
 
     #[test]
     fn calls_decode() {
-        // call +0x10 at offset 2 of code at 0x1000
         let code = [0x90, 0x90, 0xe8, 0x10, 0, 0, 0];
         assert_eq!(call_target(&code, 0x1000, 2), Some(0x1000 + 2 + 5 + 0x10));
         assert_eq!(call_target(&code, 0x1000, 0), None);
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_label_function() {
@@ -269,7 +247,8 @@ mod tests {
             l.returns,
             t0.elapsed().as_millis()
         );
-        assert_eq!(l.returns.len(), 3);
+        // 3 calls up to 2.0.101652, 2 since
+        assert!((2..=3).contains(&l.returns.len()));
         let unused = crate::sidebar::unused_pages(&pe, pe.image_base).unwrap();
         println!("unused pages {unused:?}");
         assert!(unused.len() >= ROWS.len());

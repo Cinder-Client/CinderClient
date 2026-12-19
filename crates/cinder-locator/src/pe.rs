@@ -1,25 +1,15 @@
-//! Minimal, hand-rolled PE64 parser.
+//! small hand-rolled pe64 parser for two backings:
+//! - File: bytes as stored, section data at raw_pointer (cinder-analyze)
+//! - Mapped: an image the loader already mapped, section data at the rva with
+//!   relocations applied (cinder-core, live)
 //!
-//! The same code parses two very different backings:
-//!
-//! * **On-disk** (`Backing::File`): the bytes are the file as stored, so a
-//!   section's bytes live at its `raw_pointer`. Used by `cinder-analyze`.
-//! * **Mapped** (`Backing::Mapped`): the bytes are an image already loaded by
-//!   the Windows loader, so a section's bytes live at its `virtual_address`
-//!   (RVA) and relocations have been applied. Used by `cinder-core` against the
-//!   live process.
-//!
-//! Everything downstream (string search, xref scan, unwind walk) addresses the
-//! image by **RVA**, and [`Pe::read_rva`] hides which backing is in use.
+//! everything downstream addresses by rva and read_rva hides which backing it is
 
 use crate::LocatorError;
 
-/// Which coordinate system the backing bytes use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Backing {
-    /// Raw file: section bytes are at `raw_pointer`.
     File,
-    /// Loaded image: section bytes are at `virtual_address` (RVA).
     Mapped,
 }
 
@@ -44,11 +34,9 @@ impl Section {
     pub fn is_writable(&self) -> bool {
         self.characteristics & Self::MEM_WRITE != 0
     }
-    /// Length of valid bytes for this section in whichever backing we hold.
     fn span_in(&self, backing: Backing) -> u32 {
         match backing {
-            // On disk a section can have more raw bytes than virtual (padding);
-            // reads are clamped to the smaller meaningful extent.
+            // on disk a section can have more raw bytes than virtual (padding), clamp to the smaller
             Backing::File => self.raw_size.min(self.virtual_size.max(self.raw_size)),
             Backing::Mapped => self.virtual_size,
         }
@@ -61,7 +49,7 @@ pub struct DataDir {
     pub size: u32,
 }
 
-/// Indices into the optional-header data directory.
+/// optional header data directory indices
 pub mod dir {
     pub const EXPORT: usize = 0;
     pub const IMPORT: usize = 1;
@@ -179,8 +167,6 @@ impl<'a> Pe<'a> {
         })
     }
 
-    /// Translate an RVA to an offset in the backing byte slice, if it is
-    /// readable there.
     fn rva_to_offset(&self, rva: u32) -> Option<usize> {
         if let Some(s) = self.section_containing_rva(rva) {
             let delta = rva - s.virtual_address;
@@ -195,17 +181,17 @@ impl<'a> Pe<'a> {
                 Backing::Mapped => Some(rva as usize),
             };
         }
-        // Headers: RVA == file offset == mapped offset.
+        // headers: rva == file offset == mapped offset
         if rva < self.size_of_headers {
             return Some(rva as usize);
         }
         None
     }
 
-    /// Read `len` bytes at `rva`, or `None` if any byte is not backed.
+    /// None if any byte isn't backed
     pub fn read_rva(&self, rva: u32, len: usize) -> Option<&'a [u8]> {
         let off = self.rva_to_offset(rva)?;
-        // Ensure the whole span stays inside the same section's backed extent.
+        // whole span has to stay in one section
         if let Some(s) = self.section_containing_rva(rva) {
             let delta = rva - s.virtual_address;
             let avail = s.span_in(self.backing).saturating_sub(delta) as usize;
@@ -216,7 +202,6 @@ impl<'a> Pe<'a> {
         self.data.get(off..off + len)
     }
 
-    /// Whole backed slice for a section, addressed in its backing.
     pub fn section_bytes(&self, s: &Section) -> Option<&'a [u8]> {
         let (start, len) = match self.backing {
             Backing::File => (s.raw_pointer as usize, s.raw_size as usize),
@@ -228,12 +213,9 @@ impl<'a> Pe<'a> {
         self.data.get(start..start + len)
     }
 
-    /// Read a NUL-terminated UTF-8(ish) C string at `rva`, capped at `max`.
     pub fn read_cstr(&self, rva: u32, max: usize) -> Option<&'a [u8]> {
         let bytes = self.read_rva(rva, 1.min(max))?;
         let _ = bytes;
-        // We don't know the length up front; probe growing windows cheaply by
-        // reading the section tail once.
         let s = self.section_containing_rva(rva)?;
         let delta = (rva - s.virtual_address) as usize;
         let tail_len = (s.span_in(self.backing) as usize).saturating_sub(delta);
@@ -243,12 +225,9 @@ impl<'a> Pe<'a> {
         Some(&tail[..end])
     }
 
-    /// Everything from `rva` to the end of its section, capped at `max` bytes.
-    ///
-    /// "End" depends on the backing: on disk it's the raw data, in a loaded
-    /// image it's the virtual size, which can be *smaller* than the raw size
-    /// (`.rdata` in Phoenix is). Computing that by hand is easy to get wrong,
-    /// so callers that want "the rest of the section" use this.
+    /// from `rva` to the end of its section, capped at `max`
+    /// "end" depends on the backing: raw data on disk, virtual size when mapped (which
+    /// can be smaller than raw, phoenix's .rdata is). easy to get wrong so use this
     pub fn read_to_section_end(&self, rva: u32, max: usize) -> Option<&'a [u8]> {
         let s = self.section_containing_rva(rva)?;
         let delta = rva - s.virtual_address;
@@ -259,12 +238,11 @@ impl<'a> Pe<'a> {
         self.read_rva(rva, avail)
     }
 
-    /// A string that identifies this exact build: the CodeView (RSDS) GUID and
-    /// age from the debug directory, the same pair a PDB is matched by. Cheap
-    /// (a few header reads), unlike hashing `.text`. `None` if absent.
+    /// the codeview (rsds) guid + age from the debug directory, same pair a pdb matches on
+    /// cheap compared to hashing .text. None if missing
     pub fn build_id(&self) -> Option<String> {
         let d = self.data_dirs.get(dir::DEBUG)?;
-        // Walk IMAGE_DEBUG_DIRECTORY entries (28 bytes) for a CodeView (type 2).
+        // IMAGE_DEBUG_DIRECTORY entries are 28 bytes, codeview = type 2
         for i in 0..(d.size as usize / 28) {
             let e = self.read_rva(d.rva + (i * 28) as u32, 28)?;
             let typ = u32::from_le_bytes([e[12], e[13], e[14], e[15]]);
@@ -287,9 +265,8 @@ impl<'a> Pe<'a> {
 mod tests {
     use super::*;
 
-    /// Build a minimal but valid PE64 with one `.text` section whose bytes are
-    /// at a different file offset than its RVA, so the File-backing translation
-    /// is actually exercised.
+    /// minimal valid pe64 with .text at a different file offset than its rva so the
+    /// File translation actually gets exercised
     fn synthetic_pe() -> Vec<u8> {
         let mut b = vec![0u8; 0x210];
         b[0..2].copy_from_slice(b"MZ");
@@ -341,15 +318,13 @@ mod tests {
     fn file_backing_translates_rva_to_raw_offset() {
         let data = synthetic_pe();
         let pe = Pe::parse(&data, Backing::File).unwrap();
-        // RVA 0x1000 lives at file offset 0x200.
+        // rva 0x1000 is at file offset 0x200
         assert_eq!(pe.read_rva(0x1000, 4), Some(&[0xde, 0xad, 0xbe, 0xef][..]));
-        // Header read: RVA==offset.
         assert_eq!(pe.read_rva(0, 2), Some(&b"MZ"[..]));
-        // Out of bounds past the section tail is rejected, not wrapped.
+        // past the section tail gets rejected, not wrapped
         assert_eq!(pe.read_rva(0x1000, 0x20), None);
     }
 
-    /// The synthetic PE with `.text` given these virtual/raw sizes.
     fn with_sizes(virtual_size: u32, raw_size: u32) -> Vec<u8> {
         let mut b = synthetic_pe();
         let sec = 0x148;
@@ -358,7 +333,7 @@ mod tests {
         b
     }
 
-    /// Lay a file-layout PE out the way the loader maps it (RVA == offset).
+    /// rva == offset, like the loader maps it
     fn mapped(file: &[u8]) -> Vec<u8> {
         let mut m = vec![0u8; 0x2000];
         m[..0x200].copy_from_slice(&file[..0x200]);
@@ -368,7 +343,7 @@ mod tests {
 
     #[test]
     fn read_to_section_end_respects_each_backing() {
-        // Like Phoenix's .rdata: more raw bytes (0x10) than virtual (0x0c).
+        // like phoenix's .rdata: more raw (0x10) than virtual (0x0c)
         let file = with_sizes(0x0c, 0x10);
 
         let pe = Pe::parse(&file, Backing::File).unwrap();
@@ -379,12 +354,12 @@ mod tests {
 
         let image = mapped(&file);
         let pe = Pe::parse(&image, Backing::Mapped).unwrap();
-        // Reading "to the end" using the raw size overshoots a mapped image...
+        // reading to the end with the raw size overshoots a mapped image...
         assert_eq!(pe.read_rva(0x1004, 0x0c), None);
-        // ...while read_to_section_end stops at the virtual size.
+        // ...read_to_section_end stops at the virtual size
         let rest = pe.read_to_section_end(0x1004, usize::MAX).unwrap();
         assert_eq!(rest, &[1, 2, 3, 4, 5, 6, 7, 8]);
-        // The cap applies, and an address past the section's end gives None.
+        // cap applies, an address past the end gives None
         assert_eq!(pe.read_to_section_end(0x1004, 3).map(<[u8]>::len), Some(3));
         assert_eq!(pe.read_to_section_end(0x100c, usize::MAX), None);
     }

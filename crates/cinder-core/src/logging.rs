@@ -1,9 +1,5 @@
-//! File logging to `%LocalAppData%\Cinder\logs`.
-//!
-//! We implement the `log` facade so that `cinder-locator` (and everything else)
-//! logs through the same sink. **Redaction is mandatory**: auth tokens, message
-//! contents and `Authorization` headers must never reach the log. [`redact`]
-//! is the chokepoint; callers log already-redacted text.
+//! file logging to %LocalAppData%\Cinder\logs
+//! tokens, message text and auth headers never go in here. `redact` is the chokepoint
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 use std::fs::{self, File, OpenOptions};
@@ -21,8 +17,7 @@ static LOGGER: FileLogger = FileLogger {
     file: Mutex::new(None),
 };
 
-/// Initialize file logging. Safe to call more than once (DllMain and the
-/// worker both call it); only the first call does anything.
+/// fine to call twice, only the first one does anything
 pub fn init() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(init_once);
@@ -39,7 +34,6 @@ fn init_once() {
             *slot = Some(f);
         }
     }
-    // Ignore error if a logger was already set (e.g. re-inject in one process).
     let _ = log::set_logger(&LOGGER);
     log::set_max_level(LevelFilter::Debug);
 }
@@ -50,8 +44,7 @@ pub fn log_dir() -> Option<PathBuf> {
 }
 
 impl Log for FileLogger {
-    /// Our own crates log at debug; third-party crates (egui, winit, glutin...)
-    /// only at warn, so the window's libraries can't flood the log.
+    /// my crates log at debug, everything else (egui, winit...) only at warn
     fn enabled(&self, md: &Metadata) -> bool {
         let ours = md.target().starts_with("cinder");
         md.level() <= if ours { Level::Debug } else { Level::Warn }
@@ -86,7 +79,6 @@ impl Log for FileLogger {
 }
 
 fn now() -> String {
-    // SAFETY: GetLocalTime only writes the out-param.
     let mut st: SYSTEMTIME = unsafe { std::mem::zeroed() };
     unsafe { GetLocalTime(&mut st) };
     format!(
@@ -96,11 +88,7 @@ fn now() -> String {
 }
 
 #[allow(dead_code)] // used as we add network-derived logging (proxy/plugins)
-/// Redact anything that looks sensitive before it is logged.
-///
-/// Conservative by design: Discord tokens, bearer/authorization values, and
-/// long opaque secrets collapse to a short tag. This is the only sanctioned way
-/// to put network-derived text near the log.
+/// blanks out anything that looks like a token or secret before logging
 pub fn redact(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for token in input.split_inclusive([' ', '"', '\'', '=', ':', ',']) {
@@ -123,9 +111,8 @@ fn split_trailing_sep(tok: &str) -> (&str, &str) {
 }
 
 fn looks_secret(w: &str) -> bool {
-    // Discord user token shape: base64url.base64url.base64url with two dots.
+    // discord token shape: three base64url parts, two dots
     let dotted = w.matches('.').count() == 2 && w.len() >= 32 && w.bytes().all(is_tokenish);
-    // Long opaque blob.
     let blob = w.len() >= 40 && w.bytes().all(is_tokenish) && w.bytes().any(|b| b.is_ascii_digit());
     let bearer = {
         let l = w.to_ascii_lowercase();

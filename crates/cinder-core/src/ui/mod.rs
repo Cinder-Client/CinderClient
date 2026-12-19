@@ -1,21 +1,15 @@
-//! Cinder's settings window (phase 1 of the settings entry).
+//! cinder's settings window
 //!
-//! Opened with **Ctrl+Shift+Comma** (the `,` key next to M) while a Discord window is focused. A small
-//! thread polls the keyboard instead of registering a global hotkey, so the
-//! combination is never taken away from other apps, and it does nothing unless
-//! the foreground window belongs to this (Phoenix's) process.
+//! ctrl+shift+comma while discord is focused. a small thread polls the keyboard
+//! instead of a global hotkey so other apps keep the combo, and it does nothing
+//! unless the foreground window is phoenix's
 //!
-//! The window runs its own event loop on its own thread (winit `any_thread`),
-//! created on first use. It is deliberately *not* owned by Discord's window:
-//! a cross-thread owner links the two threads' input queues, and then a stall
-//! in either would freeze both.
+//! own event loop on its own thread (winit any_thread). not owned by discord's window
+//! on purpose: a cross-thread owner links input queues and a stall freezes both
+//! winit only allows one event loop per process so closing just hides it
 //!
-//! winit can create only one event loop per process, so closing the window
-//! hides it instead, and the hotkey shows it again.
-//!
-//! Cinder's rows in Discord's own settings sidebar open the window too, through
-//! [`request_open`]: the click only leaves a request, and the hotkey thread
-//! opens the window, so no window work ever runs on Discord's UI thread.
+//! the cinder rows in discord's sidebar only leave a request, the hotkey thread
+//! opens the window, so no window work runs on discord's ui thread
 
 mod app;
 mod style;
@@ -43,22 +37,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Comma";
 
-/// The active theme's brand colour (RGB), for what Cinder draws outside egui.
+/// theme brand colour (rgb) for stuff drawn outside egui
 pub(crate) fn theme_brand() -> [u8; 3] {
     style::refresh();
     let c = style::brand();
     [c.r(), c.g(), c.b()]
 }
 
-/// The window loop has been started (it starts on first hotkey press).
 static STARTED: AtomicBool = AtomicBool::new(false);
-/// The window loop ended or failed; it cannot be restarted in this process.
+/// loop ended or failed, can't restart it in this process
 static DEAD: AtomicBool = AtomicBool::new(false);
-/// Our window's HWND once created (0 before).
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
 
-/// A page of the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Page {
     Plugins,
@@ -71,26 +62,21 @@ impl Page {
 }
 
 const NO_PAGE: u8 = u8::MAX;
-/// The page the window was asked to show and hasn't shown yet.
 static REQUESTED_PAGE: AtomicU8 = AtomicU8::new(NO_PAGE);
-/// Someone asked for the window to open.
 static OPEN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Ask for the window to open on `page`. Only two atomic stores: safe from
-/// any thread, hooks included. The hotkey thread does the opening.
+/// two atomic stores, fine from any thread incl hooks
 pub(crate) fn request_open(page: Page) {
     REQUESTED_PAGE.store(page as u8, Ordering::SeqCst);
     OPEN_REQUESTED.store(true, Ordering::SeqCst);
 }
 
-/// The requested page, once.
 fn take_requested_page() -> Option<Page> {
     Page::ALL
         .get(REQUESTED_PAGE.swap(NO_PAGE, Ordering::SeqCst) as usize)
         .copied()
 }
 
-/// Start the hotkey watcher. Cheap: no window exists until first use.
 pub fn start() {
     let spawned = std::thread::Builder::new()
         .name("cinder-hotkey".into())
@@ -136,14 +122,11 @@ fn foreground_is_ours() -> bool {
     pid == unsafe { GetCurrentProcessId() }
 }
 
-/// The window's state after [`ensure_window`].
 enum Window {
-    /// Gone for this session, or being created.
     Unavailable,
     Ready(HWND),
 }
 
-/// Create the window if it doesn't exist yet. It shows itself once created.
 fn ensure_window() -> Window {
     if DEAD.load(Ordering::SeqCst) {
         log::warn!("settings: the window can't be reopened in this session (see earlier errors); restart Discord");
@@ -205,12 +188,10 @@ fn show(hwnd: HWND) {
     }
 }
 
-/// Our settings window, or null if it isn't open.
 pub(crate) fn settings_hwnd() -> HWND {
     WINDOW.load(Ordering::SeqCst) as HWND
 }
 
-/// Hide the window (used for its close button, Esc, and the hotkey).
 pub(crate) fn hide() {
     let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;
     if !hwnd.is_null() {
@@ -228,8 +209,7 @@ fn run_window(anchor: Option<RECT>) {
             .with_title("Cinder Settings")
             .with_inner_size([1180.0, 800.0])
             .with_min_inner_size([760.0, 500.0]),
-        // Essential: without this, eframe calls process::exit when its window
-        // closes, which would take Discord down with it.
+        // without this eframe calls process::exit on close and takes discord with it
         run_and_return: true,
         event_loop_builder: Some(Box::new(|builder| {
             builder.with_any_thread(true);
@@ -279,7 +259,6 @@ fn window_rect(hwnd: HWND) -> Option<RECT> {
     (unsafe { GetWindowRect(hwnd, &mut r) } != 0).then_some(r)
 }
 
-/// Center our window over Discord's (both in physical pixels).
 fn center_over(hwnd: HWND, anchor: RECT) {
     let Some(ours) = window_rect(hwnd) else {
         return;

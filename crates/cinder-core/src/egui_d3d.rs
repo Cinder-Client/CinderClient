@@ -1,14 +1,9 @@
-//! Draws egui's output with Direct3D 11, on Cinder's own device.
+//! draws egui's output with d3d11 on cinder's own device
 //!
-//! Used for Cinder's pages inside Discord's settings: they are rendered on
-//! Cinder's thread into a composition swap chain ([`SwapTarget`]) that
-//! Discord's DirectComposition tree shows (see `overlay` and `page_view`).
-//! Nothing here touches Discord's device.
-//!
-//! The shaders are compiled at start with `D3DCompile` (`d3dcompiler_47.dll`,
-//! part of Windows). Colours stay in gamma space, as egui produces them
-//! (premultiplied sRGB), and are blended there: the same as egui's other
-//! renderers on a non-sRGB target.
+//! used for the pages inside discord's settings: rendered on cinder's thread into a
+//! composition swap chain that discord's dcomp tree shows. never touches discord's device
+//! shaders get compiled at start with D3DCompile (ships with windows). colours stay
+//! premultiplied srgb and blend in gamma space like egui's other renderers
 
 use crate::com::{check, method, out, proc_address, query, Com, Obj};
 use eframe::egui::{self, epaint, ClippedPrimitive, TextureId, TexturesDelta};
@@ -97,8 +92,7 @@ const D3D11_TEXTURE_ADDRESS_CLAMP: u32 = 3;
 const D3D11_COMPARISON_NEVER: u32 = 1;
 const D3DCOMPILE_OPTIMIZATION_LEVEL3: u32 = 1 << 15;
 
-/// Swap chains grow in steps of this many pixels, so resizing Discord's
-/// window doesn't reallocate them on every frame.
+/// swap chains grow in steps so resizing doesn't reallocate every frame
 const GROW_STEP: u32 = 256;
 
 const SHADER: &str = r#"
@@ -249,14 +243,13 @@ struct SwapChainDesc1 {
     flags: u32,
 }
 
-/// A Direct3D 11 device of Cinder's own, and its immediate context.
 pub(crate) struct Gpu {
     pub device: Com,
     pub ctx: Com,
 }
 
 impl Gpu {
-    /// On the default adapter, or WARP (software) if that fails.
+    /// default adapter, warp if that fails
     pub fn new() -> Result<Gpu, String> {
         type CreateDevice = unsafe extern "system" fn(
             Obj,
@@ -307,7 +300,6 @@ impl Gpu {
         ))
     }
 
-    /// A render target view of `texture`.
     pub fn rtv(&self, texture: Obj) -> Result<Com, String> {
         let create: unsafe extern "system" fn(Obj, Obj, *const c_void, *mut Obj) -> HRESULT =
             unsafe { method(self.device.0, DEV_CREATE_RTV) };
@@ -372,7 +364,6 @@ impl Gpu {
     }
 }
 
-/// Shader bytecode for `entry` (`target` e.g. `vs_4_0`).
 fn compile(entry: &[u8], target: &[u8]) -> Result<Com, String> {
     type D3DCompile = unsafe extern "system" fn(
         *const c_void,
@@ -419,10 +410,8 @@ fn compile(entry: &[u8], target: &[u8]) -> Result<Com, String> {
     Ok(Com(code))
 }
 
-/// A blob's bytes.
-///
 /// # Safety
-/// `b` is an `ID3DBlob`; the slice lives as long as it.
+/// `b` is an ID3DBlob, the slice lives as long as it
 unsafe fn blob(b: &Com) -> &[u8] {
     let ptr: unsafe extern "system" fn(Obj) -> *const u8 = method(b.0, BLOB_POINTER);
     let size: unsafe extern "system" fn(Obj) -> usize = method(b.0, BLOB_SIZE);
@@ -441,7 +430,6 @@ struct Texture {
     nearest: bool,
 }
 
-/// Paints egui's meshes into a render target.
 pub(crate) struct Painter {
     pub gpu: Gpu,
     vs: Com,
@@ -563,7 +551,7 @@ impl Painter {
                 None,
             )?;
 
-            // Premultiplied alpha, as egui produces it.
+            // premultiplied alpha
             let target = RenderTargetBlendDesc {
                 enable: 1,
                 src: D3D11_BLEND_ONE,
@@ -654,7 +642,6 @@ impl Painter {
         }
     }
 
-    /// Apply egui's texture uploads (call before [`Self::paint`]).
     pub fn set_textures(&mut self, delta: &TexturesDelta) -> Result<(), String> {
         for (id, d) in &delta.set {
             let egui::ImageData::Color(image) = &d.image;
@@ -743,14 +730,12 @@ impl Painter {
         Ok(())
     }
 
-    /// Drop textures egui is done with (call after [`Self::paint`]).
     pub fn free_textures(&mut self, delta: &TexturesDelta) {
         for id in &delta.free {
             self.textures.remove(id);
         }
     }
 
-    /// Clear `rtv`'s top-left `size` pixels to `clear` and draw `prims` there.
     pub fn paint(
         &mut self,
         rtv: Obj,
@@ -938,7 +923,6 @@ impl Painter {
                 first_index += n;
                 base_vertex += v;
             }
-            // Don't keep the target bound past this frame.
             let none: Obj = std::ptr::null_mut();
             method::<unsafe extern "system" fn(Obj, u32, *const Obj, Obj)>(
                 ctx,
@@ -948,7 +932,6 @@ impl Painter {
         Ok(())
     }
 
-    /// The buffer in `slot`, (re)made big enough for `bytes`.
     fn ensure_buffer(
         gpu: &Gpu,
         slot: &mut Option<Buffer>,
@@ -977,8 +960,6 @@ impl Painter {
     }
 }
 
-/// A clip rectangle in points as a scissor rectangle in pixels, inside the
-/// target; `None` when nothing of it is.
 fn scissor_px(clip: &egui::Rect, pixels_per_point: f32, (w, h): (u32, u32)) -> Option<RECT> {
     let px = |v: f32, max: u32| (v * pixels_per_point).round().clamp(0.0, max as f32) as i32;
     let r = RECT {
@@ -990,11 +971,9 @@ fn scissor_px(clip: &egui::Rect, pixels_per_point: f32, (w, h): (u32, u32)) -> O
     (r.left < r.right && r.top < r.bottom).then_some(r)
 }
 
-/// A swap chain for DirectComposition, on Cinder's device: the content of
-/// the visual Cinder adds to Discord's window.
+/// dcomp swap chain on cinder's device, content of the visual added to discord's window
 pub(crate) struct SwapTarget {
     pub chain: Com,
-    /// The buffers' size; at least what's drawn.
     pub size: (u32, u32),
 }
 
@@ -1053,7 +1032,7 @@ impl SwapTarget {
         }
     }
 
-    /// Make the buffers at least `w`×`h`. True if they were remade.
+    /// true if they got remade
     pub fn ensure(&mut self, w: u32, h: u32) -> Result<bool, String> {
         if w <= self.size.0 && h <= self.size.1 {
             return Ok(false);
@@ -1069,8 +1048,7 @@ impl SwapTarget {
         Ok(true)
     }
 
-    /// A render target view of the buffer to draw next. Drop it before
-    /// [`Self::ensure`].
+    /// drop it before ensure()
     pub fn back_buffer(&self, gpu: &Gpu) -> Result<Com, String> {
         let get_buffer: unsafe extern "system" fn(Obj, u32, *const GUID, *mut Obj) -> HRESULT =
             unsafe { method(self.chain.0, SC_GET_BUFFER) };
@@ -1090,7 +1068,6 @@ impl SwapTarget {
     }
 }
 
-/// Buffer size for drawing `w`×`h`, never smaller than `now`.
 fn grown(w: u32, h: u32, now: (u32, u32)) -> (u32, u32) {
     let up = |v: u32| v.max(1).div_ceil(GROW_STEP) * GROW_STEP;
     (up(w).max(now.0), up(h).max(now.1))
@@ -1106,7 +1083,6 @@ pub(crate) mod tests {
     const D3D11_CPU_ACCESS_READ: u32 = 0x20000;
     const D3D11_MAP_READ: u32 = 1;
 
-    /// BGRA pixels of a `w`×`h` B8G8R8A8 texture, row by row.
     pub(crate) unsafe fn read_back(gpu: &Gpu, texture: Obj, w: u32, h: u32) -> Vec<[u8; 4]> {
         let desc = Texture2dDesc {
             width: w,
@@ -1162,7 +1138,6 @@ pub(crate) mod tests {
         gpu.create_texture(&desc, None).unwrap()
     }
 
-    /// One egui frame of `w`×`h` pixels at `ppp`, painted by `paint`.
     fn frame(
         ctx: &egui::Context,
         w: u32,
@@ -1196,7 +1171,6 @@ pub(crate) mod tests {
         let half_blue = egui::Color32::from_rgba_unmultiplied(0, 0, 0xff, 128);
         let out = frame(&ctx, w, h, ppp, |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
-            // Points: the target is 100×50 points.
             p.rect_filled(
                 egui::Rect::from_min_size(egui::pos2(10.0, 10.0), egui::vec2(20.0, 10.0)),
                 0.0,
@@ -1207,7 +1181,6 @@ pub(crate) mod tests {
                 0.0,
                 half_blue,
             );
-            // Clipped away except for its left half.
             p.with_clip_rect(egui::Rect::from_min_max(
                 egui::pos2(0.0, 0.0),
                 egui::pos2(75.0, 50.0),
@@ -1238,12 +1211,10 @@ pub(crate) mod tests {
             [0, 0, 0xff, 0xff],
             "red rect at points 10..30 → pixels 20..60"
         );
-        // Half-transparent blue over green, premultiplied.
         let b = at(100, 30);
         assert!(b[0] > 100 && b[1] > 100 && b[2] < 10, "blended {b:?}");
         assert_eq!(at(155, 30), [0, 0xff, 0, 0xff], "clipped part not drawn");
         assert_eq!(at(145, 30), [0, 0, 0xff, 0xff], "unclipped part drawn");
-        // The text uses the font texture: some pixels under it are light.
         let lit = (60..90)
             .flat_map(|y| (20..120).map(move |x| (x, y)))
             .filter(|&(x, y)| at(x, y)[1] > 0xf0 && at(x, y)[0] > 0x80)

@@ -1,13 +1,9 @@
-//! Cinder's buttons in Discord's window: Read All in the top bar, next to
-//! back and forward (the Read All Notifications plugin), and the file-name
-//! toggle next to the composer's buttons (the Anonymise File Names plugin);
-//! and the welcome tour's card, the first time Cinder runs.
+//! cinder's buttons in discord's window: read all in the top bar, the file-name toggle
+//! next to the composer buttons, and the welcome tour card on first run
 //!
-//! Each button is a small window of Cinder's own on top of Discord's: owned
-//! by it (so it stays just above it, minimises with it and isn't in the
-//! taskbar), layered (drawn with transparency) and never activated, so
-//! Discord keeps the keyboard. [`crate::anchors`] says where they go; this
-//! thread moves them there every few milliseconds.
+//! each is a small layered window owned by discord's (stays right above it, minimises
+//! with it, not in the taskbar) and never activated so discord keeps the keyboard.
+//! anchors says where they go, this thread moves them every few ms
 
 use crate::anchors;
 use std::cell::{Cell, RefCell};
@@ -31,27 +27,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     IsIconic, IsWindow, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassExW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT,
-    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const TICK: Duration = Duration::from_millis(16);
 const TIP_AFTER: Duration = Duration::from_millis(450);
-/// The tour shows once Discord's window has been up this long.
 const TOUR_AFTER: Duration = Duration::from_secs(3);
 
 static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
 
-/// Start following Discord's window for a plugin's button (once; the
-/// buttons show only while their plugin is on).
+/// once, buttons only show while their plugin is on
 pub(crate) fn start() -> Result<(), String> {
     anchors::install()?;
     start_thread()
 }
 
-/// The thread that keeps Cinder's windows over Discord's (once).
 fn start_thread() -> Result<(), String> {
     STARTED
         .get_or_init(|| {
@@ -72,9 +66,9 @@ fn start_thread() -> Result<(), String> {
 mod tour;
 pub(crate) use tour::{arm_tour, show_tour};
 
-// --------------------------------------------------------------- colours ---
+// colours
 
-/// Straight (not premultiplied) RGBA.
+/// straight rgba, not premultiplied
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Rgba(u8, u8, u8, u8);
 
@@ -90,15 +84,14 @@ const TEXT: Rgba = hex(0xdbdee1);
 const ICON: Rgba = hex(0xb5bac1);
 const WHITE: Rgba = hex(0xffffff);
 const TIP_BG: Rgba = hex(0x111214);
-/// Read All while it works; the tour's quieter text.
 const MUTED: Rgba = hex(0x949ba4);
 const HOVER: Rgba = Rgba(255, 255, 255, 20);
-/// Invisible, but still the window's (clicks on fully clear pixels go through).
+/// invisible but still the window's (fully clear pixels let clicks through)
 const CLEAR: Rgba = Rgba(0, 0, 0, 1);
 
-// --------------------------------------------------------------- canvas ---
+// canvas
 
-/// Premultiplied BGRA pixels, top row first.
+/// premultiplied bgra, top row first
 #[derive(Clone)]
 struct Canvas {
     w: i32,
@@ -115,7 +108,6 @@ impl Canvas {
         }
     }
 
-    /// Paint `c` over pixel `i` with coverage `a` (0..=1).
     fn blend(&mut self, i: usize, c: Rgba, a: f32) {
         let a = (a * c.3 as f32 / 255.0).clamp(0.0, 1.0);
         if a <= 0.0 {
@@ -131,7 +123,6 @@ impl Canvas {
         ];
     }
 
-    /// A rounded rectangle, anti-aliased.
     fn round_rect(&mut self, r: [f32; 4], radius: f32, c: Rgba) {
         let (x0, y0, x1, y1) = bbox(self, r, 1.0);
         for y in y0..y1 {
@@ -145,22 +136,19 @@ impl Canvas {
         }
     }
 
-    /// Line segments `segs` (`[x0, y0, x1, y1]`), `width` thick with round
-    /// ends, anti-aliased, in `c` (where they cross is painted once).
+    /// round ends, crossings painted once
     fn strokes(&mut self, segs: &[[f32; 4]], width: f32, c: Rgba) {
         for (i, cover) in self.stroke_cover(segs, width) {
             self.blend(i, c, cover);
         }
     }
 
-    /// Takes away what [`Canvas::strokes`] would paint (makes it clear).
     fn cut_strokes(&mut self, segs: &[[f32; 4]], width: f32) {
         for (i, cover) in self.stroke_cover(segs, width) {
             self.cut(i, cover);
         }
     }
 
-    /// Takes away a rounded rectangle (makes it clear).
     fn cut_round_rect(&mut self, r: [f32; 4], radius: f32) {
         let (x0, y0, x1, y1) = bbox(self, r, 1.0);
         for y in y0..y1 {
@@ -171,7 +159,6 @@ impl Canvas {
         }
     }
 
-    /// Clears pixel `i` by `a` (0..=1).
     fn cut(&mut self, i: usize, a: f32) {
         if a > 0.0 {
             let keep = 1.0 - a.min(1.0);
@@ -181,7 +168,6 @@ impl Canvas {
         }
     }
 
-    /// The pixels segments `segs`, `width` thick, cover, and by how much.
     fn stroke_cover(&self, segs: &[[f32; 4]], width: f32) -> Vec<(usize, f32)> {
         let r = width / 2.0;
         let mut out = Vec::new();
@@ -216,13 +202,11 @@ impl Canvas {
         out
     }
 
-    /// `text`, centred in the canvas, in `face` at `size` pixels.
     fn text(&mut self, text: &str, face: &str, size: i32, weight: i32, c: Rgba) {
         let all = [0, 0, self.w, self.h];
         self.text_in(text, face, size, weight, all, CENTRED, c);
     }
 
-    /// `text` in rectangle `r` (`x, y, w, h`), laid out by DrawText `flags`.
     #[allow(clippy::too_many_arguments)]
     fn text_in(
         &mut self,
@@ -245,7 +229,7 @@ impl Canvas {
     }
 }
 
-/// How far (`x`, `y`) is outside rounded rectangle `r` (negative inside).
+/// negative inside
 fn sdf(r: [f32; 4], radius: f32, x: f32, y: f32) -> f32 {
     let radius = radius.min(r[2] / 2.0).min(r[3] / 2.0).max(0.0);
     let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
@@ -255,8 +239,7 @@ fn sdf(r: [f32; 4], radius: f32, x: f32, y: f32) -> f32 {
     outside + qx.max(qy).min(0.0) - radius
 }
 
-/// The pixels (`x0, y0, x1, y1`, end exclusive) of `c` that `r`, grown by
-/// `grow`, touches.
+/// end exclusive
 fn bbox(c: &Canvas, r: [f32; 4], grow: f32) -> (i32, i32, i32, i32) {
     let x0 = ((r[0] - grow).floor() as i32).clamp(0, c.w);
     let y0 = ((r[1] - grow).floor() as i32).clamp(0, c.h);
@@ -269,18 +252,15 @@ fn to_f(r: [i32; 4]) -> [f32; 4] {
     [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
 }
 
-/// One line, centred both ways.
 const CENTRED: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-/// Left aligned, wrapped at the rectangle's width.
 const WRAPPED: u32 = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX;
-/// One line, left aligned, centred vertically.
 const LEFT_LINE: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-/// A GDI font (caller deletes it).
+/// caller deletes it
 fn font(face: &str, size: i32, weight: i32) -> windows_sys::Win32::Graphics::Gdi::HFONT {
     const ANTIALIASED_QUALITY: u32 = 4;
     let face = wide(face);
@@ -304,7 +284,6 @@ fn font(face: &str, size: i32, weight: i32) -> windows_sys::Win32::Graphics::Gdi
     }
 }
 
-/// A 32-bit DIB of `w`×`h` selected into a new memory DC.
 struct Dib {
     dc: HDC,
     bitmap: windows_sys::Win32::Graphics::Gdi::HBITMAP,
@@ -372,8 +351,7 @@ impl Drop for Dib {
     }
 }
 
-/// How much each pixel of a `w`×`h` canvas is covered by `text` drawn in
-/// `r` with DrawText `flags` (0..=255).
+/// coverage 0..=255 of `text` drawn in `r` with DrawText `flags`
 #[allow(clippy::too_many_arguments)]
 fn render_text(
     text: &str,
@@ -415,7 +393,6 @@ fn render_text(
     )
 }
 
-/// The height of `text` wrapped at `width`.
 fn text_height(text: &str, face: &str, size: i32, weight: i32, width: i32) -> i32 {
     let Some(dib) = Dib::new(1, 1) else {
         return size * 2;
@@ -430,14 +407,20 @@ fn text_height(text: &str, face: &str, size: i32, weight: i32, width: i32) -> i3
     };
     unsafe {
         let old = SelectObject(dib.dc, f);
-        DrawTextW(dib.dc, t.as_mut_ptr(), t.len() as i32, &mut r, WRAPPED | DT_CALCRECT);
+        DrawTextW(
+            dib.dc,
+            t.as_mut_ptr(),
+            t.len() as i32,
+            &mut r,
+            WRAPPED | DT_CALCRECT,
+        );
         SelectObject(dib.dc, old);
         DeleteObject(f);
     }
     r.bottom
 }
 
-/// Whether Windows has `face` (asked for a missing one, GDI picks another).
+/// asking for a missing one makes gdi pick another
 fn font_exists(face: &str) -> bool {
     let Some(dib) = Dib::new(1, 1) else {
         return false;
@@ -456,7 +439,6 @@ fn font_exists(face: &str) -> bool {
             .eq_ignore_ascii_case(face)
 }
 
-/// `text`'s width in `face` at `size` pixels.
 fn text_width(text: &str, face: &str, size: i32, weight: i32) -> i32 {
     let Some(dib) = Dib::new(1, 1) else {
         return text.len() as i32 * size / 2;
@@ -473,7 +455,6 @@ fn text_width(text: &str, face: &str, size: i32, weight: i32) -> i32 {
     s.cx
 }
 
-/// Put `canvas` on screen as window `hwnd` at `x`, `y`, `alpha` opaque.
 fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
     let Some(mut dib) = Dib::new(canvas.w, canvas.h) else {
         return;
@@ -514,7 +495,7 @@ fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
     }
 }
 
-// -------------------------------------------------------------- buttons ---
+// buttons
 
 const READ_ALL: usize = 0;
 const TOGGLE: usize = 1;
@@ -522,7 +503,7 @@ const TIP: usize = 2;
 const CARD: usize = 3;
 const WINDOW_COUNT: usize = 4;
 
-/// What a button looks like (redrawn only when this changes).
+/// redrawn only when this changes
 #[derive(Clone, PartialEq, Debug)]
 struct Look {
     w: i32,
@@ -534,7 +515,6 @@ struct Look {
     text: String,
 }
 
-/// What a window shows, and where (screen), if it's shown.
 type Shown = Option<(Look, [i32; 2])>;
 
 thread_local! {
@@ -544,12 +524,9 @@ thread_local! {
     static PRESSED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([None, None, None, None]) };
-    /// The tour card's part under the pointer and the part pressed (see
-    /// [`tour::Part`]).
     static CARD_HOVER: Cell<u8> = const { Cell::new(0) };
     static CARD_DOWN: Cell<u8> = const { Cell::new(0) };
     static CARD_TRACKING: Cell<bool> = const { Cell::new(false) };
-    /// Since when Discord's window has been up (the tour waits a moment).
     static UP_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -692,7 +669,6 @@ fn register() -> bool {
     unsafe { RegisterClassExW(&wc) != 0 }
 }
 
-/// Make Cinder's windows, owned by Discord's `owner`.
 fn create(owner: HWND) -> [HWND; WINDOW_COUNT] {
     let class = wide(CLASS);
     let make = |k: usize| unsafe {
@@ -730,7 +706,6 @@ fn hide(k: usize) {
     }
 }
 
-/// Show window `k` as `look` at `at` (screen), drawing it if it changed.
 fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) {
     let hwnd = WINDOWS.with(|w| w.get()[k]);
     if hwnd.is_null() {
@@ -750,9 +725,9 @@ fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) 
 
 const UI_FONT: &str = "Segoe UI";
 const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
-/// Segoe's "Ringer" (a bell), under Read All's check.
+/// segoe "Ringer" (bell) under read all's check
 const BELL: &str = "\u{EA8F}";
-/// Segoe's "Hide" (an eye, crossed out) and "View" (an eye).
+/// segoe "Hide" (crossed eye) and "View" (eye)
 const EYE_CROSSED: &str = "\u{ED1A}";
 const EYE: &str = "\u{E890}";
 
@@ -766,8 +741,7 @@ fn icon_font() -> &'static str {
     })
 }
 
-/// Read All: a bell with a check, in the gray of the top bar's own
-/// buttons; on blurple when pointed at, green when done, red if it failed.
+/// grey like the top bar's own buttons, blurple on hover, green done, red failed
 fn draw_read_all(l: &Look) -> Canvas {
     let mut c = Canvas::new(l.w, l.h);
     let scale = f32::from_bits(l.scale_bits).max(1.0);
@@ -779,24 +753,42 @@ fn draw_read_all(l: &Look) -> Canvas {
         _ if l.hover => Some(BLURPLE),
         _ => None,
     };
-    // All of it takes clicks.
-    c.round_rect([0.0, 0.0, w, h], (4.0 * scale).min(h / 2.0), back.unwrap_or(CLEAR));
+    // all of it takes clicks
+    c.round_rect(
+        [0.0, 0.0, w, h],
+        (4.0 * scale).min(h / 2.0),
+        back.unwrap_or(CLEAR),
+    );
     let ink = match (back, l.state) {
         (Some(_), _) => WHITE,
         (None, 1) => MUTED,
         (None, _) => ICON,
     };
-    // A bell with a check mark in a badge at its lower right, drawn on its
-    // own (the badge's gap is cut out of the bell, not the background).
+    // bell + a check badge at its lower right, drawn on its own canvas so the badge's
+    // gap cuts the bell and not the background
     let mut icon = Canvas::new(l.w, l.h);
     let m = w.min(h);
     let size = (m * 0.66).round() as i32;
     let shift = (m * 0.06).round() as i32;
-    icon.text_in(BELL, icon_font(), size, 400, [-shift, -shift, l.w, l.h], CENTRED, ink);
+    icon.text_in(
+        BELL,
+        icon_font(),
+        size,
+        400,
+        [-shift, -shift, l.w, l.h],
+        CENTRED,
+        ink,
+    );
     let d = m * 0.44;
-    let (bx, by) = (w / 2.0 + m * 0.5 - d - m * 0.02, h / 2.0 + m * 0.5 - d - m * 0.02);
+    let (bx, by) = (
+        w / 2.0 + m * 0.5 - d - m * 0.02,
+        h / 2.0 + m * 0.5 - d - m * 0.02,
+    );
     let gap = (1.3 * scale).max(m * 0.06);
-    icon.cut_round_rect([bx - gap, by - gap, d + 2.0 * gap, d + 2.0 * gap], d / 2.0 + gap);
+    icon.cut_round_rect(
+        [bx - gap, by - gap, d + 2.0 * gap, d + 2.0 * gap],
+        d / 2.0 + gap,
+    );
     icon.round_rect([bx, by, d, d], d / 2.0, ink);
     let u = d / 12.0;
     icon.cut_strokes(
@@ -840,7 +832,6 @@ fn draw_tip(l: &Look) -> Canvas {
     c
 }
 
-/// Everything, once: where Discord's window is, what's on, where each goes.
 fn tick() {
     let discord = crate::overlay::main_hwnd();
     let owner = WINDOWS.with(|w| w.get());
@@ -864,7 +855,6 @@ fn tick() {
         }
         return;
     }
-    // (Re)make the windows for this Discord window.
     let ours_ok = owner
         .iter()
         .all(|&h| !h.is_null() && unsafe { IsWindow(h) != 0 });
@@ -902,11 +892,11 @@ fn tick() {
     };
     let scale_bits = places.scale.to_bits();
 
-    // The tour, once Discord has been up a moment.
-    let up_for = UP_SINCE.with(|u| u.get()).map_or(Duration::ZERO, |t| t.elapsed());
+    let up_for = UP_SINCE
+        .with(|u| u.get())
+        .map_or(Duration::ZERO, |t| t.elapsed());
     tour::frame(discord, origin, client, up_for);
 
-    // Read All.
     match places.read_all.filter(|r| read_all_on && fits(r)) {
         Some(r) => {
             let (p, ago) = crate::read_all::progress();
@@ -935,7 +925,6 @@ fn tick() {
         None => hide(READ_ALL),
     }
 
-    // The file-name toggle.
     match places.toggle.filter(|r| toggle_on && fits(r)) {
         Some(r) => {
             let look = Look {
@@ -957,7 +946,6 @@ fn tick() {
         None => hide(TOGGLE),
     }
 
-    // A tip for the one under the pointer.
     let hovered = (0..2).find(|&k| flag(&HOVERED, k) && SHOWN.with(|s| s.borrow()[k].is_some()));
     let since = HOVER_SINCE.with(|h| h.get());
     match (hovered, since) {
@@ -981,7 +969,7 @@ fn tick() {
             };
             let gap = (8.0 * s) as i32;
             let at = if k == READ_ALL {
-                // Under it (it's at the top of the window), kept inside it.
+                // under it, kept inside the window
                 [
                     (at[0] + look_k.w / 2 - w / 2).max(origin.x + gap),
                     at[1] + look_k.h + gap,
@@ -1003,7 +991,7 @@ fn tick() {
         _ => hide(TIP),
     }
 
-    // The pointer left without the window seeing it (it moved or hid).
+    // pointer left without the window noticing (it moved or hid)
     if hovered.is_some() {
         let mut p = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut p) };
@@ -1074,9 +1062,7 @@ mod tests {
         assert!(c.px.iter().any(|p| p[3] > 128));
     }
 
-    /// Writes Read All's looks, in a drawing of the top of the rail (the
-    /// logo, the 11 px gap, a server), to the BMP named by
-    /// `CINDER_CHIP_PREVIEW` (a look at it, not a check).
+    /// writes read all's looks over a drawing of the top bar to CINDER_CHIP_PREVIEW (bmp)
     #[test]
     #[ignore = "writes a picture; set CINDER_CHIP_PREVIEW"]
     fn chip_preview() {
@@ -1091,12 +1077,19 @@ mod tests {
                 for (state, hover) in [(0, false), (0, true), (2, false), (3, false)] {
                     let mut col = Canvas::new(px(108.0), px(80.0));
                     col.round_rect([0.0, 0.0, col.w as f32, col.h as f32], 0.0, rail);
-                    // The logo under the top bar, and back / forward.
                     let s40 = px(40.0) as f32;
-                    col.round_rect([px(20.0) as f32, px(32.0) as f32, s40, s40], px(14.0) as f32, BLURPLE);
+                    col.round_rect(
+                        [px(20.0) as f32, px(32.0) as f32, s40, s40],
+                        px(14.0) as f32,
+                        BLURPLE,
+                    );
                     let bw = px(24.0);
                     for (x0, dir) in [(px(12.0), -1.0_f32), (px(44.0), 1.0)] {
-                        let (cx, cy, a) = (x0 as f32 + bw as f32 / 2.0, px(4.0) as f32 + bw as f32 / 2.0, 4.0 * scale);
+                        let (cx, cy, a) = (
+                            x0 as f32 + bw as f32 / 2.0,
+                            px(4.0) as f32 + bw as f32 / 2.0,
+                            4.0 * scale,
+                        );
                         col.strokes(
                             &[
                                 [cx - a * 1.4, cy, cx + a * 1.4, cy],
@@ -1123,7 +1116,9 @@ mod tests {
                             let p = chip.px[(y * w + x) as usize];
                             let a = p[3] as f32 / 255.0;
                             let (tx, ty) = (x0 + x, y0 + y);
-                            if tx < 0 || tx >= col.w || ty >= col.h { continue; }
+                            if tx < 0 || tx >= col.w || ty >= col.h {
+                                continue;
+                            }
                             let d = &mut col.px[(ty * col.w + tx) as usize];
                             for i in 0..3 {
                                 d[i] = (p[i] as f32 + d[i] as f32 * (1.0 - a)).round() as u8;
@@ -1134,10 +1129,13 @@ mod tests {
                 }
             }
         }
-        // Side by side with a gap, 3x, as a 24-bit BMP (bottom row first).
+        // 3x, side by side, 24-bit bmp (bottom row first)
         let k = 3usize;
         let cw: Vec<usize> = columns.iter().map(|c| c.w as usize + 8).collect();
-        let (w, h) = (cw.iter().sum::<usize>() * k, columns.iter().map(|c| c.h).max().unwrap() as usize * k);
+        let (w, h) = (
+            cw.iter().sum::<usize>() * k,
+            columns.iter().map(|c| c.h).max().unwrap() as usize * k,
+        );
         let stride = (w * 3 + 3) & !3;
         let mut bmp = Vec::new();
         bmp.extend(b"BM");
@@ -1169,4 +1167,3 @@ mod tests {
         std::fs::write(out, bmp).unwrap();
     }
 }
-

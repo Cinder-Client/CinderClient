@@ -1,9 +1,6 @@
-//! `cinder-core` — the payload injected into Discord Phoenix.
-//!
-//! `DllMain` does the bare minimum (apply the theme and the settings sidebar
-//! before Discord reads them, arm the overlay, spawn a worker thread); all real
-//! work happens on that worker, wrapped in the circuit breaker, so a failure
-//! turns a feature off without disturbing Discord.
+//! cinder-core, the dll that gets injected into phoenix
+//! DllMain only does what has to happen before discord reads stuff, the rest runs
+//! on a worker inside the circuit breaker so a failure just turns a feature off
 
 mod anchors;
 mod breaker;
@@ -48,27 +45,20 @@ use windows_sys::Win32::System::Threading::{CreateThread, GetCurrentProcessId};
 const DLL_PROCESS_ATTACH: u32 = 1;
 const DLL_PROCESS_DETACH: u32 = 0;
 
-/// Standard DLL entry point. Must not do heavy work (loader lock): we only
-/// spawn the worker thread and return immediately.
-///
-/// The signature is fixed by Windows; `hinst` is an opaque module handle we
-/// only hand straight back to `DisableThreadLibraryCalls`, never dereference.
+/// loader lock: only the early bits + spawning the worker
 #[no_mangle]
 #[allow(clippy::not_unsafe_ptr_arg_deref)]
 pub extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _reserved: *mut c_void) -> BOOL {
     if reason == DLL_PROCESS_ATTACH {
         unsafe { DisableThreadLibraryCalls(hinst) };
 
-        // Theme colours must be in place before Phoenix parses its theme
-        // document, and Phoenix's own code hasn't started yet: the launcher's
-        // APC loads us first. So this one step runs here, synchronously. It is
-        // loader-lock safe (file reads, memory writes; no threads, no loads).
+        // theme colours have to be in before phoenix parses its theme doc. the launcher's
+        // apc loads me before phoenix code runs so this is done right here (no threads, no loads)
         logging::init();
         let _ = breaker::guard("themes.startup", themes::apply_at_startup);
-        // Same reason: Phoenix reads its settings tree once it starts.
+        // same deal, phoenix reads the settings tree at start
         let _ = breaker::guard("sidebar.startup", sidebar::apply_at_startup);
-        // Same reason: Discord sets up its window's DirectComposition device
-        // early, and Cinder's pages need to see that happen.
+        // discord sets up its dcomp device early and the overlay has to see it
         let _ = breaker::guard("overlay.arm", overlay::arm_at_startup);
 
         let handle = unsafe {
@@ -86,29 +76,23 @@ pub extern "system" fn DllMain(hinst: HINSTANCE, reason: u32, _reserved: *mut c_
         }
         unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
     } else if reason == DLL_PROCESS_DETACH {
-        // Discord is exiting normally. No allocation or logging here.
+        // normal exit, no alloc or logging here
         sidebar::on_exit();
         overlay::on_exit();
     }
     TRUE
 }
 
-/// Worker thread. Everything here is best-effort and contained; a failure
-/// disables a feature but never crashes Phoenix.
 unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     logging::init();
-    // Before Discord connects, so READY's server and channel names are seen
-    // (only if the message logger was on last time).
+    // before discord connects so READY's names get seen
     let _ = breaker::guard("message_log.arm", message_log::arm_at_startup);
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);
-    // Before Discord's first frames, if a plugin with a button is on.
     let _ = breaker::guard("anchors.arm", anchors::arm_at_startup);
-    // The welcome tour, the first time Cinder runs.
     let _ = breaker::guard("tour.arm", buttons::arm_tour);
-    // Plugins run on their own thread, sandboxed.
     let _ = breaker::guard("plugins.start", plugins::start);
-    // The settings window works even if a feature failed above.
+    // settings window works even if something above failed
     let _ = breaker::guard("ui.start", ui::start);
     0
 }
@@ -121,7 +105,6 @@ fn startup() {
         env!("CARGO_PKG_VERSION")
     );
 
-    // --- resolve the live image ---
     let module = match image::MainModule::current() {
         Some(m) => m,
         None => {

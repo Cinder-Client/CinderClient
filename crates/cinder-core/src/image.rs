@@ -1,26 +1,17 @@
-//! Access to the live Phoenix image we are injected into.
-//!
-//! We hand `cinder-locator` a [`Backing::Mapped`] view over the main module's
-//! address range. Only bytes inside committed sections (and the headers) are
-//! ever dereferenced by the locator engine, which stays within the mapped
-//! image.
+//! the live phoenix image, handed to cinder-locator as a mapped view
 
 use cinder_locator::pe::Backing;
 use cinder_locator::Pe;
 use std::ptr;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
-/// The loaded main module (Phoenix's `Discord.exe`): base pointer and
-/// `SizeOfImage`.
 pub struct MainModule {
     pub base: *const u8,
     pub size: usize,
 }
 
 impl MainModule {
-    /// Resolve the process's primary module.
     pub fn current() -> Option<MainModule> {
-        // GetModuleHandleW(NULL) returns the base of the process image.
         let base = unsafe { GetModuleHandleW(ptr::null()) } as *const u8;
         if base.is_null() {
             return None;
@@ -29,28 +20,22 @@ impl MainModule {
         Some(MainModule { base, size })
     }
 
-    /// A byte slice spanning the whole mapped image.
-    ///
     /// # Safety
-    /// The loader maps `[base, base+SizeOfImage)` as one committed region for
-    /// the lifetime of the process; the locator only reads inside sections.
+    /// the loader maps base..base+SizeOfImage for the whole process lifetime
     pub unsafe fn bytes<'a>(&self) -> &'a [u8] {
         std::slice::from_raw_parts(self.base, self.size)
     }
 
     pub fn parse(&self) -> Result<Pe<'static>, cinder_locator::LocatorError> {
-        // SAFETY: see `bytes`.
         let data = unsafe { self.bytes() };
         Pe::parse(data, Backing::Mapped)
     }
 }
 
-/// Overwrite bytes in a read-only part of the image (e.g. `.rdata`), then
-/// restore the page protection.
+/// writes into a read-only part of the image (.rdata) and puts the protection back
 ///
 /// # Safety
-/// `addr..addr + bytes.len()` must lie inside the main module, and nothing may
-/// be relying on the old bytes concurrently (call before Phoenix's code runs).
+/// range inside the main module and nothing using the old bytes (before phoenix code runs)
 pub unsafe fn write_readonly(addr: usize, bytes: &[u8]) -> Result<(), String> {
     use windows_sys::Win32::System::Memory::{
         VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, PAGE_WRITECOPY,
@@ -71,12 +56,10 @@ pub unsafe fn write_readonly(addr: usize, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Overwrite code at `module_base + rva`, keeping the page executable
-/// throughout, then flush the instruction cache.
+/// writes code and flushes the icache, page stays executable the whole time
 ///
 /// # Safety
-/// The range must lie inside the main module's code, and no thread may be
-/// executing it (call before Phoenix's code runs).
+/// range inside the module's code and no thread running it
 pub unsafe fn write_code(module_base: usize, rva: u32, bytes: &[u8]) -> Result<(), String> {
     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
     use windows_sys::Win32::System::Memory::{
@@ -99,9 +82,7 @@ pub unsafe fn write_code(module_base: usize, rva: u32, bytes: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Reserve and commit `size` read-write bytes at the first free spot past
-/// `module_end` within `limit`, so that code in the module can reach it with
-/// a 32-bit displacement.
+/// rw memory within `limit` past the module so its code can reach it with a 32-bit displacement
 pub fn alloc_near(module_end: usize, size: usize, limit: usize) -> Option<usize> {
     use windows_sys::Win32::System::Memory::{
         VirtualAlloc, VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_FREE, MEM_RESERVE,
@@ -140,10 +121,8 @@ pub fn alloc_near(module_end: usize, size: usize, limit: usize) -> Option<usize>
     None
 }
 
-/// Make memory from [`alloc_near`] read-only.
-///
 /// # Safety
-/// `addr..addr + size` must be memory Cinder allocated.
+/// memory from alloc_near
 pub unsafe fn protect_readonly(addr: usize, size: usize) {
     use windows_sys::Win32::System::Memory::{
         VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READONLY,
@@ -157,10 +136,8 @@ pub unsafe fn protect_readonly(addr: usize, size: usize) {
     );
 }
 
-/// Read `SizeOfImage` straight from the in-memory PE headers.
-///
 /// # Safety
-/// `base` must point at a mapped PE image (the headers page is always mapped).
+/// `base` points at a mapped pe image
 unsafe fn size_of_image(base: *const u8) -> Option<usize> {
     if base.read() != b'M' || base.add(1).read() != b'Z' {
         return None;

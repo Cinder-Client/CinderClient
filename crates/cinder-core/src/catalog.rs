@@ -1,14 +1,10 @@
-//! Finds installed themes and plugins.
+//! finds installed themes and plugins
 //!
-//! **Themes** are `themes\<id>.json`. The format mirrors one entry of the theme
-//! list Phoenix itself embeds (from its `mana-gpui-tokens` crate): colour
-//! tokens such as `background-base-lowest` mapped to `#rrggbb` / `#rrggbbaa`.
-//! A Cinder theme lists only the tokens it changes.
+//! themes: themes\<id>.json, same shape as one entry of phoenix's own theme list
+//! (mana-gpui-tokens): token -> #rrggbb / #rrggbbaa, only the ones it changes
+//! plugins: plugins\<id>\plugin.json + the wasm
 //!
-//! **Plugins** are folders, `plugins\<id>\plugin.json` (+ the plugin's code).
-//!
-//! A broken file is still listed, with its problems, so the user can see why it
-//! does nothing instead of wondering where it went.
+//! broken files still get listed with their problems so it's clear why they do nothing
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -16,24 +12,20 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-// ---------------------------------------------------------------- themes ---
+// themes
 
 #[derive(Debug, Clone)]
 pub struct ThemeEntry {
-    /// File stem, or `builtin:<id>`; what `Settings::active_theme` stores.
+    /// file stem or builtin:<id>, what active_theme stores
     pub id: String,
     pub name: String,
     pub author: Option<String>,
     pub description: Option<String>,
-    /// `"dark"` or `"light"`: which of Discord's base themes it changes.
     pub mode: Option<String>,
-    /// Number of valid explicit colour overrides.
     pub colors: usize,
-    /// It has a palette (tint/accent), so it recolours everything.
+    /// has a palette (tint/accent) so it recolours everything
     pub palette: bool,
-    /// Ships with Cinder.
     pub builtin: bool,
-    /// The palette's tint and accent, for a preview swatch.
     pub swatch: Vec<String>,
     pub problems: Vec<String>,
 }
@@ -56,7 +48,6 @@ pub struct PaletteFile {
     pub strength: Option<f32>,
 }
 
-/// Everything needed to apply a theme.
 pub struct ThemeSource {
     pub mode: Option<String>,
     pub palette: Option<PaletteFile>,
@@ -73,7 +64,6 @@ pub fn read_theme_source(bytes: &[u8]) -> Result<ThemeSource, String> {
     })
 }
 
-/// The themes that ship with Cinder, in display order.
 pub fn builtin_themes() -> Vec<ThemeEntry> {
     crate::themes::builtin::BUILTINS
         .iter()
@@ -183,7 +173,6 @@ pub fn parse_theme(id: &str, bytes: &[u8]) -> ThemeEntry {
     }
     entry
 }
-/// `#rrggbb` or `#rrggbbaa`, as Phoenix's own theme JSON uses.
 pub fn is_valid_color(s: &str) -> bool {
     let Some(hex) = s.strip_prefix('#') else {
         return false;
@@ -191,7 +180,6 @@ pub fn is_valid_color(s: &str) -> bool {
     matches!(hex.len(), 6 | 8) && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// Token names are lowercase kebab-case (`background-base-lowest`).
 fn is_valid_token(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with('-')
@@ -200,8 +188,7 @@ fn is_valid_token(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
-/// An example theme: a palette (which recolours everything) plus explicit
-/// overrides for two tokens. Token names are Phoenix's own.
+/// example: a palette plus two explicit token overrides
 pub const EXAMPLE_THEME: &str = r##"{
   "name": "My theme (example)",
   "author": "You",
@@ -218,7 +205,6 @@ pub const EXAMPLE_THEME: &str = r##"{
   }
 }
 "##;
-/// Write `example.json` into `dir` unless it already exists. Returns its path.
 pub fn write_example_theme(dir: &Path) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
     let path = dir.join("example.json");
@@ -228,26 +214,21 @@ pub fn write_example_theme(dir: &Path) -> io::Result<PathBuf> {
     Ok(path)
 }
 
-// --------------------------------------------------------------- plugins ---
+// plugins
 
-/// The plugin interface version Cinder runs (`cinder:plugin@0.1.0`).
+/// plugin api version (cinder:plugin@0.1.0)
 pub const PLUGIN_API: &str = "0.1";
 
 #[derive(Debug, Clone)]
 pub struct PluginEntry {
-    /// Folder name; what `Settings::enabled_plugins` stores.
     pub id: String,
     pub name: String,
     pub version: Option<String>,
     pub author: Option<String>,
     pub description: Option<String>,
-    /// The component to run (`main` in plugin.json, default `plugin.wasm`).
     pub main: PathBuf,
-    /// Permissions the plugin asks for; the user grants them one by one.
     pub permissions: Vec<String>,
-    /// Events the plugin wants (`*` for all).
     pub events: Vec<String>,
-    /// Why it can't run, if it can't.
     pub problems: Vec<String>,
 }
 
@@ -258,7 +239,6 @@ struct PluginManifest {
     author: Option<String>,
     description: Option<String>,
     main: Option<String>,
-    /// The plugin interface version it was built for, e.g. "0.1".
     api: Option<String>,
     #[serde(default)]
     permissions: Vec<String>,
@@ -282,7 +262,7 @@ pub fn scan_plugins(dir: &Path) -> Vec<PluginEntry> {
     out
 }
 
-/// A plugin id is its folder name; it also names its storage file.
+/// folder name, also names its storage file
 pub fn valid_plugin_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
@@ -342,7 +322,7 @@ pub fn read_plugin(id: &str, folder: &Path) -> PluginEntry {
             "plugin.json doesn't say which plugin API it uses (\"api\": \"{PLUGIN_API}\")"
         )),
     }
-    // The component must be a file inside the plugin's own folder.
+    // the wasm has to sit inside the plugin's own folder
     let main = m.main.unwrap_or_else(|| "plugin.wasm".into());
     let inside = Path::new(&main)
         .components()
@@ -359,8 +339,6 @@ pub fn read_plugin(id: &str, folder: &Path) -> PluginEntry {
     }
     entry
 }
-
-// ---------------------------------------------------------------- shared ---
 
 fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
     let Ok(rd) = fs::read_dir(dir) else {

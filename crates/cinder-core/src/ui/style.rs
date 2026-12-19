@@ -1,12 +1,11 @@
-//! Visual style: colours taken from Phoenix's own theme tokens, as the active
-//! Cinder theme changed them, so Cinder's pages look like part of Discord.
+//! colours come from phoenix's theme tokens (after the cinder theme changed them)
+//! so the pages look like part of discord
 
 use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
-// Phoenix Dark theme token values (from its embedded mana theme JSON): what
-// the colours are until a Cinder theme changes Discord's (see `refresh`).
+// phoenix dark token values, used until a theme changes them
 const DEFAULTS: [(&str, Color32); 8] = [
     ("app-frame-background", Color32::from_rgb(0x25, 0x26, 0x2a)),
     (
@@ -29,7 +28,6 @@ const BRAND_I: usize = 5;
 const TEXT_I: usize = 6;
 const TEXT_MUTED_I: usize = 7;
 
-/// The colours in use, as RGBA, in [`DEFAULTS`] order.
 static COLORS: [AtomicU32; 8] = {
     let mut a = [const { AtomicU32::new(0) }; 8];
     let mut i = 0;
@@ -40,7 +38,6 @@ static COLORS: [AtomicU32; 8] = {
     }
     a
 };
-/// The theme generation [`COLORS`] were read at (`u64::MAX`: never).
 static SEEN: AtomicU64 = AtomicU64::new(u64::MAX);
 
 fn color(i: usize) -> Color32 {
@@ -54,7 +51,6 @@ pub fn frame_bg() -> Color32 {
 pub fn sidebar() -> Color32 {
     color(SIDEBAR_I)
 }
-/// The page background (Discord's `background-base-lower`).
 pub fn content() -> Color32 {
     color(CONTENT_I)
 }
@@ -74,9 +70,7 @@ pub fn text_muted() -> Color32 {
     color(TEXT_MUTED_I)
 }
 
-/// Take Discord's colours as the active theme left them, and return the
-/// theme generation they're from: each egui context re-applies [`apply`]
-/// when it changes.
+/// grabs discord's current colours, returns the theme generation so each egui ctx can re-apply
 pub fn refresh() -> u64 {
     let generation = crate::themes::generation();
     if SEEN.load(Ordering::Relaxed) != generation {
@@ -94,7 +88,6 @@ pub fn refresh() -> u64 {
     generation
 }
 
-/// `a` moved `t` of the way to `b`.
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
@@ -104,10 +97,8 @@ pub const WARN: Color32 = Color32::from_rgb(0xf0, 0xb2, 0x32);
 pub const DANGER: Color32 = Color32::from_rgb(0xf2, 0x3f, 0x43);
 pub const OK: Color32 = Color32::from_rgb(0x23, 0xa5, 0x59);
 
-/// Fonts from Windows' own font folder for what egui's built-in fonts lack,
-/// which Discord names often have: symbols (`︱`, `・`, `★`), emoji (in one
-/// colour), Chinese and Japanese, and Korean. Read once; missing ones are
-/// skipped.
+/// windows fonts for stuff egui's fonts lack but discord names use a lot:
+/// symbols, emoji (one colour), cjk. missing ones get skipped
 fn fallback_fonts() -> &'static [(String, Arc<egui::FontData>)] {
     const FILES: [&str; 4] = ["seguisym.ttf", "seguiemj.ttf", "msyh.ttc", "malgun.ttf"];
     static FONTS: OnceLock<Vec<(String, Arc<egui::FontData>)>> = OnceLock::new();
@@ -129,16 +120,12 @@ fn fallback_fonts() -> &'static [(String, Arc<egui::FontData>)] {
     })
 }
 
-/// The font families for semibold and bold text (Segoe UI's, when Windows
-/// has them; otherwise the regular font).
 pub const SEMIBOLD: &str = "cinder-semibold";
 pub const BOLD: &str = "cinder-bold";
 
-/// A font loaded from Windows' font folder: its name and data.
 type Font = (String, Arc<egui::FontData>);
 
-/// Segoe UI, Windows' own interface font, in its regular, semibold and bold
-/// weights: (font name, data) for each that loads.
+/// segoe ui regular / semibold / bold, whichever load
 fn segoe_fonts() -> &'static [Option<Font>; 3] {
     const FILES: [&str; 3] = ["segoeui.ttf", "seguisb.ttf", "segoeuib.ttf"];
     static FONTS: OnceLock<[Option<Font>; 3]> = OnceLock::new();
@@ -149,12 +136,14 @@ fn segoe_fonts() -> &'static [Option<Font>; 3] {
             .join("Fonts");
         FILES.map(|f| {
             let bytes = std::fs::read(dir.join(f)).ok()?;
-            Some((format!("windows-{f}"), Arc::new(egui::FontData::from_owned(bytes))))
+            Some((
+                format!("windows-{f}"),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            ))
         })
     })
 }
 
-/// Add Segoe UI and [`fallback_fonts`] to `ctx`, once.
 fn install_fonts(ctx: &egui::Context) {
     let done = egui::Id::new("cinder-fallback-fonts");
     if ctx.data(|d| d.get_temp::<bool>(done)).unwrap_or(false) {
@@ -260,7 +249,6 @@ mod font_tests {
     #[test]
     fn windows_fallback_fonts_load() {
         let fonts = super::fallback_fonts();
-        // Every Windows 10/11 has Segoe UI Symbol.
         assert!(
             fonts.iter().any(|(n, _)| n == "windows-seguisym.ttf"),
             "{:?}",

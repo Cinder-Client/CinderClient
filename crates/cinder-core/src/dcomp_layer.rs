@@ -1,24 +1,19 @@
-//! Cinder's layer in Discord's DirectComposition tree.
+//! cinder's layer in discord's dcomp tree
 //!
-//! Discord's window shows one DirectComposition surface, as the content of a
-//! visual. Cinder adds a child visual of its own to that visual: children
-//! draw over their parent's content. The child's content is a swap chain on
-//! Cinder's own Direct3D device ([`crate::egui_d3d::SwapTarget`]), so Cinder
-//! draws on its own thread and never uses Discord's device.
+//! discord's window shows one dcomp surface as a visual's content. i add a child
+//! visual to it (children draw over the parent) whose content is a swap chain on
+//! cinder's own d3d device, so drawing happens on my thread, never discord's device
 //!
-//! Changes to the tree only show once Discord commits them; Cinder makes its
-//! changes right before Discord's own `Commit` (see `overlay`). The swap
-//! chain's frames show without a commit.
-//!
-//! Method slots are from the Windows SDK's `dcomp.h`. Where an interface
-//! overloads a method, MSVC puts the overloads in reverse order, so e.g.
-//! `SetOffsetX(float)` comes after `SetOffsetX(IDCompositionAnimation*)`.
+//! tree changes only show once discord commits, so mine go in right before its
+//! Commit (see overlay). swap chain frames show without a commit
+//! slots from dcomp.h. msvc puts overloads in reverse order, e.g.
+//! SetOffsetX(float) comes after SetOffsetX(IDCompositionAnimation*)
 
 use crate::com::{check, method, out, query, Com, Obj};
 use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Foundation::RECT;
 
-// IDCompositionDevice (v1) and IDCompositionDevice2 (desktop devices).
+// IDCompositionDevice (v1) and IDCompositionDevice2
 pub(crate) const DEV_COMMIT: usize = 3;
 const DEV1_CREATE_VISUAL: usize = 7;
 const DEV2_CREATE_VISUAL: usize = 6;
@@ -42,10 +37,8 @@ struct D2dRect {
     bottom: f32,
 }
 
-/// A new visual on `device` (any DirectComposition device interface).
-///
 /// # Safety
-/// `device` is a live DirectComposition device, used on this thread now.
+/// `device` is a live dcomp device used on this thread
 pub(crate) unsafe fn create_visual(device: Obj) -> Result<Com, String> {
     type CreateVisual = unsafe extern "system" fn(Obj, *mut Obj) -> HRESULT;
     let (dev, slot) = if let Some(d) = query(device, &IID_IDCOMPOSITIONDEVICE2) {
@@ -60,10 +53,8 @@ pub(crate) unsafe fn create_visual(device: Obj) -> Result<Com, String> {
     out(create(dev.0, &mut v), v, "CreateVisual")
 }
 
-/// A new visual on a v1 device, through its own `CreateVisual`.
-///
 /// # Safety
-/// `device` is a live v1 `IDCompositionDevice`.
+/// `device` is a live v1 IDCompositionDevice
 pub(crate) unsafe fn create_visual_v1(device: Obj) -> Result<Com, String> {
     let create: unsafe extern "system" fn(Obj, *mut Obj) -> HRESULT =
         method(device, DEV1_CREATE_VISUAL);
@@ -72,16 +63,16 @@ pub(crate) unsafe fn create_visual_v1(device: Obj) -> Result<Com, String> {
 }
 
 /// # Safety
-/// `visual` is a live visual; `content` a surface or composition swap chain (or null).
+/// `visual` is live, `content` a surface / swap chain / null
 pub(crate) unsafe fn set_content(visual: Obj, content: Obj) -> Result<(), String> {
     let f: unsafe extern "system" fn(Obj, Obj) -> HRESULT = method(visual, VIS_SET_CONTENT);
     check(f(visual, content), "SetContent")
 }
 
-/// Place `visual` at `r`'s top-left (in its parent's pixels), showing only `r`'s size.
+/// top-left at `r` in parent pixels, clipped to r's size
 ///
 /// # Safety
-/// `visual` is a live visual.
+/// `visual` is live
 pub(crate) unsafe fn set_bounds(visual: Obj, r: RECT) -> Result<(), String> {
     let x: unsafe extern "system" fn(Obj, f32) -> HRESULT = method(visual, VIS_SET_OFFSET_X);
     let y: unsafe extern "system" fn(Obj, f32) -> HRESULT = method(visual, VIS_SET_OFFSET_Y);
@@ -98,19 +89,17 @@ pub(crate) unsafe fn set_bounds(visual: Obj, r: RECT) -> Result<(), String> {
     check(clip(visual, &c), "SetClip")
 }
 
-/// Add `child` above all of `parent`'s other children.
-///
 /// # Safety
-/// Both are live visuals of the same device; `child` has no parent.
+/// both live visuals of the same device, `child` has no parent
 pub(crate) unsafe fn add_on_top(parent: Obj, child: Obj) -> Result<(), String> {
     let add: unsafe extern "system" fn(Obj, Obj, i32, Obj) -> HRESULT =
         method(parent, VIS_ADD_VISUAL);
-    // No reference visual and insertAbove = FALSE: in front of every sibling.
+    // no reference visual + insertAbove false = in front of every sibling
     check(add(parent, child, 0, std::ptr::null_mut()), "AddVisual")
 }
 
 /// # Safety
-/// `child` is a child of `parent`.
+/// `child` is a child of `parent`
 pub(crate) unsafe fn remove(parent: Obj, child: Obj) -> Result<(), String> {
     let f: unsafe extern "system" fn(Obj, Obj) -> HRESULT = method(parent, VIS_REMOVE_VISUAL);
     check(f(parent, child), "RemoveVisual")
@@ -159,7 +148,6 @@ mod tests {
         }
     }
 
-    /// Screen pixel as (r, g, b).
     fn screen_pixel(x: i32, y: i32) -> (u8, u8, u8) {
         unsafe {
             let dc = GetDC(std::ptr::null_mut());
@@ -173,10 +161,9 @@ mod tests {
         }
     }
 
-    /// What Cinder does in Discord, in a window of its own: a window showing
-    /// a "Discord" swap chain from one device, with Cinder's visual from a
-    /// second device on top, moved, clipped, then removed. Needs a desktop
-    /// (it shows a small window for about a second).
+    /// same thing cinder does in discord but in its own window: a "discord" swap chain from
+    /// one device, cinder's visual from another on top, moved, clipped, removed
+    /// needs a desktop, shows a small window for ~1s
     #[test]
     #[ignore = "shows a window and reads the screen"]
     fn a_swap_chain_from_another_device_shows_over_the_window() {
@@ -205,7 +192,6 @@ mod tests {
             );
             assert!(!hwnd.is_null());
 
-            // "Discord": its own device, dcomp device, target, root visual and grey content.
             let discord = Gpu::new().unwrap();
             type Create3 = unsafe extern "system" fn(Obj, *const GUID, *mut Obj) -> HRESULT;
             let create3: Create3 = std::mem::transmute(
@@ -257,7 +243,6 @@ mod tests {
                 "the window shows its own content"
             );
 
-            // Cinder: another device, a red swap chain, a child visual at (50,40) clipped to 100×80.
             let cinder = Gpu::new().unwrap();
             let ours = SwapTarget::new(&cinder, 100, 80).unwrap();
             fill(&cinder, &ours, [1.0, 0.0, 0.0, 1.0]);
@@ -292,7 +277,7 @@ mod tests {
                 "outside it: the window"
             );
 
-            // A new frame shows without a commit.
+            // new frame shows without a commit
             fill(&cinder, &ours, [0.0, 0.0, 1.0, 1.0]);
             pump(300);
             assert_eq!(

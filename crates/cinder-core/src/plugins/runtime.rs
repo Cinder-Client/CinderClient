@@ -1,15 +1,11 @@
-//! Running one plugin: a WebAssembly component in a wasmtime store of its own.
+//! runs one plugin: a wasm component in its own wasmtime store
 //!
-//! - **Sandbox.** The component gets the `cinder:plugin/host` interface and
-//!   WASI with nothing behind it: no files, no environment, no network
-//!   (language runtimes such as JavaScript's need WASI to start at all).
-//!   Its stdout and stderr go to Cinder's log.
-//! - **Limits.** Memory is capped per plugin, and every call into it has a
-//!   time budget (wasmtime's epoch interruption): a plugin stuck in a loop is
-//!   stopped instead of hanging Cinder's plugin thread.
-//! - **Failures** (a trap, running out of time, a bad component) come back as
-//!   errors; the caller stops the plugin. Nothing in a plugin can reach
-//!   Discord's own threads.
+//! sandbox: only the cinder host interface + empty wasi (no files, env or network,
+//! js-style runtimes just need wasi to boot). stdout/stderr go to the log
+//! limits: memory cap + a time budget per call (epoch interruption) so a stuck loop
+//! gets killed instead of hanging the plugin thread
+//! failures come back as errors and the caller stops the plugin. nothing in a
+//! plugin can reach discord's threads
 
 use super::storage::Storage;
 use crate::catalog::PluginEntry;
@@ -28,24 +24,19 @@ wasmtime::component::bindgen!({
 
 pub use cinder::plugin::host::Level;
 
-/// How often the time budgets are checked.
 const TICK: Duration = Duration::from_millis(10);
-/// Time budgets: setting up and `start` (language runtimes start slowly),
-/// each event or timer, and `stop`.
+/// time budgets: setup + start (runtimes boot slow), each event/timer, stop
 pub const START_BUDGET: Duration = Duration::from_secs(5);
 pub const CALL_BUDGET: Duration = Duration::from_millis(250);
 pub const STOP_BUDGET: Duration = Duration::from_secs(1);
-/// Memory a plugin may use.
 const MAX_MEMORY: usize = 128 << 20;
 const MIN_TIMER: Duration = Duration::from_millis(50);
 const MAX_TIMERS: usize = 32;
-/// Log lines a plugin may write per minute; the rest are counted, not written.
+/// over this per minute gets counted, not written
 const LOG_LINES_PER_MINUTE: u32 = 120;
 const MAX_LOG_LINE: usize = 2000;
-/// stdout/stderr kept between calls; more is dropped.
 const OUTPUT_CAPACITY: usize = 64 * 1024;
 
-/// Where a plugin's log lines go: Cinder's log, or a test's collector.
 pub type LogSink = Arc<dyn Fn(&str, Level, &str) + Send + Sync>;
 
 pub fn log_to_cinder() -> LogSink {
@@ -57,7 +48,6 @@ pub fn log_to_cinder() -> LogSink {
     })
 }
 
-/// The engine and linker all plugins share.
 pub struct Runtime {
     engine: Engine,
     linker: Linker<State>,
@@ -79,7 +69,7 @@ impl Runtime {
         Ok(Runtime { engine, linker })
     }
 
-    /// Compile and instantiate a plugin (its `start` isn't called yet).
+    /// compile + instantiate, start isn't called yet
     pub fn load(
         &self,
         entry: &PluginEntry,
@@ -139,13 +129,11 @@ impl Runtime {
     }
 }
 
-/// Ticks of [`TICK`] in `d`.
 fn ticks(d: Duration) -> u64 {
     (d.as_millis() / TICK.as_millis()).max(1) as u64
 }
 
-/// One thread for every engine, advancing its epoch each [`TICK`]. (One
-/// engine per process in practice; tests make more.)
+/// one thread per engine bumping its epoch every tick (tests make more than one engine)
 fn start_ticker(engine: &Engine) {
     static TICKER: OnceLock<std::sync::Mutex<Vec<wasmtime::EngineWeak>>> = OnceLock::new();
     let mut first = false;
@@ -174,7 +162,6 @@ fn start_ticker(engine: &Engine) {
     }
 }
 
-/// A plugin error for people: running out of time says so.
 fn describe(e: &wasmtime::Error, budget: Duration) -> String {
     if e.downcast_ref::<Trap>() == Some(&Trap::Interrupt) {
         format!("it took longer than {} ms", budget.as_millis())
@@ -183,7 +170,6 @@ fn describe(e: &wasmtime::Error, budget: Duration) -> String {
     }
 }
 
-/// A plugin, instantiated.
 pub struct Loaded {
     store: Store<State>,
     bindings: Plugin,
@@ -225,12 +211,10 @@ impl Loaded {
         self.store.data().storage.get(key)
     }
 
-    /// When the next timer is due.
     pub fn next_timer(&self) -> Option<Instant> {
         self.store.data().timers.values().map(|t| t.due).min()
     }
 
-    /// Timers due at `now`, in order; repeating ones are rescheduled.
     pub fn take_due(&mut self, now: Instant) -> Vec<u32> {
         let timers = &mut self.store.data_mut().timers;
         let mut due: Vec<(Instant, u32)> = timers
@@ -243,7 +227,7 @@ impl Loaded {
             match timers.get(id).and_then(|t| t.every) {
                 Some(every) => {
                     if let Some(t) = timers.get_mut(id) {
-                        // Skip what was missed rather than firing in a burst.
+                        // skip missed ticks instead of firing a burst
                         t.due = (t.due + every).max(now + MIN_TIMER.min(every));
                     }
                 }
@@ -261,7 +245,6 @@ struct Timer {
     every: Option<Duration>,
 }
 
-/// A plugin's store data: its sandbox and what Cinder gave it.
 pub struct State {
     id: String,
     wasi: WasiCtx,
@@ -271,7 +254,6 @@ pub struct State {
     granted: BTreeSet<String>,
     timers: BTreeMap<u32, Timer>,
     sink: LogSink,
-    /// Rate limit: (window start, lines written, lines dropped).
     log_window: (Instant, u32, u32),
     stdout: Output,
     stderr: Output,
@@ -310,8 +292,7 @@ impl State {
         (self.sink)(&self.id, level, &line);
     }
 
-    /// Write what the plugin printed to stdout/stderr to the log, a line at
-    /// a time (an unfinished line waits for the rest).
+    /// complete lines go to the log, an unfinished one waits
     fn flush_output(&mut self) {
         for (pipe, level) in [
             (self.stdout.clone(), Level::Info),
@@ -326,12 +307,10 @@ impl State {
     }
 }
 
-/// A plugin's stdout or stderr: kept until Cinder writes it to the log.
 #[derive(Clone, Default)]
 struct Output(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl Output {
-    /// The complete lines written so far.
     fn take_lines(&self) -> Vec<String> {
         let Ok(mut buf) = self.0.lock() else {
             return Vec::new();
@@ -369,7 +348,7 @@ impl tokio::io::AsyncWrite for Output {
             let room = OUTPUT_CAPACITY.saturating_sub(buf.len());
             buf.extend_from_slice(&data[..data.len().min(room)]);
         }
-        // Accepted even when full: a chatty plugin loses output, not its stdout.
+        // accept even when full, a chatty plugin loses output not its stdout
         std::task::Poll::Ready(Ok(data.len()))
     }
 

@@ -1,9 +1,5 @@
-//! Suspend/resume every other thread in this process while a hook is written.
-//!
-//! RAII: [`ThreadFreeze::all_other_threads`] suspends every thread except the
-//! caller; dropping it resumes them. Keep the frozen window tiny and never
-//! allocate, log, or take a lock inside it — a suspended thread may hold that
-//! lock.
+//! suspend every other thread while a hook gets written, resumes on drop
+//! keep the frozen part tiny: no alloc, no logging, no locks (a suspended thread might hold one)
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -18,7 +14,7 @@ pub struct ThreadFreeze {
     handles: Vec<HANDLE>,
 }
 
-/// Spare room for threads that start between counting and suspending.
+/// room for threads that start between counting and suspending
 const SPARE_SLOTS: usize = 64;
 
 impl ThreadFreeze {
@@ -33,10 +29,8 @@ impl ThreadFreeze {
             };
         }
 
-        // Allocate *before* suspending anything: once one thread is suspended,
-        // it may hold the heap lock, and growing the Vec would then wait on it
-        // forever (a hang of the whole app). The snapshot is fixed, so counting
-        // first gives the exact need; the spare slots are belt and braces.
+        // allocate before suspending anything. a suspended thread can hold the heap
+        // lock and then growing the vec hangs the whole app
         let mine = for_each_thread(
             snap,
             |e| e.th32OwnerProcessID == pid && e.th32ThreadID != me,
@@ -61,7 +55,6 @@ impl ThreadFreeze {
                 if h.is_null() {
                     return;
                 }
-                // SuspendThread returns the previous suspend count; -1 on error.
                 if unsafe { SuspendThread(h) } != u32::MAX {
                     handles.push(h); // within capacity: no allocation
                 } else {
@@ -73,12 +66,9 @@ impl ThreadFreeze {
         ThreadFreeze { handles }
     }
 
-    /// Is a frozen thread about to run an instruction in `lo..hi`? Patching
-    /// code there would make it resume in the middle of the new bytes. A
-    /// thread whose position can't be read counts as inside. Doesn't allocate.
+    /// is a frozen thread about to run something in `lo..hi`. unreadable counts as inside
     pub fn any_in(&self, lo: usize, hi: usize) -> bool {
         use windows_sys::Win32::System::Diagnostics::Debug::{GetThreadContext, CONTEXT};
-        /// CONTEXT_CONTROL for x64 (CONTEXT_AMD64 | 0x1): rip, rsp and friends.
         const CONTEXT_CONTROL: u32 = 0x0010_0001;
         self.handles.iter().any(|&h| {
             let mut ctx: CONTEXT = unsafe { std::mem::zeroed() };
@@ -91,8 +81,6 @@ impl ThreadFreeze {
     }
 }
 
-/// Walk a thread snapshot, calling `f` for entries `keep` accepts. Returns how
-/// many were accepted. Doesn't allocate.
 fn for_each_thread(
     snap: HANDLE,
     keep: impl Fn(&THREADENTRY32) -> bool,
@@ -123,11 +111,9 @@ impl Drop for ThreadFreeze {
     }
 }
 
-/// Turn on `hooks` (detour, address it patches), all or nothing, with every
-/// other thread suspended outside the bytes being replaced: for code Discord
-/// may be running right now. Tries for about a tenth of a second.
+/// turns `hooks` on all or nothing, waiting until no thread is inside the patched bytes
+/// gives up after ~100ms
 pub fn enable_when_clear(hooks: &[(&retour::RawDetour, usize)]) -> Result<(), String> {
-    /// More than any detour writes.
     const PATCH: usize = 16;
     for _ in 0..50 {
         let freeze = ThreadFreeze::all_other_threads();

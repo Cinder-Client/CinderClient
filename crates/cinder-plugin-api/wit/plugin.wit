@@ -1,74 +1,61 @@
-/// The interface between Cinder and its plugins.
+/// interface between cinder and its plugins
 ///
-/// A plugin is a WebAssembly component that targets the `plugin` world below.
-/// It can be written in any language that builds components: TypeScript or
-/// JavaScript (with `jco componentize`), Rust (with `wit-bindgen`), and others.
+/// a plugin is a wasm component targeting the `plugin` world below, any language that
+/// builds components works (js/ts with jco componentize, rust with wit-bindgen...)
 ///
-/// Plugins run sandboxed: they get what this file offers and nothing more.
-/// WASI is there because language runtimes expect it, but with no files, no
-/// environment, and no network. Anything sensitive will need a permission that
-/// the plugin declares in its `plugin.json` and the user grants.
+/// sandboxed: only what this file offers. wasi is there because runtimes expect it but
+/// with no files, env or network. anything sensitive needs a permission declared in
+/// plugin.json and granted in settings
 package cinder:plugin@0.1.0;
 
-/// What Cinder offers every plugin.
+/// what every plugin gets
 interface host {
     enum level { debug, info, warn, error }
 
-    /// Write a line to Cinder's log, under this plugin's name.
+    /// a log line under the plugin's name
     log: func(level: level, message: string);
 
-    /// This plugin's own storage: small text values that survive restarts.
-    /// Keys up to 256 bytes, values up to 64 KiB, 1 MiB in all.
+    /// own storage, small text values that survive restarts
+    /// keys up to 256 bytes, values up to 64 KiB, 1 MiB total
     storage-get: func(key: string) -> option<string>;
     storage-set: func(key: string, value: string) -> result<_, string>;
     storage-delete: func(key: string);
     storage-keys: func() -> list<string>;
 
-    /// Ask for `on-timer(id)` in `delay-ms` milliseconds (at least 50), and
-    /// then every `delay-ms` if `repeat`. Setting an id again replaces it. Up
-    /// to 32 timers.
+    /// on-timer(id) after `delay-ms` (min 50), then every `delay-ms` if `repeat`
+    /// same id again replaces it, max 32 timers
     set-timer: func(id: u32, delay-ms: u32, repeat: bool) -> result<_, string>;
     clear-timer: func(id: u32);
 
-    /// Milliseconds since the Unix epoch.
+    /// ms since the unix epoch
     now-ms: func() -> u64;
 
-    /// Whether the user granted this plugin `permission` (it must also be
-    /// listed under "permissions" in plugin.json).
+    /// granted in settings (also has to be listed under "permissions" in plugin.json)
     has-permission: func(permission: string) -> bool;
 }
 
-/// Changing what Discord does. Each change ends when the plugin stops
-/// (switched off, failed, or Discord closing).
+/// changing what discord does. each change ends when the plugin stops (switched off,
+/// failed, or discord closing)
 interface discord {
-    /// Stop (`true`) or resume (`false`) telling others you're typing:
-    /// Discord no longer sends "… is typing" for you. Fails if Cinder can't
-    /// find where this version of Discord does that.
+    /// true = stop sending the typing indicator, false = back to normal
+    /// fails if this discord build's typing code can't be found
     hide-typing: func(hidden: bool) -> result<_, string>;
 
-    /// List (`true`) or stop listing (`false`) the channels you aren't
-    /// allowed to view. Their messages stay out of reach: Discord's servers
-    /// refuse them. Fails if Cinder can't find where this version of Discord
-    /// checks that permission.
+    /// true = list channels the account can't view (messages stay out of reach, the servers
+    /// refuse them). fails if the permission check can't be found
     show-hidden-channels: func(show: bool) -> result<_, string>;
 
-    /// Keep (`true`) or stop keeping (`false`) a log of deleted and edited
-    /// messages, which the user sees in Cinder's Plugins page. Messages are
-    /// remembered only while this is on; whether the log is saved to disk is
-    /// the user's choice there. Fails if Cinder can't find where this version
-    /// of Discord handles message events.
+    /// true = keep a log of deleted + edited messages (shown on the plugins page). messages
+    /// are only remembered while on, saving to disk is a setting there. fails if the message
+    /// event handling can't be found
     log-messages: func(on: bool) -> result<_, string>;
 
-    /// Give files you send random names (`true`), or keep their names
-    /// (`false`): letters and digits, same length, extension kept. Fails if
-    /// Cinder can't find where this version of Discord writes out a message's
-    /// attachments.
+    /// true = random names for uploaded files (letters/digits, same length, extension kept)
+    /// fails if the attachment writer can't be found
     anonymise-uploads: func(on: bool) -> result<_, string>;
 
-    /// Show (`true`) or hide (`false`) a "Read All" button under the Discord
-    /// logo in the server list, which marks every server read (as each
-    /// server's own "Mark As Read" does). Fails if Cinder can't find where
-    /// this version of Discord marks servers read.
+    /// true = show a read all button in the top bar next to back/forward that marks every
+    /// server read (like each server's "Mark As Read"). fails if that code can't be found
     read-all-button: func(show: bool) -> result<_, string>;
 }
 
@@ -76,17 +63,14 @@ world plugin {
     import host;
     import discord;
 
-    /// The plugin was switched on (or Discord started with it on). An error
-    /// stops it, and the message is shown to the user.
+    /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
 
-    /// Something the plugin listed under "events" in plugin.json happened.
-    /// `data` is JSON.
+    /// something listed under "events" in plugin.json happened, `data` is json
     export on-event: func(name: string, data: string);
 
-    /// A timer from `set-timer` is due.
     export on-timer: func(id: u32);
 
-    /// The plugin is being switched off, or Discord is closing.
+    /// switched off or discord closing
     export stop: func();
 }

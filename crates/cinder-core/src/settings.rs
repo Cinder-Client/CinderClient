@@ -1,6 +1,5 @@
-//! User settings (`%LocalAppData%\Cinder\settings.json`): which plugins are on
-//! and which theme is active. Written atomically (temp file + rename), so a
-//! crash mid-save can't leave a half-written file behind.
+//! settings.json in %LocalAppData%\Cinder: plugins on, theme, toggles
+//! saved through a temp file + rename so a crash can't leave half a file
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -11,30 +10,22 @@ use std::path::Path;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Ids (folder names) of plugins the user switched on.
     pub enabled_plugins: BTreeSet<String>,
-    /// Permissions the user granted each plugin (by id). A plugin only has
-    /// one if it also asks for it in its plugin.json.
+    /// granted permissions per plugin id. only counts if plugin.json asks for it too
     pub plugin_permissions: BTreeMap<String, BTreeSet<String>>,
-    /// Id (file stem) of the active theme; `None` = Discord's own colours.
+    /// theme file stem, None = discord's own colours
     pub active_theme: Option<String>,
-    /// Add a "Cinder" section (Plugins, Themes) to Discord's settings sidebar.
-    /// On unless the user turns it off; it turns itself off if Discord didn't
-    /// close normally while it was on. (The name is from when it was new.)
+    /// cinder section in discord's settings sidebar. on by default, turns itself
+    /// off if discord didn't close cleanly with it on (name is from when it was new)
     pub experimental_sidebar: bool,
-    /// Show Cinder's pages inside Discord's settings (instead of in Cinder's
-    /// own window). On unless the user turns it off; same safety switch.
+    /// cinder pages inside discord's settings instead of the separate window. same safety switch
     pub experimental_overlay: bool,
-    /// Keep the message log (deleted and edited messages) on disk, so it
-    /// survives Discord closing. Off: it lives only in memory.
+    /// keep the message log on disk across restarts, off = memory only
     pub message_log_on_disk: bool,
-    /// Let Discord remove deleted messages from the chat, instead of keeping
-    /// them there in red.
+    /// let discord drop deleted messages instead of keeping them in red
     pub message_log_hide_in_chat: bool,
-    /// The composer's toggle switched file-name anonymising off for now
-    /// (while the plugin stays on).
+    /// composer toggle paused anonymising (plugin stays on)
     pub anonymise_paused: bool,
-    /// The welcome tour was finished or skipped (it shows the first time).
     pub tutorial_seen: bool,
 }
 
@@ -55,7 +46,6 @@ impl Default for Settings {
 }
 
 impl Settings {
-    /// Load from the default location; defaults if missing or unreadable.
     pub fn load() -> Settings {
         match crate::paths::settings_file() {
             Some(p) => Settings::load_from(&p),
@@ -69,8 +59,7 @@ impl Settings {
         self.save_to(&p)
     }
 
-    /// A broken file is kept as `settings.json.bad` (so the user's edits aren't
-    /// silently lost when we next save) and defaults are used.
+    /// a broken file gets kept as settings.json.bad so edits aren't lost on the next save
     pub fn load_from(path: &Path) -> Settings {
         let bytes = match fs::read(path) {
             Ok(b) => b,
@@ -96,7 +85,6 @@ impl Settings {
         let json = serde_json::to_vec_pretty(self).map_err(io::Error::other)?;
         let tmp = path.with_extension("json.tmp");
         fs::write(&tmp, json)?;
-        // std's rename replaces an existing file on Windows (MoveFileEx REPLACE_EXISTING).
         fs::rename(&tmp, path)
     }
 }

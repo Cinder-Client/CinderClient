@@ -1,23 +1,18 @@
-//! Discord's desktop settings sidebar.
+//! discord's desktop settings sidebar
 //!
-//! The sidebar is drawn from a compiled table of sections, not from the
-//! settings tree in `sidebar.rs` (the tree only feeds the settings search).
-//! Each 0x40-byte entry is `(flag u64, i18n key &str, English text &str,
-//! key hash u64, pages &[u8])`. A page is one of the client's compiled
-//! settings pages: its label, icon and content are chosen by matching on it.
+//! the sidebar is drawn from a compiled section table, not the settings tree
+//! (that only feeds search). each 0x40 entry is (flag u64, i18n key &str,
+//! english &str, key hash u64, pages &[u8])
 //!
-//! We give the function that draws the sidebar a copy of the table with a
-//! Cinder section added before the last section ("Other"). Three things in
-//! that function name the table, and all three must be found exactly:
-//! - `lea r, [table]`, once or more: repointed at the copy.
-//! - `cmp r, N*0x40`, the loop bound: raised by one entry.
-//! - `cmp r, N-1`, just before `lea r, [table + (N-1)*0x40]`: the index of
-//!   "Other". Log Out goes under that header without drawing it again when
-//!   "Other" was the last section drawn, so it moves up by one with ours in
-//!   front. The `lea` of that entry itself stays: the bytes are the same.
+//! the drawing fn gets a copy with a cinder section before the last one ("Other").
+//! three things in it name the table and all three must be found exactly:
+//! - lea r,[table] (once or more): repointed at the copy
+//! - cmp r,N*0x40, the loop bound: +1 entry
+//! - cmp r,N-1 right before lea r,[table+(N-1)*0x40]: index of "Other". log out
+//!   skips redrawing that header when "Other" was the last one drawn, so it moves
+//!   up one. the lea itself stays, the bytes are the same
 //!
-//! Other users of the table (choosing which page settings open on) keep the
-//! original, so they never see Cinder's section.
+//! other users of the table (which page settings open on) keep the original
 
 use crate::{image, paths};
 use cinder_locator::{scan::find_bytes, unwind::FunctionTable, Pe};
@@ -28,22 +23,17 @@ const OFF_TEXT: usize = 0x18;
 const OFF_HASH: usize = 0x28;
 const OFF_PAGES: usize = 0x30;
 const ANCHOR_KEY: &[u8] = b"USER_SETTINGS_EXPERIENCE_SECTION";
-/// Bytes either side of a table `lea` searched for the instructions that go
-/// with it.
+/// bytes either side of a table lea to search
 const WINDOW: usize = 0x80;
 
-/// Our section: (i18n key, English text).
 const SECTION: (&str, &str) = ("CINDER_SECTION", "Cinder");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
     pub table: u32,
     pub count: usize,
-    /// `lea r, [table]` in the sidebar function.
     pub base_leas: Vec<u32>,
-    /// Where the imm32 of `cmp r, count*0x40` is.
     pub bound_imm: u32,
-    /// Where the imm8 of `cmp r, count-1` is.
     pub last_imm: u32,
 }
 
@@ -55,7 +45,6 @@ fn rva_of(ptr: u64, ptr_base: u64) -> Option<u32> {
     u32::try_from(ptr.checked_sub(ptr_base)?).ok()
 }
 
-/// The (key, pages) of the section entry at `rva`, if it looks like one.
 fn entry<'a>(pe: &'a Pe, ptr_base: u64, rva: u32) -> Option<(&'a str, &'a [u8])> {
     let e = pe.read_rva(rva, ENTRY)?;
     if word(e, 0) > 1 {
@@ -84,7 +73,6 @@ fn entry<'a>(pe: &'a Pe, ptr_base: u64, rva: u32) -> Option<(&'a str, &'a [u8])>
     pages.iter().all(|&p| p < 64).then_some((key, pages))
 }
 
-/// The run of entries around `rva`: (first entry rva, count).
 fn run(pe: &Pe, ptr_base: u64, rva: u32) -> (u32, usize) {
     let mut start = rva;
     while start >= ENTRY as u32 && entry(pe, ptr_base, start - ENTRY as u32).is_some() {
@@ -97,8 +85,7 @@ fn run(pe: &Pe, ptr_base: u64, rva: u32) -> (u32, usize) {
     (start, n)
 }
 
-/// Every table that looks like the section table. Discord has more than one
-/// copy; [`locate`] keeps the one the sidebar draws.
+/// discord has more than one copy, locate keeps the one the sidebar draws
 fn find_tables(pe: &Pe, ptr_base: u64) -> Vec<(u32, usize)> {
     let mut found = Vec::new();
     for s in find_bytes(pe, ANCHOR_KEY, &[".rdata"]) {
@@ -123,7 +110,6 @@ fn find_tables(pe: &Pe, ptr_base: u64) -> Vec<(u32, usize)> {
     found
 }
 
-/// Target of a RIP-relative `lea r64, [rip+disp32]` at `i`, if there is one.
 fn lea_target(code: &[u8], code_rva: u32, i: usize) -> Option<u32> {
     if i + 7 > code.len()
         || !matches!(code[i], 0x48 | 0x4c)
@@ -136,9 +122,7 @@ fn lea_target(code: &[u8], code_rva: u32, i: usize) -> Option<u32> {
     u32::try_from(code_rva as i64 + i as i64 + 7 + disp as i64).ok()
 }
 
-/// Offsets of `cmp r64, imm` (register operand) in `code[lo..hi]` whose
-/// immediate is `value`; returns where each immediate starts. `wide` picks
-/// the imm32 form (`81 /7`), otherwise the imm8 form (`83 /7`).
+/// `wide` = imm32 form (81 /7), otherwise imm8 (83 /7). returns where each imm starts
 fn cmp_imm(code: &[u8], lo: usize, hi: usize, value: u32, wide: bool) -> Vec<usize> {
     let (op, size) = if wide { (0x81, 4) } else { (0x83, 1) };
     let hi = hi.min(code.len().saturating_sub(3 + size - 1));
@@ -182,7 +166,6 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     }
 }
 
-/// The sidebar function's uses of the table at `table`, if it has them.
 fn sites(pe: &Pe, table: u32, count: usize) -> Result<Located, String> {
     let last = table + ((count - 1) * ENTRY) as u32;
     let text = pe.section_by_name(".text").ok_or("no .text section")?;
@@ -199,7 +182,7 @@ fn sites(pe: &Pe, table: u32, count: usize) -> Result<Located, String> {
             _ => {}
         }
     }
-    // The sidebar function is the one that names the last section.
+    // the sidebar fn is the one naming the last section
     let &[last_lea] = to_last.as_slice() else {
         return Err(format!(
             "expected one use of the last sidebar section, found {}",
@@ -260,7 +243,6 @@ fn sites(pe: &Pe, table: u32, count: usize) -> Result<Located, String> {
     })
 }
 
-/// Do the cached sites still say what [`locate`] found?
 fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
     let read = |rva: u32, n: usize| pe.read_rva(rva, n);
     let lea_ok = |rva: u32| read(rva, 7).is_some_and(|c| lea_target(c, rva, 0) == Some(l.table));
@@ -301,7 +283,6 @@ fn parse(t: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     let cache = pe.build_id().and_then(|b| {
         paths::root().map(|r| r.join("cache").join(format!("sidebar-table-{b}.txt")))
@@ -327,7 +308,6 @@ pub(crate) fn locate_cached(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
     Ok(l)
 }
 
-/// The function that draws the sidebar.
 pub(crate) fn function_of(pe: &Pe, l: &Located) -> Result<u32, String> {
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
     let lea = *l.base_leas.first().ok_or("no sidebar sites")?;
@@ -335,7 +315,6 @@ pub(crate) fn function_of(pe: &Pe, l: &Located) -> Result<u32, String> {
         .ok_or_else(|| "the sidebar function has no unwind data".into())
 }
 
-/// Every page some section of the table lists.
 pub(crate) fn section_pages(pe: &Pe, ptr_base: u64, l: &Located) -> Vec<u8> {
     (0..l.count)
         .filter_map(|i| entry(pe, ptr_base, l.table + (i * ENTRY) as u32))
@@ -343,16 +322,14 @@ pub(crate) fn section_pages(pe: &Pe, ptr_base: u64, l: &Located) -> Vec<u8> {
         .collect()
 }
 
-/// FNV-1a, for our section's key hash: Discord's catalogue has no entry for
-/// it, so the English text is shown.
+/// fnv-1a. discord's catalogue has no entry for it so the english text shows
 fn key_hash(key: &str) -> u64 {
     key.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
         (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
     })
 }
 
-/// The new table: Discord's sections with ours before the last one.
-/// `template` is an entry of Discord's to copy the flag from.
+/// `template` = entry to copy the flag from
 fn build(original: &[u8], count: usize, template: usize, pages: &'static [u8]) -> Vec<u8> {
     let mut ours = original[template * ENTRY..(template + 1) * ENTRY].to_vec();
     let mut put = |off: usize, v: u64| ours[off..off + 8].copy_from_slice(&v.to_le_bytes());
@@ -372,8 +349,7 @@ fn build(original: &[u8], count: usize, template: usize, pages: &'static [u8]) -
     table
 }
 
-/// Give the sidebar a copy of the table with Cinder's section showing
-/// `pages`. Call before any of Discord's code runs.
+/// call before any discord code runs
 pub(crate) fn install(
     pe: &Pe,
     l: &Located,
@@ -395,7 +371,7 @@ pub(crate) fn install(
 
     let new = image::alloc_near(module_base + module_size, table.len(), 1 << 30)
         .ok_or("no memory near Discord's code for the sidebar table")?;
-    // Every patched value must fit before anything is written.
+    // everything has to fit before anything gets written
     let mut writes: Vec<(u32, Vec<u8>)> = Vec::new();
     for &r in &l.base_leas {
         let disp = i32::try_from(new as i64 - (module_base as i64 + r as i64 + 7))
@@ -432,7 +408,6 @@ mod tests {
 
     #[test]
     fn cmp_immediates_are_found_only_in_cmp() {
-        // cmp rsi,180h ; mov ecx,180h ; cmp rbx,5 ; add rbx,5
         let code = [
             0x48, 0x81, 0xfe, 0x80, 0x01, 0x00, 0x00, 0xb9, 0x80, 0x01, 0x00, 0x00, 0x48, 0x83,
             0xfb, 0x05, 0x48, 0x83, 0xc3, 0x05,
@@ -474,7 +449,6 @@ mod tests {
         assert_eq!(word(ours, OFF_TEXT + 8), 6);
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_sidebar_table() {

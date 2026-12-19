@@ -1,8 +1,5 @@
-# Makes the launcher's icon (crates\cinder-launcher\assets\cinder.ico) from
-# its artwork (cinder.png, any size, transparent background): cropped to the
-# artwork, then 16-256 px, each stored as a PNG inside the .ico.
-#
-# Run:  powershell -ExecutionPolicy Bypass -File packaging\make-icon.ps1
+# launcher icon: cinder.png -> cinder.ico, cropped, 16-256 px pngs inside
+# run: powershell -ExecutionPolicy Bypass -File packaging\make-icon.ps1
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -10,7 +7,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $assets = Join-Path $root "crates\cinder-launcher\assets"
 $src = [System.Drawing.Bitmap]::FromFile((Join-Path $assets "cinder.png"))
 
-# The artwork's extent: pixels that aren't (nearly) transparent.
+# bounds of the non transparent pixels
 $minX = $src.Width; $minY = $src.Height; $maxX = -1; $maxY = -1
 $data = $src.LockBits((New-Object System.Drawing.Rectangle 0, 0, $src.Width, $src.Height),
     [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -26,7 +23,7 @@ for ($y = 0; $y -lt $src.Height; $y++) {
         }
     }
 }
-# A square around it, centred.
+# centred square
 $side = [Math]::Max($maxX - $minX + 1, $maxY - $minY + 1)
 $cx = ($minX + $maxX) / 2; $cy = ($minY + $maxY) / 2
 $crop = New-Object System.Drawing.RectangleF ($cx - $side / 2), ($cy - $side / 2), $side, $side
@@ -51,7 +48,7 @@ foreach ($s in $sizes) {
 }
 $src.Dispose()
 
-# ICO: header, one 16-byte entry per size, then the PNGs.
+# ico: header, 16 byte entry per size, then the pngs
 $out = New-Object System.IO.MemoryStream
 $w = New-Object System.IO.BinaryWriter $out
 $w.Write([UInt16]0); $w.Write([UInt16]1); $w.Write([UInt16]$sizes.Count)

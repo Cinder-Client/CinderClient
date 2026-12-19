@@ -1,47 +1,32 @@
-//! Experimental: drawing Cinder's pages inside Discord's own settings.
+//! cinder's pages drawn inside discord's own settings
 //!
-//! Phoenix draws with Direct3D 11. Its window's frames go into a
-//! DirectComposition surface: Discord asks the surface for a texture with
-//! `IDCompositionSurface::BeginDraw`, draws into it, and hands it back with
-//! `EndDraw`. Cinder hooks those two (in `dcomp.dll`) and draws into the
-//! texture just before `EndDraw`, so its drawing is part of Discord's frame.
-//! Windows in HDR draw into a swap chain instead; `IDXGISwapChain::Present`
-//! and `Present1` (in `dxgi.dll`) are hooked for that path.
+//! phoenix draws with d3d11 into a dcomp surface: BeginDraw gives a texture, discord
+//! draws, EndDraw hands it back. both get hooked (dcomp.dll) and cinder draws into the
+//! texture right before EndDraw so it's part of discord's frame. hdr windows use a swap
+//! chain instead, so Present/Present1 (dxgi.dll) are hooked for that
 //!
-//! Only the surface the size of Discord's main window is drawn on, never an
-//! image or video layer. Surface sizes come from hooking the device's
-//! `CreateSurface`/`CreateVirtualSurface` and the virtual surface's `Resize`.
+//! only the surface the size of the main window gets drawn on, never image/video layers.
+//! sizes come from hooking CreateSurface / CreateVirtualSurface / Resize
 //!
-//! What is drawn comes from [`crate::page_area`], which knows where Discord's
-//! settings page is in each frame (or that it isn't on screen):
+//! page_area says where the settings page is each frame (or that it isn't):
+//! - while a cinder row is selected (SHOWN_ROW) cinder's panel covers the page area.
+//!   discord still switches pages itself so the row highlights natively (page_nav makes
+//!   the highlight + header treat it as cinder's)
+//! - discord caches unchanged views, so the page area stays where it was until discord
+//!   redraws most of it without laying it out = settings closed
+//! - the panel first gets discord's page colour (ClearView, no shaders, none of discord's
+//!   render state touched), only inside the part being redrawn
+//! - on top: cinder's own dcomp visual over the one showing discord's surface, with a swap
+//!   chain drawn on cinder's thread + device (page_view, dcomp_layer). added / moved /
+//!   removed right before discord's Commit so it changes in the same frame
 //!
-//! - While one of Cinder's rows is selected ([`sidebar_click::SHOWN_ROW`]),
-//!   Cinder's panel covers Discord's page area. Discord still switches pages
-//!   itself, so the row highlights natively ([`crate::page_nav`] makes the
-//!   highlight and the header treat the page as Cinder's).
-//! - Discord caches views that haven't changed, so the page area stays where
-//!   it was last laid out until Discord redraws most of it without laying it
-//!   out: the settings closed.
-//! - The panel is first filled with Discord's page colour (`ClearView`: no
-//!   shaders, and none of Discord's render state is touched), only inside the
-//!   part of the surface Discord is redrawing.
-//! - Over it, Cinder's page itself: a DirectComposition visual of Cinder's,
-//!   added on top of the visual that shows Discord's surface, with a swap
-//!   chain that Cinder draws into on its own thread and device
-//!   ([`crate::page_view`], [`crate::dcomp_layer`]). The visual is added,
-//!   moved and removed right before Discord's own `Commit`, so it changes in
-//!   the same frame as Discord's page.
+//! to see which visual shows discord's surface SetContent has to be hooked before discord
+//! builds its window, so DllMain points discord's DCompositionCreateDevice3 /
+//! DCompositionCreateDevice imports at cinder (arm_at_startup) and the hooks go in as
+//! discord makes its device
 //!
-//! To see which visual shows Discord's surface, `SetContent` must be hooked
-//! before Discord builds its window. So when the experiment is on, `DllMain`
-//! points Discord's imports of `DCompositionCreateDevice3` and
-//! `DCompositionCreateDevice` at Cinder
-//! ([`arm_at_startup`]), and all the hooks go in as Discord creates its
-//! DirectComposition device.
-//!
-//! The DLLs' methods are found from throwaway objects Cinder makes itself; the
-//! COM method slots are Microsoft's published interface layouts (checked
-//! against the Windows SDK headers), not offsets into Discord.
+//! methods come from throwaway objects cinder makes itself, slots are the sdk's
+//! published layouts, not offsets into discord
 
 use crate::breaker;
 use crate::page_area::{self, PAGE_AREA};
@@ -65,7 +50,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::com::{method, proc_address, query, release, Com, Obj};
 
-// COM slots, from the Windows SDK headers (IDXGISwapChain1Vtbl, dcomp.h, …).
+// com slots from the sdk headers (IDXGISwapChain1Vtbl, dcomp.h...)
 const SC_GET_DEVICE: usize = 7;
 const SC_PRESENT: usize = 8;
 const SC_GET_BUFFER: usize = 9;
@@ -100,29 +85,24 @@ const D3D_DRIVER_TYPE_WARP: u32 = 5;
 const D3D11_CREATE_DEVICE_BGRA_SUPPORT: u32 = 0x20;
 const D3D11_SDK_VERSION: u32 = 7;
 
-/// Cinder orange (#ff8a3d), opaque.
 #[cfg(test)]
 const ORANGE: [f32; 4] = rgb(0xff, 0x8a, 0x3d);
-/// The panel's fill: Discord's page background, as the active theme has it.
+/// discord's page background as the theme has it
 fn panel() -> [f32; 4] {
     crate::ui::style_refresh();
     let c = crate::ui::content();
     rgb(c.r(), c.g(), c.b())
 }
-/// How many changes of the views' bounds are described in the log.
 const LOG_VIEWS: u32 = 40;
-/// A redraw covering this share of the page area without laying it out
-/// means the settings closed.
+/// a redraw covering this much of the page area without laying it out = settings closed
 const CLOSED_COVER: f32 = 0.9;
 
 const fn rgb(r: u8, g: u8, b: u8) -> [f32; 4] {
     [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
 }
-/// Draw errors in a row after which drawing stops for the session.
+/// draw errors in a row before drawing stops for the session
 const MAX_ERRORS: u32 = 20;
-/// How many surfaces / draws are described in the log, for diagnosis.
 const LOG_FIRST: u32 = 12;
-/// How many surface sizes are remembered.
 const MAX_SURFACES: usize = 256;
 
 #[repr(C)]
@@ -141,7 +121,7 @@ struct SwapChainDesc1 {
     flags: u32,
 }
 
-/// `DXGI_SWAP_CHAIN_DESC`; only the size is read.
+/// only the size gets read
 #[repr(C)]
 #[derive(Default)]
 struct SwapChainDesc {
@@ -162,14 +142,14 @@ struct SwapChainDesc {
     flags: u32,
 }
 
-// ------------------------------------------------------------- state ---
+// state
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayState {
     Off,
     Applied,
     Failed(String),
-    /// The previous session with drawing on ended abruptly; switched off.
+    /// last session with drawing on ended abruptly, switched off
     AutoDisabled,
 }
 
@@ -180,7 +160,6 @@ pub fn startup_state() -> OverlayState {
     STATE.get().cloned().unwrap_or(OverlayState::Off)
 }
 
-/// Frames Cinder has drawn into, and the size of the last one.
 pub fn frames_drawn() -> (u64, u32, u32) {
     (
         DRAWN.load(Ordering::Relaxed),
@@ -193,7 +172,7 @@ fn marker() -> Option<std::path::PathBuf> {
     paths::root().map(|r| r.join("overlay-pending"))
 }
 
-/// Whether drawing is on for this session, decided once at start-up.
+/// decided once at startup
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Arm {
     Off,
@@ -202,8 +181,7 @@ enum Arm {
 }
 static ARM: OnceLock<Arm> = OnceLock::new();
 
-/// Decide whether drawing is on this session (switching it off after a
-/// session that ended abruptly), and put the crash marker down if it is.
+/// also turns it off after a session that died, and puts the crash marker down
 fn arm() -> Arm {
     *ARM.get_or_init(|| {
         let mut settings = Settings::load();
@@ -224,7 +202,7 @@ fn arm() -> Arm {
             }
             Arm::AutoDisabled
         } else {
-            // The marker goes down first: a crash while installing counts too.
+            // marker goes down first, a crash while installing counts too
             if let Some(m) = &marker {
                 if let Some(dir) = m.parent() {
                     let _ = std::fs::create_dir_all(dir);
@@ -238,10 +216,9 @@ fn arm() -> Arm {
     })
 }
 
-/// Run from `DllMain`, before Discord's own code starts: if drawing is on,
-/// route Discord's DirectComposition device imports through Cinder, so the
-/// hooks go in as Discord sets up its window. Loader-lock safe (a file read
-/// and write, and one pointer written into Discord's import table).
+/// DllMain, before discord code: routes discord's dcomp device imports through cinder
+/// so the hooks go in as it sets up its window. loader-lock safe (a file read/write
+/// and one pointer into the import table)
 pub fn arm_at_startup() {
     if arm() != Arm::On {
         return;
@@ -253,8 +230,6 @@ pub fn arm_at_startup() {
 }
 
 type CreateDeviceFn = unsafe extern "system" fn(Obj, *const GUID, *mut Obj) -> HRESULT;
-/// Discord's `DCompositionCreateDevice3` and `DCompositionCreateDevice`, as
-/// its import table had them.
 static CREATE_DEVICE3: AtomicUsize = AtomicUsize::new(0);
 static CREATE_DEVICE: AtomicUsize = AtomicUsize::new(0);
 static EARLY: AtomicBool = AtomicBool::new(false);
@@ -313,8 +288,8 @@ unsafe extern "system" fn create_device_hook(
     hr
 }
 
-/// Discord made a DirectComposition device: the hooks must be in before it
-/// makes anything with it (waits for them if the worker is putting them in).
+/// discord made a dcomp device: hooks have to be in before it makes anything with it
+/// (waits if the worker is mid-install)
 fn device_made(hr: HRESULT) {
     if hr >= 0 && !EARLY.swap(true, Ordering::SeqCst) {
         let _ = breaker::guard("overlay.early", || match install() {
@@ -326,8 +301,7 @@ fn device_made(hr: HRESULT) {
     }
 }
 
-/// Run on the worker thread at start-up (not from `DllMain`: it loads and
-/// creates Direct3D objects).
+/// worker thread, not DllMain (loads + creates d3d objects)
 pub fn start() {
     let state = match arm() {
         Arm::Off => OverlayState::Off,
@@ -339,8 +313,7 @@ pub fn start() {
 
 fn start_drawing() -> OverlayState {
     spawn_window_tracker();
-    // Usually already in: Discord created its DirectComposition device
-    // through Cinder's import hook (see `arm_at_startup`).
+    // usually already in, discord made its device through the import hook
     match install() {
         Ok(()) => {
             log::info!("overlay: drawing inside Discord's window is on");
@@ -355,7 +328,7 @@ fn start_drawing() -> OverlayState {
             OverlayState::Applied
         }
         Err(e) => {
-            // Not a crash: the next start shouldn't switch drawing off.
+            // not a crash, next start shouldn't turn drawing off
             if let Some(m) = marker() {
                 let _ = std::fs::remove_file(m);
             }
@@ -365,7 +338,6 @@ fn start_drawing() -> OverlayState {
     }
 }
 
-/// Find where Discord's settings page is drawn, and hook it.
 fn install_page_area() -> Result<(), String> {
     let module = crate::image::MainModule::current().ok_or("can't find Discord's main module")?;
     let pe = module
@@ -374,8 +346,7 @@ fn install_page_area() -> Result<(), String> {
     let t0 = std::time::Instant::now();
     let l = page_area::locate_cached(&pe, module.base as u64)?;
     page_area::install(module.base as usize, &l)?;
-    // The sidebar's own pieces, to make the borrowed pages look like Cinder's.
-    // Found at start-up, before the sidebar was patched.
+    // sidebar pieces found at startup before the sidebar got patched
     let found = crate::sidebar::found().ok_or("Cinder's sidebar rows aren't in")?;
     let nav = crate::page_nav::locate_cached(&pe, found.sidebar_fn, found.label_fn)?;
     crate::page_nav::install(module.base as usize, &nav)?;
@@ -386,16 +357,15 @@ fn install_page_area() -> Result<(), String> {
     Ok(())
 }
 
-/// Run from `DllMain` at process detach (normal exit only). No allocation.
+/// normal exit only, no alloc
 pub fn on_exit() {
     if let Some(w) = MARKER_W.get() {
         unsafe { windows_sys::Win32::Storage::FileSystem::DeleteFileW(w.as_ptr()) };
     }
 }
 
-// ------------------------------------------------------------- probe ---
+// probe
 
-/// A throwaway Direct3D 11 device.
 unsafe fn test_device() -> Result<Com, String> {
     type CreateDevice = unsafe extern "system" fn(
         Obj,
@@ -433,7 +403,6 @@ unsafe fn test_device() -> Result<Com, String> {
     Err(format!("can't create a Direct3D 11 device ({hr:#x})"))
 }
 
-/// A composition swap chain of `w`×`h` on `device`.
 unsafe fn test_swap_chain_on(device: &Com, w: u32, h: u32) -> Result<Com, String> {
     type CreateFactory2 = unsafe extern "system" fn(u32, *const GUID, *mut Obj) -> HRESULT;
     type CreateForComposition =
@@ -469,7 +438,7 @@ unsafe fn test_swap_chain_on(device: &Com, w: u32, h: u32) -> Result<Com, String
     Ok(Com(sc))
 }
 
-/// A DirectComposition desktop device on `device`, made the way Phoenix makes its own.
+/// desktop device made the way phoenix makes its own
 unsafe fn test_dcomp_device(device: &Com) -> Result<Com, String> {
     type CreateDevice3 = unsafe extern "system" fn(Obj, *const GUID, *mut Obj) -> HRESULT;
     let create: CreateDevice3 =
@@ -482,8 +451,7 @@ unsafe fn test_dcomp_device(device: &Com) -> Result<Com, String> {
     Ok(Com(dcomp))
 }
 
-/// A v1 DirectComposition device (`DCompositionCreateDevice`) on `device`,
-/// as GPUI makes its renderer's.
+/// v1 device (DCompositionCreateDevice) like gpui's renderer uses
 unsafe fn test_dcomp_device_v1(device: &Com) -> Result<Com, String> {
     type CreateDevice = unsafe extern "system" fn(Obj, *const GUID, *mut Obj) -> HRESULT;
     let create: CreateDevice =
@@ -503,8 +471,7 @@ unsafe fn test_dcomp_device_v1(device: &Com) -> Result<Com, String> {
     Ok(Com(dcomp))
 }
 
-/// A surface (or virtual surface) of `w`×`h` on a DirectComposition device
-/// (the slots are the same on v1 and desktop devices).
+/// same slots on v1 and desktop devices
 unsafe fn test_surface(dcomp: &Com, virtual_surface: bool, w: u32, h: u32) -> Result<Com, String> {
     let slot = if virtual_surface {
         DCOMP2_CREATE_VIRTUAL_SURFACE
@@ -527,7 +494,6 @@ unsafe fn test_surface(dcomp: &Com, virtual_surface: bool, w: u32, h: u32) -> Re
     Ok(Com(s))
 }
 
-/// Code addresses of the methods Cinder hooks.
 struct Methods {
     present: usize,
     present1: usize,
@@ -536,12 +502,11 @@ struct Methods {
     resize: usize,
     begin_draw: usize,
     end_draw: usize,
-    /// The virtual surface's, if it has its own.
     begin_draw_v: Option<usize>,
     end_draw_v: Option<usize>,
     commit: usize,
     set_content: usize,
-    /// A v1 device's: create surface, create virtual surface, commit, a visual's SetContent.
+    /// v1 device: create surface, create virtual surface, commit, visual SetContent
     v1: [usize; 4],
 }
 
@@ -583,7 +548,7 @@ unsafe fn find_methods() -> Result<Methods, String> {
     })
 }
 
-// ----------------------------------------------------------- install ---
+// install
 
 type PresentFn = unsafe extern "system" fn(Obj, u32, u32) -> HRESULT;
 type Present1Fn = unsafe extern "system" fn(Obj, u32, u32, *const c_void) -> HRESULT;
@@ -593,7 +558,7 @@ type BeginDrawFn =
     unsafe extern "system" fn(Obj, *const RECT, *const GUID, *mut Obj, *mut POINT) -> HRESULT;
 type EndDrawFn = unsafe extern "system" fn(Obj) -> HRESULT;
 
-// The original code behind each hook.
+// original code behind each hook
 static PRESENT: AtomicUsize = AtomicUsize::new(0);
 static PRESENT1: AtomicUsize = AtomicUsize::new(0);
 static CREATE_SURFACE: AtomicUsize = AtomicUsize::new(0);
@@ -605,8 +570,7 @@ static BEGIN_DRAW_V: AtomicUsize = AtomicUsize::new(0);
 static END_DRAW_V: AtomicUsize = AtomicUsize::new(0);
 static COMMIT: AtomicUsize = AtomicUsize::new(0);
 static SET_CONTENT: AtomicUsize = AtomicUsize::new(0);
-// The same for v1 devices (`DCompositionCreateDevice`, IDCompositionDevice),
-// whose methods are separate code: GPUI's renderer uses one.
+// same for v1 devices (gpui's renderer uses one), separate code
 static CREATE_SURFACE_V1: AtomicUsize = AtomicUsize::new(0);
 static CREATE_VIRTUAL_SURFACE_V1: AtomicUsize = AtomicUsize::new(0);
 static COMMIT_V1: AtomicUsize = AtomicUsize::new(0);
@@ -727,9 +691,8 @@ fn install_once() -> Result<(), String> {
         original.store(d.trampoline() as *const () as usize, Ordering::SeqCst);
         detours.push(d);
     }
-    // Discord's render thread may be inside one of these right now: write the
-    // patches with every other thread suspended. No allocation in here, and
-    // all or nothing.
+    // discord's render thread could be in one of these right now: patch with every other
+    // thread suspended. no alloc in here, all or nothing
     let failed = {
         let _freeze = ThreadFreeze::all_other_threads();
         let mut failed = None;
@@ -752,14 +715,13 @@ fn install_once() -> Result<(), String> {
     Ok(())
 }
 
-// -------------------------------------------------------- main window ---
+// main window
 
-/// Client size of Discord's main window, in pixels (0 = unknown).
+/// client size in pixels, 0 = unknown
 static MAIN_W: AtomicU32 = AtomicU32::new(0);
 static MAIN_H: AtomicU32 = AtomicU32::new(0);
 static MAIN_HWND: AtomicUsize = AtomicUsize::new(0);
 
-/// Discord's main window, once seen (null before).
 pub(crate) fn main_hwnd() -> HWND {
     MAIN_HWND.load(Ordering::Relaxed) as HWND
 }
@@ -771,8 +733,7 @@ fn main_size() -> (u32, u32) {
     )
 }
 
-/// Keep [`MAIN_W`]/[`MAIN_H`] current: the largest visible, unowned top-level
-/// window of this process that isn't Cinder's own.
+/// largest visible unowned top-level window of this process that isn't cinder's
 pub(crate) fn spawn_window_tracker() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(spawn_tracker_thread);
@@ -845,15 +806,14 @@ fn track_main_window() {
     }
 }
 
-// ---------------------------------------------------------- surfaces ---
+// surfaces
 
-/// The DirectComposition surfaces Discord made: (surface, w, h, device; 0
-/// when made before the hooks).
+/// (surface, w, h, device; 0 when made before the hooks)
 static SURFACES: Mutex<Vec<(usize, u32, u32, usize)>> = Mutex::new(Vec::new());
 static SURFACES_LOGGED: AtomicU32 = AtomicU32::new(0);
 static DRAWS_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// `device`: the one that made it, if known (a resize keeps what's known).
+/// a resize keeps what's known
 fn note_surface(s: Obj, w: u32, h: u32, device: Option<Obj>, what: &str) {
     let Ok(mut v) = SURFACES.lock() else { return };
     let known = v.iter().find(|e| e.0 == s as usize).map_or(0, |e| e.3);
@@ -885,8 +845,6 @@ fn surface_device(s: Obj) -> usize {
         .unwrap_or(0)
 }
 
-/// A device's `CreateSurface`/`CreateVirtualSurface`, through `original`.
-// The COM method's own arguments, plus which original to call.
 #[allow(clippy::too_many_arguments)]
 unsafe fn surface_made(
     original: &AtomicUsize,
@@ -989,15 +947,13 @@ unsafe extern "system" fn resize_hook(s: Obj, w: u32, h: u32) -> HRESULT {
     hr
 }
 
-/// A draw on Discord's main surface between `BeginDraw` and `EndDraw`.
 #[derive(Clone, Copy)]
 struct Pending {
     surface: Obj,
-    /// The texture Discord draws into (our own reference).
+    /// my own ref
     texture: Obj,
-    /// The part of the surface being drawn, in surface pixels.
+    /// surface pixels
     rect: RECT,
-    /// Where `rect`'s top-left is in the texture.
     offset: POINT,
     size: (u32, u32),
 }
@@ -1044,20 +1000,18 @@ unsafe extern "system" fn end_draw_v_hook(s: Obj) -> HRESULT {
     original(s)
 }
 
-/// After Discord's `BeginDraw`: if this is the main window's surface, keep
-/// what's needed to draw into it at `EndDraw`.
 fn after_begin_draw(hr: HRESULT, s: Obj, rect: *const RECT, obj: *mut Obj, off: *mut POINT) {
     if hr < 0 || obj.is_null() || off.is_null() || STOPPED.load(Ordering::Relaxed) {
         return;
     }
     let _ = breaker::guard("overlay.begin", || unsafe {
-        // A stale one (Discord never called EndDraw) is let go.
+        // a stale one (no EndDraw ever came) gets let go
         if let Some(p) = PENDING.with(|c| c.take()) {
             release(p.texture);
         }
         let main = main_size();
-        // A surface made before the hooks went in has no known size; one
-        // that Discord redraws whole at exactly the window's size is its window's.
+        // a surface made before the hooks has no known size, one redrawn whole at exactly
+        // the window size is the window's
         let size = surface_size(s).or_else(|| {
             let whole = !rect.is_null()
                 && ((*rect).left, (*rect).top, (*rect).right, (*rect).bottom)
@@ -1120,7 +1074,6 @@ fn after_begin_draw(hr: HRESULT, s: Obj, rect: *const RECT, obj: *mut Obj, off: 
     });
 }
 
-/// Before Discord's `EndDraw`: draw into the texture Discord drew into.
 fn before_end_draw(s: Obj) {
     let Some(p) = PENDING.with(|c| c.take()) else {
         return;
@@ -1138,7 +1091,7 @@ fn before_end_draw(s: Obj) {
         .flatten();
     publish_view(area, &frame);
     let plan = plan(area, SHOWN_ROW.load(Ordering::Relaxed));
-    // Only inside the part being drawn: the rest of the surface keeps what it has.
+    // only inside the part being drawn, the rest keeps what it has
     let (dx, dy) = (p.offset.x - p.rect.left, p.offset.y - p.rect.top);
     let clipped: Vec<([f32; 4], Vec<RECT>)> = plan
         .into_iter()
@@ -1167,7 +1120,6 @@ fn before_end_draw(s: Obj) {
     );
 }
 
-/// A view's bounds in surface pixels.
 fn to_px(b: page_area::Bounds, scale: f32) -> Option<RECT> {
     let [x, y, w, h] = b.map(|v| v * scale);
     let ok = [x, y, w, h]
@@ -1183,7 +1135,6 @@ fn to_px(b: page_area::Bounds, scale: f32) -> Option<RECT> {
     })
 }
 
-/// The window's scale factor, if the one Discord reported is believable.
 fn scale_of(frame: &page_area::Frame) -> f32 {
     if (0.25..=16.0).contains(&frame.scale) {
         frame.scale
@@ -1192,8 +1143,7 @@ fn scale_of(frame: &page_area::Frame) -> f32 {
     }
 }
 
-/// What to draw this frame, in surface pixels, in drawing order:
-/// (colour, rectangles). `area` is the settings page area, if on screen.
+/// (colour, rects) in surface pixels, in drawing order. `area` = page area if on screen
 fn plan(area: Option<RECT>, shown_row: u8) -> Vec<([f32; 4], Vec<RECT>)> {
     match (area, sidebar_click::target(shown_row)) {
         (Some(area), Some(_)) => vec![(panel(), vec![area])],
@@ -1202,14 +1152,11 @@ fn plan(area: Option<RECT>, shown_row: u8) -> Vec<([f32; 4], Vec<RECT>)> {
 }
 
 thread_local! {
-    /// The page area while the settings are on screen, in surface pixels.
     static OPEN_AREA: Cell<Option<RECT>> = const { Cell::new(None) };
-    /// What was last described in the log.
     static LOGGED: Cell<Option<(Option<RECT>, u8)>> = const { Cell::new(None) };
 }
 static VIEWS_LOGGED: AtomicU32 = AtomicU32::new(0);
 
-/// How much of `r` lies inside `cover`, from 0 to 1.
 fn covered(r: RECT, cover: RECT) -> f32 {
     let area = |r: RECT| ((r.right - r.left).max(0) as f32) * ((r.bottom - r.top).max(0) as f32);
     match intersect(r, cover) {
@@ -1219,20 +1166,16 @@ fn covered(r: RECT, cover: RECT) -> f32 {
 }
 
 thread_local! {
-    /// In the frame being drawn: (frame, the page area was redrawn whole,
-    /// the sidebar was).
+    /// (frame, page area redrawn whole, sidebar redrawn whole)
     static CLOSING: Cell<(u64, bool, bool)> = const { Cell::new((0, false, false)) };
 }
 
-/// Whether Discord redrawing `update` (without laying out any settings view)
-/// means the settings closed: in this frame, both the page area `area` and
-/// the settings sidebar have been redrawn (almost) whole. Switching pages
-/// redraws the page area but not the sidebar; closing redraws everything
-/// the settings covered, perhaps in more than one piece. And only shortly
-/// after a key press: Discord also repaints everything without laying
-/// anything out, e.g. when its window is uncovered or a page opens. (Esc,
-/// the close button and clicks outside the settings hide Cinder's page as
-/// they happen: see `page_view`.)
+/// discord redrawing `update` without laying out any settings view = closed, when in
+/// the same frame both the page area and the sidebar got redrawn (almost) whole.
+/// switching pages only redraws the page area, closing redraws everything (maybe in
+/// pieces). and only shortly after a key press, discord also repaints everything when
+/// the window gets uncovered etc. esc / close button / clicks outside get handled as
+/// they happen in page_view
 fn closing(frame: &page_area::Frame, scale: f32, area: RECT, update: RECT) -> bool {
     let (id, mut page, mut sidebar) = CLOSING.with(|c| c.get());
     if id != frame.id {
@@ -1247,9 +1190,7 @@ fn closing(frame: &page_area::Frame, scale: f32, area: RECT, update: RECT) -> bo
         && crate::page_view::dismissed_recently()
 }
 
-/// Where the settings page area is on screen, if it is. `update` is the part
-/// Discord is redrawing (none: don't look for the settings closing). Notices
-/// the settings closing, and describes changes in the log.
+/// `update` = the part being redrawn (None = don't check for closing). also logs changes
 fn open_area(frame: &page_area::Frame, update: Option<RECT>) -> Option<RECT> {
     let scale = scale_of(frame);
     let area = match frame.views[PAGE_AREA].and_then(|b| to_px(b, scale)) {
@@ -1325,9 +1266,8 @@ fn intersect(a: RECT, b: RECT) -> Option<RECT> {
     (r.left < r.right && r.top < r.bottom).then_some(r)
 }
 
-// ------------------------------------------------------------- layer ---
+// layer
 
-/// Discord's window surface (the one drawn on) and the device that made it.
 static MAIN_SURFACE: AtomicUsize = AtomicUsize::new(0);
 static MAIN_DEVICE: AtomicUsize = AtomicUsize::new(0);
 
@@ -1350,20 +1290,17 @@ fn note_main(s: Obj) {
     }
 }
 
-/// Input closed the settings since the last frame (Discord has handled it
-/// by now): Cinder's page goes with this frame.
+/// input closed settings since the last frame, the page goes with this one
 fn settings_closing() {
     if crate::page_view::take_close() && SHOWN_ROW.swap(NO_ROW, Ordering::Relaxed) != NO_ROW {
         log::info!("overlay: the settings are closing; Cinder's page is hidden");
     }
 }
 
-/// Tell the page thread where the page area is this frame.
 fn publish_view(area: Option<RECT>, frame: &page_area::Frame) {
     let scale = scale_of(frame);
     let row = SHOWN_ROW.load(Ordering::Relaxed);
-    // The settings' sidebar: with the page area, where the settings are on
-    // screen (and their header with the close button).
+    // sidebar + page area = where the settings box is (and the header's close button)
     if let Some(sidebar) = frame.last[page_area::SIDEBAR_VIEW].and_then(|b| to_px(b, scale)) {
         crate::page_view::set_settings_sidebar(sidebar);
     }
@@ -1373,7 +1310,7 @@ fn publish_view(area: Option<RECT>, frame: &page_area::Frame) {
 type SetContentFn = unsafe extern "system" fn(Obj, Obj) -> HRESULT;
 type CommitFn = unsafe extern "system" fn(Obj) -> HRESULT;
 
-/// What each visual shows: (content, the visual showing it).
+/// (content, visual showing it)
 static CONTENTS: Mutex<Vec<(usize, Com)>> = Mutex::new(Vec::new());
 const MAX_CONTENTS: usize = 256;
 
@@ -1396,7 +1333,7 @@ unsafe fn content_set(original: &AtomicUsize, visual: Obj, content: Obj) -> HRES
 
 fn note_content(visual: Obj, content: Obj) {
     let Ok(mut c) = CONTENTS.lock() else { return };
-    // Released after the lock is let go.
+    // released after the lock is dropped
     let mut gone: Vec<(usize, Com)> = Vec::new();
     let mut i = 0;
     while i < c.len() {
@@ -1416,7 +1353,6 @@ fn note_content(visual: Obj, content: Obj) {
     drop(gone);
 }
 
-/// The visual showing `content`, if one does.
 fn content_visual(content: usize) -> Option<Com> {
     let c = CONTENTS.lock().ok()?;
     c.iter()
@@ -1425,12 +1361,10 @@ fn content_visual(content: usize) -> Option<Com> {
         .map(|e| unsafe { Com::add(e.1 .0) })
 }
 
-/// Cinder's visual in Discord's tree.
 struct Layer {
-    /// Discord's device it was made on.
     device: usize,
     visual: Com,
-    /// Discord's visual it's a child of, while shown.
+    /// while shown
     parent: Option<Com>,
     content: Option<Com>,
     bounds: Option<(i32, i32, i32, i32)>,
@@ -1456,13 +1390,13 @@ unsafe extern "system" fn commit_v1_hook(dev: Obj) -> HRESULT {
 }
 
 thread_local! {
-    /// This thread drew on Discord's window surface since its last commit.
+    /// drew on discord's window surface since its last commit
     static MAIN_DRAWN: Cell<bool> = const { Cell::new(false) };
 }
 
 fn before_commit(dev: Obj) {
-    // Discord commits its window's frame on the thread that drew it, right
-    // after: that's the window's device, however its surface was made.
+    // discord commits its window frame on the thread that drew it right after, that's the
+    // window's device however the surface was made
     if MAIN_DRAWN.with(|c| c.replace(false))
         && MAIN_DEVICE.swap(dev as usize, Ordering::Relaxed) != dev as usize
     {
@@ -1507,8 +1441,7 @@ fn layer_failed(e: &str) {
     }
 }
 
-/// Right before Discord commits a frame of its window: show, move or hide
-/// Cinder's page so it changes in that same frame.
+/// right before discord commits: show / move / hide the page so it changes in that frame
 unsafe fn apply_layer(dev: Obj) -> Result<(), String> {
     use crate::dcomp_layer as dl;
     let want = crate::page_view::layer();
@@ -1579,7 +1512,7 @@ unsafe fn apply_layer(dev: Obj) -> Result<(), String> {
     Ok(())
 }
 
-// -------------------------------------------------------------- draw ---
+// draw
 
 static DRAWN: AtomicU64 = AtomicU64::new(0);
 static LAST_W: AtomicU32 = AtomicU32::new(0);
@@ -1606,7 +1539,6 @@ fn record(result: Result<(), &'static str>, size: (u32, u32)) {
     }
 }
 
-/// Fill rectangles (texture pixels) of `texture`, one colour at a time, in order.
 unsafe fn fill(texture: Obj, plan: &[([f32; 4], Vec<RECT>)]) -> Result<(), &'static str> {
     let get_device: unsafe extern "system" fn(Obj, *mut Obj) = method(texture, TEX_GET_DEVICE);
     let mut device: Obj = std::ptr::null_mut();
@@ -1658,8 +1590,7 @@ unsafe extern "system" fn present1_hook(
     original(sc, sync, flags, params)
 }
 
-/// Draw into the frame `sc` is about to show, if it's Discord's main window
-/// (the HDR path). Contained: a panic or repeated failures stop drawing.
+/// hdr path. a panic or repeated failures stop drawing
 fn before_present(sc: Obj, flags: u32) {
     if flags & DXGI_PRESENT_TEST != 0 || STOPPED.load(Ordering::Relaxed) {
         return;
@@ -1713,8 +1644,7 @@ mod tests {
         MAIN_H.store(h, Ordering::SeqCst);
     }
 
-    /// Pretend Discord laid out its settings page at `area` (logical px) and
-    /// Cinder's first row is selected.
+    /// pretend discord laid out its settings page at `area` and the first cinder row is selected
     fn show_page_at(area: page_area::Bounds) {
         page_area::set_for_test([Some(area), None, None, None], 1.0);
         SHOWN_ROW.store(0, Ordering::SeqCst);
@@ -1734,7 +1664,7 @@ mod tests {
         assert!(same_rect(Some(p[0].1[0]), Some(area)));
         assert!(plan(Some(area), NO_ROW).is_empty());
         assert!(plan(None, 0).is_empty());
-        // Logical to surface pixels; a scale Discord never reports falls back to 1.
+        // a scale discord never reports falls back to 1
         let r = to_px([10.0, 20.0, 100.0, 50.0], 2.0).unwrap();
         assert_eq!((r.left, r.top, r.right, r.bottom), (20, 40, 220, 140));
         let frame = page_area::Frame {
@@ -1768,7 +1698,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((a.left, a.top, a.right, a.bottom), (100, 50, 300, 150));
-        // A hover redraw inside it, without laying it out: still there.
+        // hover redraw inside it without layout: still there
         assert!(open_area(
             &cached,
             Some(RECT {
@@ -1780,7 +1710,7 @@ mod tests {
         )
         .is_some());
         assert_eq!(SHOWN_ROW.load(Ordering::SeqCst), 1);
-        // Discord redraws all of it without the page: the settings closed.
+        // everything redrawn without the page: closed
         assert!(open_area(
             &cached,
             Some(RECT {
@@ -1831,7 +1761,7 @@ mod tests {
             })
         )
         .is_some());
-        // Discord redraws the page area whole on switching pages: still open.
+        // page area redrawn whole when switching pages: still open
         let page = RECT {
             left: 100,
             top: 50,
@@ -1840,7 +1770,7 @@ mod tests {
         };
         assert!(open_area(&cached(2), Some(page)).is_some());
         assert_eq!(SHOWN_ROW.load(Ordering::SeqCst), 0);
-        // A later frame redraws the sidebar only: still open (it's a new frame).
+        // a later frame redraws only the sidebar: still open (new frame)
         assert!(open_area(
             &cached(3),
             Some(RECT {
@@ -1851,7 +1781,7 @@ mod tests {
             })
         )
         .is_some());
-        // Closing: the page area and the sidebar in one frame, in two pieces.
+        // closing: page area + sidebar in one frame, two pieces
         assert!(open_area(&cached(4), Some(page)).is_some());
         assert!(open_area(
             &cached(4),
@@ -1866,8 +1796,8 @@ mod tests {
         assert_eq!(SHOWN_ROW.load(Ordering::SeqCst), NO_ROW);
     }
 
-    /// The swap chain path, end to end in this test process: hook, present a
-    /// real swap chain the size of a pretend main window, and read the pixels back.
+    /// swap chain path end to end: hook, present a real swap chain at a fake main window
+    /// size, read the pixels back
     #[test]
     fn draws_into_a_real_swap_chain() {
         let _turn = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1883,12 +1813,11 @@ mod tests {
                 assert!(present(sc.0, 0, 0) >= 0, "Present failed");
             }
             assert_eq!(DRAWN.load(Ordering::SeqCst), before + 3);
-            // A swap chain of another size is left alone.
+            // other sizes left alone
             let other = test_swap_chain_on(&device, 100, 100).unwrap();
             let _ = method::<PresentFn>(other.0, SC_PRESENT)(other.0, 0, 0);
             assert_eq!(DRAWN.load(Ordering::SeqCst), before + 3);
 
-            // The pixels really are the panel's colour inside the page area and untouched outside.
             let back = buffer0(&sc);
             fill(
                 back.0,
@@ -1930,8 +1859,7 @@ mod tests {
         assert!(!STOPPED.load(Ordering::SeqCst));
     }
 
-    /// The DirectComposition path: surfaces Discord makes are sized through
-    /// the hooks, and a draw on the main-window-sized one is drawn into.
+    /// dcomp path: surfaces get sized through the hooks and the main-window one gets drawn into
     #[test]
     fn draws_into_a_real_dcomp_surface() {
         let _turn = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1940,7 +1868,6 @@ mod tests {
             let device = test_device().unwrap();
             let dcomp = test_dcomp_device(&device).unwrap();
             set_main(400, 300);
-            // Overlaps both the whole-surface draw and the partial one below.
             show_page_at([100.0, 100.0, 250.0, 150.0]);
             for virtual_surface in [false, true] {
                 let s = test_surface(&dcomp, virtual_surface, 400, 300).unwrap();
@@ -1981,7 +1908,7 @@ mod tests {
                     "virtual: {virtual_surface}"
                 );
             }
-            // A surface of another size is left alone.
+            // other sizes left alone
             let small = test_surface(&dcomp, false, 100, 100).unwrap();
             let before = DRAWN.load(Ordering::SeqCst);
             let mut tex: Obj = std::ptr::null_mut();
@@ -1998,7 +1925,6 @@ mod tests {
             release(tex);
             let _ = method::<EndDrawFn>(small.0, SURF_END_DRAW)(small.0);
             assert_eq!(DRAWN.load(Ordering::SeqCst), before);
-            // A resized virtual surface is tracked at its new size.
             let v = test_surface(&dcomp, true, 50, 50).unwrap();
             assert!(method::<ResizeFn>(v.0, VSURF_RESIZE)(v.0, 400, 300) >= 0);
             assert_eq!(surface_size(v.0), Some((400, 300)));
@@ -2007,14 +1933,14 @@ mod tests {
         assert!(!STOPPED.load(Ordering::SeqCst));
     }
 
-    /// Cinder's page goes into the visual that shows Discord's window
-    /// surface, as Discord commits, and comes out when no Cinder row is shown.
+    /// the page goes into the visual showing discord's window surface on commit and comes
+    /// out when no cinder row shows
     #[test]
     fn commits_show_and_hide_cinder_page_over_discords_surface() {
         use crate::page_view::{self, View};
         let _turn = HOOKS.lock().unwrap_or_else(|e| e.into_inner());
         install().unwrap();
-        // GPUI's renderer uses a v1 device; the desktop one is checked too.
+        // gpui uses a v1 device, the desktop one gets checked too
         for v1 in [true, false] {
             unsafe {
                 let device = test_device().unwrap();
@@ -2044,7 +1970,6 @@ mod tests {
                     "the visual showing it is noted"
                 );
 
-                // A frame on it makes it Discord's window surface.
                 show_page_at([100.0, 100.0, 250.0, 150.0]);
                 let mut tex: Obj = std::ptr::null_mut();
                 let mut off = POINT { x: 0, y: 0 };
@@ -2059,8 +1984,7 @@ mod tests {
                 );
                 release(tex);
                 assert!(method::<EndDrawFn>(s.0, SURF_END_DRAW)(s.0) >= 0);
-                // Discord's surface is made some way Cinder doesn't see: the
-                // device comes from the commit that follows the draw.
+                // surface made some way cinder doesn't see: the device comes from the commit after the draw
                 MAIN_DEVICE.store(0, Ordering::SeqCst);
 
                 let gpu = crate::egui_d3d::Gpu::new().unwrap();
@@ -2103,7 +2027,7 @@ mod tests {
                     Some(root.0)
                 );
 
-                // Another of Discord's rows: hidden.
+                // another discord row: hidden
                 page_view::set_for_test(
                     Some(View {
                         area,
@@ -2120,7 +2044,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|l| l.parent.is_none()));
 
-                // Other devices' commits are left alone.
+                // other devices' commits left alone
                 page_view::set_for_test(
                     Some(View {
                         area,
@@ -2150,7 +2074,6 @@ mod tests {
         Com(back)
     }
 
-    /// BGRA of two pixels of `sc`'s buffer 0, through a staging copy.
     unsafe fn read_pixels(device: &Com, sc: &Com, at: [(u32, u32); 2]) -> ([u8; 4], [u8; 4]) {
         #[repr(C)]
         struct Tex2dDesc([u32; 11]);

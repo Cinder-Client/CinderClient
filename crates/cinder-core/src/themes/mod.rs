@@ -1,23 +1,17 @@
-//! Applying Cinder themes to Phoenix.
+//! applying cinder themes to phoenix
 //!
-//! Phoenix embeds its themes as one JSON document (Dark, Light, Midnight,
-//! Darker; ~750 colours each), parses it once at start-up into a table in its
-//! globals, and copies the active theme's palette into a few heap objects.
+//! phoenix embeds its themes as one json doc (dark, light, midnight, darker, ~750
+//! colours each), parses it once at startup into a table in .data and copies the
+//! active palette into a few heap objects
+//! - startup (apply_at_startup, DllMain, before phoenix code): rewrite colour values
+//!   in the json, same length, so phoenix parses mine as its own. see mana
+//! - live (apply_live, from the settings window): rewrite the parsed table + every
+//!   heap copy, then ask discord to redraw. see live
 //!
-//! - **At start-up** ([`apply_at_startup`], from `DllMain`, before any Phoenix
-//!   code runs) we rewrite colour values inside the JSON document, same length,
-//!   so Phoenix parses our colours as its own. See [`mana`].
-//! - **Live** ([`apply_live`], from the settings window) we rewrite the parsed
-//!   table and every heap copy of the palette, then ask Discord to redraw. See
-//!   [`live`].
-//!
-//! Both work from one model: Phoenix's **original** colours (read from the
-//! unmodified document), the table **currently** in effect, and the **target**
-//! table computed from a theme ([`compute`]). Themes are either explicit colours
-//! or a palette ([`palette`]) that derives every colour from Discord's own.
-//!
-//! The document is found by a string anchor (exactly one match) and cached per
-//! build, verified before use. No hardcoded offsets.
+//! model: original colours (from the untouched doc), the table currently in effect,
+//! and the target table computed from a theme. themes are explicit colours or a
+//! palette that derives everything from discord's own
+//! doc found by a string anchor (exactly once), cached per build, verified before use
 
 pub mod builtin;
 pub mod live;
@@ -33,22 +27,21 @@ use windows_sys::Win32::System::Memory::{
     VirtualProtect, PAGE_PROTECTION_FLAGS, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 
-/// Upper bound on how far the theme document may extend (it's ~220 KB).
+/// it's ~220KB
 const MAX_DOCUMENT: usize = 16 * 1024 * 1024;
 
-// ------------------------------------------------------------ theme specs ---
+// theme specs
 
-/// A theme, loaded and validated, ready to compute colours from.
 #[derive(Debug, Clone)]
 pub struct ThemeSpec {
-    /// Which of Phoenix's themes it changes: "dark", "light", or all if None.
+    /// "dark", "light", or all if None
     pub mode: Option<String>,
     pub palette: Option<palette::Palette>,
-    /// Explicit overrides, applied after the palette.
+    /// applied after the palette
     pub colors: BTreeMap<String, u32>,
 }
 
-/// Load a theme by id: `builtin:<name>` or a file stem in the themes folder.
+/// builtin:<name> or a file stem in the themes folder
 pub fn load_spec(id: &str) -> Result<ThemeSpec, String> {
     let bytes: Vec<u8> = match builtin::get(id) {
         Some(json) => json.as_bytes().to_vec(),
@@ -90,9 +83,8 @@ pub fn load_spec(id: &str) -> Result<ThemeSpec, String> {
     })
 }
 
-// ------------------------------------------------------------- the model ---
+// the model
 
-/// Phoenix's own colours, from its unmodified theme document.
 #[derive(Debug, Clone)]
 pub struct Original {
     pub themes: Vec<OrigTheme>,
@@ -102,12 +94,11 @@ pub struct Original {
 pub struct OrigTheme {
     pub id: String,
     pub mode: String,
-    /// Tokens and values in document order (= Phoenix's table order).
+    /// document order = phoenix's table order
     pub tokens: Vec<String>,
     pub values: Vec<u32>,
 }
 
-/// Colours of every Phoenix theme, in document order.
 pub type Table = Vec<Vec<u32>>;
 
 impl Original {
@@ -134,15 +125,11 @@ impl Original {
     }
 }
 
-/// The result of applying a theme to the original colours.
 #[derive(Debug, Clone)]
 pub struct Computed {
     pub table: Table,
-    /// Distinct tokens whose colour changed.
     pub changed_tokens: usize,
-    /// Phoenix themes that changed (e.g. dark, midnight, darker).
     pub themes: Vec<String>,
-    /// Explicit tokens Phoenix doesn't have.
     pub unknown: Vec<String>,
 }
 
@@ -195,15 +182,11 @@ pub fn compute(orig: &Original, spec: Option<&ThemeSpec>) -> Computed {
             themes.push(theme.id.clone());
         }
     }
-    // Discord's themes of the other mode get the same colours, so the theme
-    // looks the same whichever mode Discord is in: a light theme turns
-    // Discord's dark mode light (with the light theme's dark text), and the
-    // other way round. Same token names, so colours copy across by name.
+    // the other mode's themes get the same colours so it looks the same whichever mode
+    // discord is in (light theme turns dark mode light and the other way round)
     //
-    // A copy must never be byte-for-byte the same as another theme: switching
-    // themes while Discord runs finds each theme's colours by their exact
-    // contents (see `live`). So copy `n` has the blue of its colour `n` off by
-    // one (1/255: invisible), which makes every copy unique.
+    // a copy can't be byte-identical to another theme because live switching finds them
+    // by exact contents. copy n has colour n's blue off by one (1/255, invisible)
     if let Some(mode) = spec.mode.as_deref() {
         let src = orig
             .themes
@@ -257,11 +240,10 @@ pub fn compute(orig: &Original, spec: Option<&ThemeSpec>) -> Computed {
     }
 }
 
-// ------------------------------------------------------------ live state ---
+// live state
 
 struct State {
     original: Option<Original>,
-    /// The table currently in Phoenix's memory.
     current: Option<Table>,
 }
 
@@ -269,12 +251,11 @@ static STATE: Mutex<State> = Mutex::new(State {
     original: None,
     current: None,
 });
-/// The theme currently in effect (None = Discord's own colours).
+/// None = discord's own colours
 static EFFECTIVE: Mutex<Option<String>> = Mutex::new(None);
 
-/// Bumped whenever Discord's colours change (start-up or live switch).
+/// bumped whenever discord's colours change
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-/// The applied theme's mode ("dark", "light"), if it picks one.
 static MODE: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn generation() -> u64 {
@@ -290,9 +271,8 @@ fn changed(mode: Option<String>) {
     crate::plugins::emit("cinder.theme-changed", &format!("{{\"theme\":{theme}}}"));
 }
 
-/// The colours (0xRRGGBBAA) Discord uses now for `tokens`, from its dark
-/// theme (light if the applied theme is a light one). `None` before Cinder
-/// has read Discord's colours (no theme applied: Discord's own).
+/// what discord uses now for `tokens` (dark theme, light if the theme is light)
+/// None before cinder read discord's colours
 pub fn current_colors(tokens: &[&str]) -> Option<Vec<Option<u32>>> {
     let light = MODE.lock().ok()?.as_deref() == Some("light");
     let st = STATE.lock().ok()?;
@@ -327,12 +307,10 @@ fn set_effective(id: Option<&str>) {
     }
 }
 
-// -------------------------------------------------------------- start-up ---
+// startup
 
-/// What happened at start-up, for the settings window.
 #[derive(Debug, Clone)]
 pub enum StartupTheme {
-    /// No theme selected.
     None,
     Applied {
         id: String,
@@ -352,9 +330,8 @@ pub fn startup_result() -> Option<&'static StartupTheme> {
     STARTUP.get()
 }
 
-/// Apply the selected theme, if any, by rewriting Phoenix's theme document
-/// before Phoenix parses it. Runs under the loader lock: file reads and memory
-/// writes only. All writes happen after every check has passed.
+/// rewrites the theme doc before phoenix parses it. loader lock: file reads and
+/// memory writes only, nothing written until every check passes
 pub fn apply_at_startup() {
     let t0 = Instant::now();
     let result = match Settings::load().active_theme {
@@ -431,9 +408,8 @@ fn apply_to_document(id: &str) -> Result<StartupTheme, String> {
     })
 }
 
-// ------------------------------------------------------------------ live ---
+// live
 
-/// The outcome of a live switch, for the settings window.
 #[derive(Debug, Clone, Default)]
 pub struct LiveResult {
     pub tokens: usize,
@@ -441,7 +417,7 @@ pub struct LiveResult {
     pub unknown: Vec<String>,
 }
 
-/// Switch to `id` (None = Discord's own colours) without restarting.
+/// None = discord's own colours, no restart
 pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     let _one = ONE_AT_A_TIME
@@ -453,7 +429,7 @@ pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
         .lock()
         .map_err(|_| "theme state is unavailable; restart Discord")?;
     if st.original.is_none() {
-        // No theme was applied at start-up, so the document is still original.
+        // nothing applied at startup so the doc is still original
         let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
         let pe = module
             .parse()
@@ -469,7 +445,7 @@ pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
     };
 
     let computed = compute(original, spec.as_ref());
-    // Our own copies of palettes must never be mistaken for Phoenix's.
+    // my own palette copies must never be taken for phoenix's
     let mut ours: Vec<(usize, usize)> = Vec::new();
     for v in original
         .themes
@@ -480,7 +456,6 @@ pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
     {
         ours.push((v.as_ptr() as usize, v.len() * 4));
     }
-    // The report is logged by `rewrite`.
     live::rewrite(current, &computed.table, &ours)?;
 
     st.current = Some(computed.table);
@@ -494,10 +469,9 @@ pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
     })
 }
 
-// -------------------------------------------------------------- document ---
+// document
 
 fn read_document<'a>(pe: &Pe<'a>, rva: u32) -> Result<(&'a [u8], mana::ManaDoc), String> {
-    // The document is ~220 KB; the cap only bounds the walk if it's malformed.
     let buf = pe
         .read_to_section_end(rva, MAX_DOCUMENT)
         .ok_or("can't read the theme document")?;
@@ -506,7 +480,6 @@ fn read_document<'a>(pe: &Pe<'a>, rva: u32) -> Result<(&'a [u8], mana::ManaDoc),
     Ok((buf, doc))
 }
 
-/// Search `.rdata` for the document; exactly one copy, or an error.
 fn find_document(pe: &Pe) -> Result<u32, String> {
     let hits = find_bytes(pe, mana::ANCHOR, &[".rdata"]);
     match hits.as_slice() {
@@ -519,8 +492,6 @@ fn find_document(pe: &Pe) -> Result<u32, String> {
     }
 }
 
-/// Find the document's RVA: the per-build cache if its anchor still checks
-/// out, else [`find_document`].
 fn locate_document(pe: &Pe) -> Result<u32, String> {
     let build = pe.build_id();
     let cache = build
@@ -549,11 +520,8 @@ fn locate_document(pe: &Pe) -> Result<u32, String> {
     Ok(rva)
 }
 
-/// Overwrite colour values inside the document at `doc_addr`.
-///
 /// # Safety
-/// `doc_addr..doc_addr + doc_len` must be the live theme document and every
-/// write must lie inside it (guaranteed by `mana::scan`).
+/// `doc_addr..+doc_len` is the live theme doc and every write lands inside it (mana::scan makes sure)
 unsafe fn write_values(
     doc_addr: usize,
     doc_len: usize,
@@ -564,8 +532,7 @@ unsafe fn write_values(
     }
     let region = doc_addr as *const core::ffi::c_void;
     let mut old: PAGE_PROTECTION_FLAGS = 0;
-    // Image pages accept PAGE_READWRITE (becoming private copy-on-write pages);
-    // fall back to PAGE_WRITECOPY just in case.
+    // image pages take PAGE_READWRITE (become private cow pages), PAGE_WRITECOPY as a fallback
     if VirtualProtect(region, doc_len, PAGE_READWRITE, &mut old) == 0
         && VirtualProtect(region, doc_len, PAGE_WRITECOPY, &mut old) == 0
     {
@@ -586,7 +553,7 @@ unsafe fn write_values(
 mod tests {
     use super::*;
 
-    /// Cinder's own pages take Discord's colours as the theme changed them.
+    /// cinder's pages follow discord's colours after a theme change
     #[test]
     fn current_colors_follow_the_applied_theme() {
         let theme = |id: &str, mode: &str, values: Vec<u32>| OrigTheme {
@@ -657,13 +624,10 @@ mod tests {
         }
     }
 
-    /// A theme is made for one mode; Discord's other mode gets its colours
-    /// too, so it shows whichever mode Discord is in.
     #[test]
     fn a_theme_shows_in_either_mode() {
         let orig = tiny_original();
-        // Each copy differs from what it copies in one colour's blue, by
-        // one: invisible, and it keeps every theme's colours unique.
+        // each copy is off by one in one colour's blue, keeps every theme unique
         let nearly = |a: &[u32], b: &[u32]| {
             let off: Vec<u32> = a
                 .iter()
@@ -673,12 +637,9 @@ mod tests {
                 .collect();
             off == [0x100]
         };
-        // A dark theme: the light table gets the dark result.
         let c = compute(&orig, Some(&load_spec("builtin:abyss").unwrap()));
         assert_eq!(c.themes, ["dark", "light"]);
         assert!(nearly(&c.table[1], &c.table[0]), "{:x?}", c.table);
-        // A light theme: the dark table gets the light result (light
-        // backgrounds, the light theme's own text colours).
         let c = compute(&orig, Some(&load_spec("builtin:rosewater").unwrap()));
         assert_eq!(c.themes, ["light", "dark"]);
         assert!(nearly(&c.table[0], &c.table[1]), "{:x?}", c.table);
@@ -688,8 +649,6 @@ mod tests {
         );
     }
 
-    /// Copies into several themes are unique too (each is off in a
-    /// different colour), so a live switch can tell them all apart.
     #[test]
     fn copies_are_all_different() {
         let theme = |id: &str, mode: &str, v: u32| OrigTheme {
@@ -774,9 +733,8 @@ mod tests {
         assert!(load_spec("builtin:does-not-exist").is_err());
     }
 
-    /// End to end against the installed Phoenix, laid out the way the Windows
-    /// loader maps it, running the same reads as inside Discord. Read-only.
-    /// `CINDER_PHOENIX_EXE=path cargo test -p cinder-core -- --ignored`
+    /// end to end against the installed phoenix mapped like the loader does. read-only
+    /// CINDER_PHOENIX_EXE=path cargo test -p cinder-core -- --ignored
     #[test]
     #[ignore]
     fn real_image_mapped_layout() {
@@ -818,8 +776,6 @@ mod tests {
                 "{}: a palette theme should recolour a lot",
                 b.id
             );
-            // Every theme's colours stay unique (a live switch finds them by
-            // their contents).
             for x in 0..c.table.len() {
                 for y in x + 1..c.table.len() {
                     assert_ne!(c.table[x], c.table[y], "{}: themes {x} and {y} match", b.id);
@@ -827,7 +783,7 @@ mod tests {
             }
         }
 
-        // Apply one to our copy of the document; it must still parse.
+        // apply one to my copy of the doc, it still has to parse
         let spec = load_spec("builtin:abyss").unwrap();
         let c = compute(&original, Some(&spec));
         let mut copy = buf[..len].to_vec();

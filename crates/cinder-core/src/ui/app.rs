@@ -1,5 +1,4 @@
-//! The settings pages: Plugins (a grid of cards, and a page for each plugin),
-//! the message log, Themes and About.
+//! settings pages: plugins grid + per plugin page, message log, themes, about
 
 use super::widgets::{self as w, Icon, Kind};
 use super::{style, Page};
@@ -12,16 +11,13 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-/// How often the plugin/theme folders are re-read while the window is shown.
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
-/// The page column's widest, the least room beside it, and the space above
-/// it (logical pixels), in Discord's settings and in Cinder's own window.
+/// page column max width, min side room, top gap. discord settings vs own window
 const EMBEDDED_WIDTH: f32 = 1080.0;
 const EMBEDDED_SIDE: f32 = 40.0;
 const EMBEDDED_TOP: f32 = 48.0;
 const WINDOW_SIDE: f32 = 32.0;
 const WINDOW_TOP: f32 = 30.0;
-/// Space between cards.
 const GAP: f32 = 16.0;
 const PLUGIN_CARD_H: f32 = 262.0;
 const THEME_CARD_H: f32 = 268.0;
@@ -34,7 +30,6 @@ enum Filter {
     Disabled,
 }
 
-/// What happened to a plugin card this frame.
 enum CardAction {
     Toggle(bool),
     Open,
@@ -46,26 +41,19 @@ pub struct SettingsApp {
     themes: Vec<ThemeEntry>,
     plugins: Vec<PluginEntry>,
     last_scan: Option<Instant>,
-    /// One-line feedback (e.g. a failed save), shown at the top of the page.
+    /// one line feedback at the top, eg a failed save
     message: Option<(String, egui::Color32)>,
     builtins: Vec<ThemeEntry>,
-    /// A live theme switch in progress: the theme, and where its result comes.
+    /// live theme switch in flight: theme id + where the result lands
     live_pending: Option<(Option<String>, Receiver<LiveOutcome>)>,
-    /// The last live switch's theme and result.
     live_last: Option<(Option<String>, LiveOutcome)>,
-    /// The theme generation this context's style was made for.
     style_generation: u64,
-    /// The Plugins page shows the message log instead of the plugin list.
     log_open: bool,
-    /// The message log as last read, and its generation.
     log_entries: Vec<crate::message_log::Entry>,
     log_generation: u64,
-    /// The plugin whose own page is open.
     plugin_open: Option<String>,
-    /// The plugin search box and filter.
     query: String,
     filter: Filter,
-    /// The theme file format's example is shown.
     show_format: bool,
 }
 
@@ -95,9 +83,7 @@ impl SettingsApp {
     }
 
     fn rescan(&mut self) {
-        // The settings window and the page inside Discord's settings each
-        // keep a copy; changes are saved straight away, so re-reading keeps
-        // both current.
+        // discord settings page and the window each hold a copy, saves are instant so reload keeps both in sync
         self.settings = Settings::load();
         self.themes = crate::paths::themes_dir()
             .map(|d| catalog::scan_themes(&d))
@@ -109,8 +95,7 @@ impl SettingsApp {
     }
 
     fn save(&mut self) {
-        // What's switched elsewhere (the composer's toggle, the tour) is
-        // kept as it is on disk, not as this copy last saw it.
+        // keep what got toggled elsewhere (composer toggle, tour) as it is on disk
         let disk = Settings::load();
         self.settings.anonymise_paused = disk.anonymise_paused;
         self.settings.tutorial_seen = disk.tutorial_seen;
@@ -148,7 +133,6 @@ impl SettingsApp {
         crate::plugins::sync();
     }
 
-    /// How a plugin is doing, as a colour and a word.
     fn plugin_state(&self, p: &PluginEntry) -> (Color32, String) {
         use crate::plugins::Status;
         if !p.problems.is_empty() {
@@ -175,8 +159,7 @@ impl SettingsApp {
 
 impl eframe::App for SettingsApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Contain any bug in the UI code: a panic here must never reach winit
-        // (and from there Discord). On a panic, the frame is skipped and logged.
+        // a panic in ui code must never reach winit and discord. skip the frame and log it
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.frame(ctx)));
         if result.is_err() {
             log::error!("settings: a UI frame panicked; skipped");
@@ -189,7 +172,6 @@ impl eframe::App for SettingsApp {
 }
 
 impl SettingsApp {
-    /// Follow the active theme's colours.
     fn restyle(&mut self, ctx: &egui::Context) {
         let generation = style::refresh();
         if generation != self.style_generation {
@@ -203,7 +185,7 @@ impl SettingsApp {
         if let Some(page) = super::take_requested_page() {
             self.go_to(page);
         }
-        // Closing hides instead: one event loop per process, so we keep it.
+        // hide on close, only one event loop per process
         let close = ctx.input(|i| i.viewport().close_requested());
         let typing = ctx.memory(|m| m.focused().is_some());
         let esc = !typing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -231,15 +213,13 @@ impl SettingsApp {
         self.page = page;
     }
 
-    /// The page as a centred column that scrolls, with the brand glow behind.
+    /// centred scrolling column with the glow behind
     fn centred_page(&mut self, ctx: &egui::Context, side: f32, top: f32) {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(style::content()))
             .show(ctx, |ui| {
                 w::page_glow(ui.painter(), ui.max_rect());
-                // Measure here, outside the scroll area: its inner width isn't
-                // reliably the visible width, and content wider than the view
-                // gets clipped on the right.
+                // measure out here, the scroll area's inner width isn't the visible width and wide stuff gets clipped
                 let full = ui.available_width();
                 let column = (full - 2.0 * side).clamp(200.0, EMBEDDED_WIDTH);
                 egui::ScrollArea::vertical()
@@ -249,7 +229,7 @@ impl SettingsApp {
                         ui.horizontal(|ui| {
                             ui.add_space(((full - column) / 2.0).max(0.0));
                             ui.vertical(|ui| {
-                                // Leave room for the scroll bar.
+                                // room for the scroll bar
                                 ui.set_width((column - 12.0).max(200.0));
                                 self.page_body(ui);
                             });
@@ -259,7 +239,6 @@ impl SettingsApp {
             });
     }
 
-    /// The current page with its feedback line above it.
     fn page_body(&mut self, ui: &mut egui::Ui) {
         if let Some((msg, color)) = self.message.clone() {
             let icon = if color == style::OK {
@@ -283,9 +262,7 @@ impl SettingsApp {
         }
     }
 
-    /// One frame of `page` shown inside Discord's settings (the whole egui
-    /// screen is Discord's page area). Laid out like Discord's own pages: a
-    /// centred column, scrolling with the page.
+    /// one frame of a page inside discord settings, the whole egui screen is discord's page area
     pub(crate) fn embedded(&mut self, ctx: &egui::Context, page: Page) {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.embedded_frame(ctx, page)
@@ -351,7 +328,7 @@ impl SettingsApp {
                 ] {
                     if nav_item(ui, icon, label, self.page == page).clicked() {
                         self.go_to(page);
-                        // The list, not the page that was open in it.
+                        // back to the list
                         self.plugin_open = None;
                         self.log_open = false;
                     }
@@ -372,7 +349,7 @@ impl SettingsApp {
             });
     }
 
-    // ------------------------------------------------------------ plugins ---
+    // plugins
 
     fn plugins_page(&mut self, ui: &mut egui::Ui) {
         if self.log_open {
@@ -405,7 +382,6 @@ impl SettingsApp {
             self.rescan();
         }
 
-        // What each plugin is doing, for the chips and the cards.
         let states: Vec<(Color32, String)> =
             self.plugins.iter().map(|p| self.plugin_state(p)).collect();
         let enabled = |p: &PluginEntry| self.settings.enabled_plugins.contains(&p.id);
@@ -432,7 +408,12 @@ impl SettingsApp {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let search_w = if wide { width - 424.0 } else { width };
-            w::search(ui, &mut self.query, "Search plugins by name or feature", search_w);
+            w::search(
+                ui,
+                &mut self.query,
+                "Search plugins by name or feature",
+                search_w,
+            );
             if wide {
                 ui.add_space(6.0);
                 chips(ui);
@@ -516,11 +497,10 @@ impl SettingsApp {
         if add_clicked {
             self.open_folder(crate::paths::plugins_dir());
         }
-        // Plugins change state on their own thread.
+        // plugins change state on their own thread
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
-    /// A plugin's own page: what it is, its settings and permissions.
     fn plugin_page(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
         if w::back_link(ui, "All plugins").clicked() {
             self.plugin_open = None;
@@ -543,7 +523,12 @@ impl SettingsApp {
                         w::pill(ui, &format!("v{v}"));
                     }
                     if let Some(a) = &p.author {
-                        w::text_line(ui, &format!("by {a}"), w::regular(14.5), style::text_muted());
+                        w::text_line(
+                            ui,
+                            &format!("by {a}"),
+                            w::regular(14.5),
+                            style::text_muted(),
+                        );
                     }
                     w::status(ui, color, &state);
                 });
@@ -597,7 +582,6 @@ impl SettingsApp {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
-    /// The plugin page's main column: about, what it keeps, its settings.
     fn plugin_main(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
         w::titled_card(ui, "About", |ui| {
             let about = p
@@ -691,7 +675,6 @@ impl SettingsApp {
         }
     }
 
-    /// Message Logger's counts and buttons.
     fn message_log_card(&mut self, ui: &mut egui::Ui) {
         use crate::message_log as ml;
         self.refresh_log();
@@ -706,7 +689,13 @@ impl SettingsApp {
             .filter(|e| !e.edits.is_empty())
             .count();
         let live = ml::capturing() || !self.log_entries.is_empty();
-        let number = |n: usize| if live { n.to_string() } else { "\u{2014}".into() };
+        let number = |n: usize| {
+            if live {
+                n.to_string()
+            } else {
+                "\u{2014}".into()
+            }
+        };
         let (remembered, dropped) = ml::stats();
         let (mut view, mut export, mut clear) = (false, false, false);
         w::titled_card(ui, "Message log", |ui| {
@@ -758,7 +747,6 @@ impl SettingsApp {
         }
     }
 
-    /// The plugin page's side column: permissions, details, buttons.
     fn plugin_side(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
         let mut grant = None;
         w::titled_card(ui, "Permissions", |ui| {
@@ -805,8 +793,12 @@ impl SettingsApp {
             let text = |ui: &mut egui::Ui, s: &str| {
                 w::text_line(ui, s, w::semibold(14.5), w::heading_color());
             };
-            w::key_value(ui, "Author", |ui| text(ui, p.author.as_deref().unwrap_or("Unknown")));
-            w::key_value(ui, "Version", |ui| text(ui, p.version.as_deref().unwrap_or("\u{2014}")));
+            w::key_value(ui, "Author", |ui| {
+                text(ui, p.author.as_deref().unwrap_or("Unknown"))
+            });
+            w::key_value(ui, "Version", |ui| {
+                text(ui, p.version.as_deref().unwrap_or("\u{2014}"))
+            });
             w::key_value(ui, "Status", |ui| w::status(ui, color, &state));
             let file = p
                 .main
@@ -822,11 +814,16 @@ impl SettingsApp {
         w::titled_card(ui, "Manage", |ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.add_enabled_ui(on, |ui| {
-                restart = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Restart plugin")
-                    .clicked();
+                restart =
+                    w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Restart plugin").clicked();
             });
-            folder = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open plugin folder")
-                .clicked();
+            folder = w::button(
+                ui,
+                Kind::Secondary,
+                Some(Icon::Folder),
+                "Open plugin folder",
+            )
+            .clicked();
         });
         if restart {
             crate::plugins::restart(&p.id);
@@ -837,7 +834,7 @@ impl SettingsApp {
         }
     }
 
-    /// Save the message log as a text file in Downloads, for the user.
+    /// dump the log to a txt in downloads
     fn export_log(&mut self) {
         self.refresh_log();
         if self.log_entries.is_empty() {
@@ -880,11 +877,11 @@ impl SettingsApp {
         }
     }
 
-    // -------------------------------------------------------- message log ---
+    // message log
 
     fn message_log_page(&mut self, ui: &mut egui::Ui) {
         use crate::message_log as ml;
-        /// The newest messages shown (the log keeps more).
+        /// newest shown, the log keeps more
         const SHOW: usize = 200;
         self.refresh_log();
         if w::back_link(ui, "Message Logger").clicked() {
@@ -962,7 +959,9 @@ impl SettingsApp {
                 });
                 let edits = e.edits.len();
                 let what = match e.deleted_at {
-                    Some(t) if edits > 0 => format!("Deleted {} \u{b7} edited {edits}\u{d7}", ago(now, t)),
+                    Some(t) if edits > 0 => {
+                        format!("Deleted {} \u{b7} edited {edits}\u{d7}", ago(now, t))
+                    }
                     Some(t) => format!("Deleted {}", ago(now, t)),
                     None => format!("Edited {edits}\u{d7}, last {}", ago(now, e.last)),
                 };
@@ -975,11 +974,15 @@ impl SettingsApp {
                             .color(style::text_muted()),
                     );
                 }
-                ui.label(RichText::new(or_no_text(&e.content)).size(15.0).color(if deleted {
-                    w::mix(style::DANGER, Color32::WHITE, 0.25)
-                } else {
-                    style::text()
-                }));
+                ui.label(
+                    RichText::new(or_no_text(&e.content))
+                        .size(15.0)
+                        .color(if deleted {
+                            w::mix(style::DANGER, Color32::WHITE, 0.25)
+                        } else {
+                            style::text()
+                        }),
+                );
                 for a in &e.attachments {
                     ui.label(
                         RichText::new(format!("Attachment: {a}"))
@@ -1006,7 +1009,7 @@ impl SettingsApp {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
-    // ------------------------------------------------------------- themes ---
+    // themes
 
     fn themes_page(&mut self, ui: &mut egui::Ui) {
         let (mut open, mut refresh) = (false, false);
@@ -1101,7 +1104,8 @@ impl SettingsApp {
         if create {
             match crate::paths::themes_dir().map(|d| catalog::write_example_theme(&d)) {
                 Some(Ok(path)) => {
-                    self.message = Some((format!("Example theme at {}", path.display()), style::OK));
+                    self.message =
+                        Some((format!("Example theme at {}", path.display()), style::OK));
                     self.rescan();
                 }
                 Some(Err(e)) => {
@@ -1114,7 +1118,7 @@ impl SettingsApp {
             }
         }
 
-        // A theme that was active but whose file is gone.
+        // active theme whose file is gone
         if let Some(id) = &self.settings.active_theme {
             let known = self
                 .themes
@@ -1185,8 +1189,7 @@ impl SettingsApp {
         }
     }
 
-    /// Switch Discord to `id` on a worker thread; the result arrives in
-    /// [`Self::poll_live`].
+    /// switch theme on a worker, result picked up in poll_live
     fn start_live(&mut self, ctx: &egui::Context, id: Option<String>) {
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -1241,13 +1244,13 @@ impl SettingsApp {
             .unwrap_or_else(|| id.to_string())
     }
 
-    /// What's applied right now, and anything that needs the user.
     fn theme_status(&self, ui: &mut egui::Ui) {
         use crate::themes::StartupTheme;
         let title = |ui: &mut egui::Ui, s: &str, c: Color32| {
             w::text_line(ui, s, w::semibold(15.0), c);
         };
-        let body = |ui: &mut egui::Ui, s: &str| w::paragraph(ui, s, w::regular(14.0), style::text());
+        let body =
+            |ui: &mut egui::Ui, s: &str| w::paragraph(ui, s, w::regular(14.0), style::text());
 
         if let Some((id, _)) = &self.live_pending {
             let name = id
@@ -1277,7 +1280,6 @@ impl SettingsApp {
                 return;
             };
             let name = self.theme_name(id);
-            // Details from whichever step applied it.
             let (tokens, themes, unknown) = match (&self.live_last, crate::themes::startup_result())
             {
                 (Some((_, Ok(r))), _) => (r.tokens, r.themes.clone(), r.unknown.clone()),
@@ -1293,7 +1295,11 @@ impl SettingsApp {
                 _ => (0, Vec::new(), Vec::new()),
             };
             w::callout(ui, Icon::Check, style::OK, |ui| {
-                title(ui, &format!("\"{name}\" is applied"), w::mix(style::OK, Color32::WHITE, 0.3));
+                title(
+                    ui,
+                    &format!("\"{name}\" is applied"),
+                    w::mix(style::OK, Color32::WHITE, 0.3),
+                );
                 if tokens > 0 {
                     body(
                         ui,
@@ -1308,7 +1314,10 @@ impl SettingsApp {
                 if !unknown.is_empty() {
                     w::paragraph(
                         ui,
-                        &format!("Not in this Discord build, so skipped: {}", unknown.join(", ")),
+                        &format!(
+                            "Not in this Discord build, so skipped: {}",
+                            unknown.join(", ")
+                        ),
                         w::regular(13.0),
                         style::WARN,
                     );
@@ -1317,7 +1326,7 @@ impl SettingsApp {
             return;
         }
 
-        // What's applied differs from what's chosen: say why.
+        // applied != chosen, say why
         let reason = match (&self.live_last, crate::themes::startup_result()) {
             (Some((_, Err(e))), _) => Some(e.clone()),
             (_, Some(StartupTheme::Failed { reason, .. })) => Some(reason.clone()),
@@ -1326,7 +1335,10 @@ impl SettingsApp {
         w::callout(ui, Icon::Warning, style::WARN, |ui| {
             title(ui, "Restart Discord to apply your change", style::WARN);
             if let Some(r) = reason {
-                body(ui, &format!("It couldn't be applied while Discord runs: {r}"));
+                body(
+                    ui,
+                    &format!("It couldn't be applied while Discord runs: {r}"),
+                );
             }
             body(
                 ui,
@@ -1335,7 +1347,7 @@ impl SettingsApp {
         });
     }
 
-    // -------------------------------------------------------------- about ---
+    // about
 
     fn about_page(&mut self, ui: &mut egui::Ui) {
         let mut tour = false;
@@ -1401,10 +1413,15 @@ impl SettingsApp {
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
-                cinder = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open Cinder folder")
-                    .clicked();
-                logs = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open log folder")
-                    .clicked();
+                cinder = w::button(
+                    ui,
+                    Kind::Secondary,
+                    Some(Icon::Folder),
+                    "Open Cinder folder",
+                )
+                .clicked();
+                logs =
+                    w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open log folder").clicked();
             });
         });
         if cinder {
@@ -1491,7 +1508,6 @@ impl SettingsApp {
     }
 }
 
-/// Which plugin setting a row changes.
 #[derive(Clone, Copy)]
 enum Setting {
     InChat,
@@ -1499,14 +1515,12 @@ enum Setting {
     Anonymise,
 }
 
-/// A small grey heading over a group of cards.
 fn section(ui: &mut egui::Ui, title: &str) {
     w::text_line(ui, title, w::semibold(12.5), style::text_muted());
     ui.add_space(10.0);
 }
 
-/// `n` cards, `h` tall, in up to three columns at least `min_w` wide. `card`
-/// draws card `i` into its rect.
+/// n cards h tall, up to 3 columns min_w wide
 fn grid(
     ui: &mut egui::Ui,
     n: usize,
@@ -1530,8 +1544,7 @@ fn grid(
     }
 }
 
-/// A card that lifts a little under the pointer. Returns the card's rect as
-/// drawn, its response, and how hovered it is (0..1).
+/// card that lifts on hover. returns rect, response, hover amount 0..1
 fn lifting_card(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1543,26 +1556,26 @@ fn lifting_card(
     let hover = ui
         .ctx()
         .animate_bool_with_time(id.with("hover"), resp.contains_pointer(), 0.15);
-    let sel = ui.ctx().animate_bool_with_time(id.with("sel"), selected, 0.2);
+    let sel = ui
+        .ctx()
+        .animate_bool_with_time(id.with("sel"), selected, 0.2);
     let rect = rect.translate(vec2(0.0, -2.0 * hover));
     let p = ui.painter();
     w::card_shadow(p, rect, hover);
-    p.rect_filled(rect, 14, w::mix(w::card_fill(), w::card_hover_fill(), hover));
-    let edge = w::mix(w::border(), style::brand().gamma_multiply(0.7), hover);
-    let edge = w::mix(edge, style::brand(), sel);
-    p.rect_stroke(
+    p.rect_filled(
         rect,
         14,
-        Stroke::new(1.0 + sel, edge),
-        StrokeKind::Inside,
+        w::mix(w::card_fill(), w::card_hover_fill(), hover),
     );
+    let edge = w::mix(w::border(), style::brand().gamma_multiply(0.7), hover);
+    let edge = w::mix(edge, style::brand(), sel);
+    p.rect_stroke(rect, 14, Stroke::new(1.0 + sel, edge), StrokeKind::Inside);
     if resp.hovered() && sense.senses_click() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (rect, resp, hover)
 }
 
-/// One plugin as a card: icon, switch, name, description, status.
 fn plugin_card(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -1581,7 +1594,10 @@ fn plugin_card(
         Rect::from_min_size(inner.min, vec2(48.0, 48.0)),
         w::plugin_icon(&p.id),
     );
-    let switch = Rect::from_min_size(pos2(inner.right() - 42.0, inner.top() + 2.0), vec2(42.0, 24.0));
+    let switch = Rect::from_min_size(
+        pos2(inner.right() - 42.0, inner.top() + 2.0),
+        vec2(42.0, 24.0),
+    );
     let mut child = ui.new_child(UiBuilder::new().max_rect(switch).id_salt(("switch", &p.id)));
     let mut now = on;
     if w::toggle_enabled(&mut child, &mut now, p.problems.is_empty()).changed() {
@@ -1589,7 +1605,14 @@ fn plugin_card(
     }
 
     let mut y = inner.top() + 60.0;
-    let name = w::clipped(&painter, &p.name, w::bold(17.0), w::heading_color(), inner.width(), 1);
+    let name = w::clipped(
+        &painter,
+        &p.name,
+        w::bold(17.0),
+        w::heading_color(),
+        inner.width(),
+        1,
+    );
     let name_h = name.size().y;
     painter.galley(pos2(inner.left(), y), name, w::heading_color());
     y += name_h + 6.0;
@@ -1637,28 +1660,61 @@ fn plugin_card(
     action
 }
 
-/// One theme as a card with a small picture of Discord in its colours.
-/// Returns whether it was clicked.
-fn theme_card(ui: &mut egui::Ui, rect: Rect, t: &ThemeEntry, selected: bool, enabled: bool) -> bool {
+/// theme card with a tiny discord in its colours, returns clicked
+fn theme_card(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    t: &ThemeEntry,
+    selected: bool,
+    enabled: bool,
+) -> bool {
     let id = egui::Id::new(("cinder-theme-card", t.id.as_str(), t.builtin));
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp, hover) = lifting_card(ui, rect, id, sense, selected);
     let painter = ui.painter().clone();
-    let tint = t.swatch.first().and_then(|c| hex_color(c)).unwrap_or(style::content());
-    let accent = t.swatch.get(1).and_then(|c| hex_color(c)).unwrap_or(style::brand());
-    let preview = Rect::from_min_size(rect.min + vec2(12.0, 12.0), vec2(rect.width() - 24.0, 112.0));
+    let tint = t
+        .swatch
+        .first()
+        .and_then(|c| hex_color(c))
+        .unwrap_or(style::content());
+    let accent = t
+        .swatch
+        .get(1)
+        .and_then(|c| hex_color(c))
+        .unwrap_or(style::brand());
+    let preview = Rect::from_min_size(
+        rect.min + vec2(12.0, 12.0),
+        vec2(rect.width() - 24.0, 112.0),
+    );
     discord_preview(&painter, preview, tint, accent);
 
-    let inner = Rect::from_min_max(pos2(rect.left() + 18.0, preview.bottom() + 14.0), rect.max - vec2(18.0, 16.0));
+    let inner = Rect::from_min_max(
+        pos2(rect.left() + 18.0, preview.bottom() + 14.0),
+        rect.max - vec2(18.0, 16.0),
+    );
     let mut right = inner.right();
     if let Some(m) = &t.mode {
         let g = painter.layout_no_wrap(m.to_string(), w::semibold(12.0), style::text());
-        let r = Rect::from_min_size(pos2(inner.right() - g.size().x - 14.0, inner.top() + 1.0), g.size() + vec2(14.0, 6.0));
+        let r = Rect::from_min_size(
+            pos2(inner.right() - g.size().x - 14.0, inner.top() + 1.0),
+            g.size() + vec2(14.0, 6.0),
+        );
         painter.rect_filled(r, 6, w::raised());
         painter.galley(r.min + vec2(7.0, 3.0), g, style::text());
         right = r.left() - 8.0;
     }
-    let name = w::clipped(&painter, &t.name, w::bold(16.5), w::heading_color(), right - inner.left(), 1);
+    let name = w::clipped(
+        &painter,
+        &t.name,
+        w::bold(16.5),
+        w::heading_color(),
+        right - inner.left(),
+        1,
+    );
     let name_h = name.size().y;
     painter.galley(inner.min, name, w::heading_color());
 
@@ -1673,7 +1729,14 @@ fn theme_card(ui: &mut egui::Ui, rect: Rect, t: &ThemeEntry, selected: bool, ena
         Some(problem) => (problem.clone(), style::DANGER),
         None => {
             let d = t.description.clone().unwrap_or_default();
-            (if meta.is_empty() { d } else { format!("{meta}\n{d}") }, style::text_muted())
+            (
+                if meta.is_empty() {
+                    d
+                } else {
+                    format!("{meta}\n{d}")
+                },
+                style::text_muted(),
+            )
         }
     };
     let desc = w::clipped(&painter, &text, w::regular(13.5), color, inner.width(), 2);
@@ -1685,7 +1748,12 @@ fn theme_card(ui: &mut egui::Ui, rect: Rect, t: &ThemeEntry, selected: bool, ena
     if selected {
         let c = style::OK;
         painter.circle_filled(pos2(inner.left() + 8.0, fy), 8.0, c.gamma_multiply(0.25));
-        w::draw_icon(&painter, Rect::from_center_size(pos2(inner.left() + 8.0, fy), vec2(10.0, 10.0)), Icon::Check, c);
+        w::draw_icon(
+            &painter,
+            Rect::from_center_size(pos2(inner.left() + 8.0, fy), vec2(10.0, 10.0)),
+            Icon::Check,
+            c,
+        );
         let g = painter.layout_no_wrap("Active".into(), w::semibold(14.0), c);
         painter.galley(pos2(inner.left() + 22.0, fy - g.size().y / 2.0), g, c);
     } else if enabled {
@@ -1695,19 +1763,26 @@ fn theme_card(ui: &mut egui::Ui, rect: Rect, t: &ThemeEntry, selected: bool, ena
         painter.galley(pos2(inner.left(), fy - g.size().y / 2.0), g, c);
         w::draw_icon(
             &painter,
-            Rect::from_center_size(pos2(inner.left() + gw + 10.0 + 2.0 * hover, fy), vec2(10.0, 10.0)),
+            Rect::from_center_size(
+                pos2(inner.left() + gw + 10.0 + 2.0 * hover, fy),
+                vec2(10.0, 10.0),
+            ),
             Icon::ChevronRight,
             c,
         );
     } else {
-        let g = painter.layout_no_wrap("Can't apply".into(), w::semibold(14.0), style::text_muted());
-        painter.galley(pos2(inner.left(), fy - g.size().y / 2.0), g, style::text_muted());
+        let g =
+            painter.layout_no_wrap("Can't apply".into(), w::semibold(14.0), style::text_muted());
+        painter.galley(
+            pos2(inner.left(), fy - g.size().y / 2.0),
+            g,
+            style::text_muted(),
+        );
     }
     enabled && resp.clicked()
 }
 
-/// A tiny Discord window in `tint` and `accent`: server icons, a channel
-/// list, and a few messages.
+/// mini discord: server icons, channel list, a few messages
 fn discord_preview(p: &egui::Painter, r: Rect, tint: Color32, accent: Color32) {
     let p = p.with_clip_rect(r);
     let light = tint.r() as u32 + tint.g() as u32 + tint.b() as u32 > 3 * 128;
@@ -1726,54 +1801,102 @@ fn discord_preview(p: &egui::Painter, r: Rect, tint: Color32, accent: Color32) {
         }
     };
     p.rect_filled(r, 10, shade(0.32));
-    // Server icons.
     for i in 0..4 {
         let c = pos2(r.left() + 16.0, r.top() + 18.0 + i as f32 * 24.0);
-        let fill = if i == 0 { accent } else { w::mix(shade(0.1), ink(1.0), 0.08) };
+        let fill = if i == 0 {
+            accent
+        } else {
+            w::mix(shade(0.1), ink(1.0), 0.08)
+        };
         p.circle_filled(c, 8.5, fill);
     }
-    // Channel list.
     let list_w = (r.width() * 0.3).clamp(48.0, 90.0);
-    let list = Rect::from_min_max(pos2(r.left() + 32.0, r.top() + 8.0), pos2(r.left() + 32.0 + list_w, r.bottom()));
-    p.rect_filled(list, CornerRadius { nw: 8, ne: 0, sw: 0, se: 0 }, shade(0.16));
+    let list = Rect::from_min_max(
+        pos2(r.left() + 32.0, r.top() + 8.0),
+        pos2(r.left() + 32.0 + list_w, r.bottom()),
+    );
+    p.rect_filled(
+        list,
+        CornerRadius {
+            nw: 8,
+            ne: 0,
+            sw: 0,
+            se: 0,
+        },
+        shade(0.16),
+    );
     for i in 0..5 {
         let y = list.top() + 14.0 + i as f32 * 15.0;
         let wdt = list.width() * [0.7, 0.5, 0.62, 0.45, 0.55][i];
         let c = if i == 1 { ink(0.55) } else { ink(0.22) };
         if i == 1 {
             p.rect_filled(
-                Rect::from_min_size(pos2(list.left() + 5.0, y - 5.0), vec2(list.width() - 10.0, 12.0)),
+                Rect::from_min_size(
+                    pos2(list.left() + 5.0, y - 5.0),
+                    vec2(list.width() - 10.0, 12.0),
+                ),
                 4,
                 ink(0.08),
             );
         }
-        p.rect_filled(Rect::from_min_size(pos2(list.left() + 10.0, y - 2.0), vec2(wdt - 14.0, 4.0)), 2, c);
+        p.rect_filled(
+            Rect::from_min_size(pos2(list.left() + 10.0, y - 2.0), vec2(wdt - 14.0, 4.0)),
+            2,
+            c,
+        );
     }
-    // The chat.
     let chat = Rect::from_min_max(pos2(list.right(), r.top() + 8.0), r.max);
     p.rect_filled(chat, 0, tint);
     for i in 0..2 {
         let y = chat.top() + 18.0 + i as f32 * 30.0;
-        p.circle_filled(pos2(chat.left() + 16.0, y + 4.0), 7.0, if i == 0 { w::mix(accent, ink(1.0), 0.2) } else { ink(0.3) });
-        p.rect_filled(Rect::from_min_size(pos2(chat.left() + 30.0, y - 1.0), vec2(chat.width() * 0.25, 4.0)), 2, ink(0.5));
-        p.rect_filled(Rect::from_min_size(pos2(chat.left() + 30.0, y + 7.0), vec2(chat.width() * [0.55, 0.4][i], 4.0)), 2, ink(0.22));
+        p.circle_filled(
+            pos2(chat.left() + 16.0, y + 4.0),
+            7.0,
+            if i == 0 {
+                w::mix(accent, ink(1.0), 0.2)
+            } else {
+                ink(0.3)
+            },
+        );
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(chat.left() + 30.0, y - 1.0),
+                vec2(chat.width() * 0.25, 4.0),
+            ),
+            2,
+            ink(0.5),
+        );
+        p.rect_filled(
+            Rect::from_min_size(
+                pos2(chat.left() + 30.0, y + 7.0),
+                vec2(chat.width() * [0.55, 0.4][i], 4.0),
+            ),
+            2,
+            ink(0.22),
+        );
     }
-    // The message box, with an accent button.
-    let input = Rect::from_min_max(pos2(chat.left() + 10.0, chat.bottom() - 26.0), pos2(chat.right() - 10.0, chat.bottom() - 8.0));
+    let input = Rect::from_min_max(
+        pos2(chat.left() + 10.0, chat.bottom() - 26.0),
+        pos2(chat.right() - 10.0, chat.bottom() - 8.0),
+    );
     p.rect_filled(input, 6, shade(0.12));
     p.rect_filled(
-        Rect::from_min_max(pos2(input.right() - 26.0, input.top() + 3.0), pos2(input.right() - 4.0, input.bottom() - 3.0)),
+        Rect::from_min_max(
+            pos2(input.right() - 26.0, input.top() + 3.0),
+            pos2(input.right() - 4.0, input.bottom() - 3.0),
+        ),
         4,
         accent,
     );
     p.rect_stroke(r, 10, Stroke::new(1.0_f32, ink(0.08)), StrokeKind::Inside);
 }
 
-/// A row in the window's sidebar.
 fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
     let hover = ui.ctx().animate_bool_with_time(r.id, r.hovered(), 0.12);
-    let sel = ui.ctx().animate_bool_with_time(r.id.with("sel"), selected, 0.18);
+    let sel = ui
+        .ctx()
+        .animate_bool_with_time(r.id.with("sel"), selected, 0.18);
     let p = ui.painter();
     let fill = w::mix(
         w::raised().gamma_multiply(hover),
@@ -1798,11 +1921,14 @@ fn nav_item(ui: &mut egui::Ui, icon: Icon, label: &str, selected: bool) -> egui:
     );
     let tc = w::mix(style::text(), w::heading_color(), sel.max(hover * 0.6));
     let g = p.layout_no_wrap(label.to_owned(), w::semibold(15.0), tc);
-    p.galley(pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0), g, tc);
+    p.galley(
+        pos2(rect.left() + 42.0, rect.center().y - g.size().y / 2.0),
+        g,
+        tc,
+    );
     r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Where a logged message was sent.
 fn place(e: &crate::message_log::Entry) -> String {
     match (&e.channel, &e.guild, e.guild_id) {
         (Some(c), Some(g), _) => format!("#{c} \u{b7} {g}"),
@@ -1829,7 +1955,6 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// `then` (ms since the Unix epoch) relative to `now`.
 fn ago(now: i64, then: i64) -> String {
     let s = (now - then).max(0) / 1000;
     match s {
@@ -1840,11 +1965,11 @@ fn ago(now: i64, then: i64) -> String {
     }
 }
 
-/// (year, month, day, hour, minute, second) in UTC for `ms` since the epoch.
+/// utc (y, mo, d, h, mi, s) from epoch ms
 fn civil(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
     let secs = ms.div_euclid(1000);
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-    // Howard Hinnant's days-to-civil.
+    // howard hinnant's days-to-civil
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -1854,7 +1979,14 @@ fn civil(ms: i64) -> (i64, u32, u32, u32, u32, u32) {
     let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
     let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
     let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d, (rem / 3600) as u32, (rem % 3600 / 60) as u32, (rem % 60) as u32)
+    (
+        y,
+        m,
+        d,
+        (rem / 3600) as u32,
+        (rem % 3600 / 60) as u32,
+        (rem % 60) as u32,
+    )
 }
 
 fn utc(ms: i64) -> String {
@@ -1877,9 +2009,8 @@ fn hex_color(s: &str) -> Option<egui::Color32> {
 mod tests {
     use super::*;
 
-    /// Opens the settings window, shows each page and saves a screenshot of
-    /// it as a .bmp in the folder `CINDER_UI_PREVIEW` names (and does
-    /// nothing without it). `CINDER_UI_PREVIEW_SIZE=w,h` sets the window size.
+    /// screenshots every page as .bmp into CINDER_UI_PREVIEW (no-op without it)
+    /// CINDER_UI_PREVIEW_SIZE=w,h sets the window size
     #[test]
     #[ignore]
     fn ui_preview() {
@@ -1902,7 +2033,12 @@ mod tests {
         }
         const SHOTS: [(&str, Page, Option<&str>, bool); 5] = [
             ("plugins", Page::Plugins, None, false),
-            ("plugin-logger", Page::Plugins, Some("message-logger"), false),
+            (
+                "plugin-logger",
+                Page::Plugins,
+                Some("message-logger"),
+                false,
+            ),
             ("message-log", Page::Plugins, None, true),
             ("themes", Page::Themes, None, false),
             ("about", Page::About, None, false),
@@ -1991,7 +2127,7 @@ mod tests {
     #[test]
     fn dates_are_utc_calendar_dates() {
         assert_eq!(super::utc(0), "1970-01-01 00:00");
-        // 2024-02-29 12:34:56 UTC.
+        // 2024-02-29 12:34:56 utc
         assert_eq!(super::utc(1_709_210_096_000), "2024-02-29 12:34");
         assert_eq!(super::file_stamp(1_709_210_096_000), "20240229-123456");
     }

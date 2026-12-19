@@ -1,20 +1,15 @@
-//! Clicks on Cinder's rows in Discord's settings sidebar.
+//! clicks on cinder's rows in discord's settings sidebar
 //!
-//! The sidebar hands each row a click closure that captures the row's page,
-//! and the row builder boxes it as a `dyn Fn` with a vtable. That closure
-//! type's call method is hooked; the check is a few instructions of assembly.
+//! each row gets a click closure capturing its page, boxed as dyn Fn. that closure's
+//! call method is hooked (a few instructions of asm)
+//! - in-page mode (IN_PAGE, once cinder can draw inside settings): every click goes
+//!   to discord so it switches page + highlights the row. the hook only notes which
+//!   cinder row shows (SHOWN_ROW) and cinder draws over discord's page
+//! - otherwise a cinder row opens the cinder window on that page and discord's handler is skipped
 //!
-//! - In-page mode ([`IN_PAGE`], set once Cinder can draw inside Discord's
-//!   settings): every click goes to Discord, so it switches pages and
-//!   highlights the row itself. The hook only notes which of Cinder's rows is
-//!   showing, if any ([`SHOWN_ROW`]); Cinder draws its page over Discord's.
-//! - Otherwise a click on one of Cinder's rows opens Cinder's window on that
-//!   page instead, and Discord's handler is skipped.
-//!
-//! Found at runtime from the sidebar function and its label calls
-//! ([`crate::sidebar_rows`]): the row builder is the call after a label call
-//! that boxes a closure, and the page's offset inside the closure is where the
-//! sidebar stores the row's page, checked against where the call method reads.
+//! found from the sidebar fn + its label calls: the row builder is the call after a
+//! label call that boxes a closure. the page offset is where the sidebar stores the
+//! row's page, checked against where the call method reads
 
 use crate::sidebar_rows::{self, call_target, ROWS};
 use crate::ui::{self, Page};
@@ -23,28 +18,21 @@ use retour::RawDetour;
 use std::arch::naked_asm;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 
-/// How far after a label call the row builder call is looked for.
 const AFTER_LABEL: u32 = 0x200;
-/// How much of the row builder is searched for the boxing.
 const BUILDER_SPAN: usize = 0x200;
-/// How much of the call method is searched for its reads of the closure.
 const CALL_HEAD: usize = 0x100;
 
-/// What each of Cinder's rows opens, in [`ROWS`] order.
 const TARGETS: [Page; 2] = [Page::Plugins, Page::Themes];
 const _: () = assert!(TARGETS.len() == ROWS.len());
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The click closure's call method.
     pub call: u32,
-    /// Where the closure keeps the row's page.
     pub page_offset: u8,
 }
 
-/// A `dyn` vtable stored by `f`: `lea rax, [rip+V]` then `mov [reg+disp8], rax`.
-/// Returns the vtable's (size, call method) if it looks like a closure's:
-/// drop, size, align, then three methods.
+/// dyn vtable stored by `f` (lea rax,[rip+V]; mov [reg+disp8],rax). returns
+/// (size, call method) if it looks like a closure's: drop, size, align, 3 methods
 fn boxed_closure(pe: &Pe, ft: &FunctionTable, ptr_base: u64, f: u32) -> Option<(u64, u32)> {
     let code = pe.read_rva(f, BUILDER_SPAN)?;
     let fn_rva = |p: u64| -> Option<u32> {
@@ -55,7 +43,7 @@ fn boxed_closure(pe: &Pe, ft: &FunctionTable, ptr_base: u64, f: u32) -> Option<(
     for i in 0..code.len().saturating_sub(11) {
         let lea_rax_rip = code[i..i + 3] == [0x48, 0x8d, 0x05];
         let store = &code[i + 7..i + 11];
-        // mov [r64 + disp8], rax (REX.W, REX.B optional; no SIB, no rbp base)
+        // mov [r64+disp8],rax (rex.w, rex.b optional, no sib, no rbp base)
         let mov = matches!(store[0], 0x48 | 0x49)
             && store[1] == 0x89
             && store[2] >> 6 == 1
@@ -90,9 +78,8 @@ fn boxed_closure(pe: &Pe, ft: &FunctionTable, ptr_base: u64, f: u32) -> Option<(
     }
 }
 
-/// `disp8` of each `lea r64, [reg+disp8]` (not rsp/rbp-based) and each byte
-/// load `mov r8, [reg+disp8]` / `movzx r32, byte [reg+disp8]` in `code`:
-/// the closure fields the call method touches.
+/// disp8 of each lea r64,[reg+disp8] (not rsp/rbp) and each byte load from [reg+disp8]:
+/// the closure fields the call method touches
 fn field_offsets(code: &[u8]) -> Vec<u8> {
     let modrm_ok = |rex_b: bool, m: u8| m >> 6 == 1 && m & 7 != 4 && (m & 7 != 5 || rex_b);
     let mut out = Vec::new();
@@ -112,14 +99,11 @@ fn field_offsets(code: &[u8]) -> Vec<u8> {
     out
 }
 
-/// In the sidebar's code between `lo` and `hi` (offsets into `code`): offsets
-/// `Q - B` where the page is copied into `[rbp+Q]` (a byte load
-/// `mov r8, [rbp+P]` directly followed by `mov [rbp+Q], r8` with the same
-/// register: `al` in 2.0.101321, `bl` in 2.0.101652) and the closure starts
-/// at `rbp+B`, at or before it: some `lea r64, [rbp+B]`, or `rbp` itself
-/// (`B = 0`) when the code passes `rbp` as the closure (`mov r64, rbp`).
+/// offsets Q - B where the page gets copied into [rbp+Q] (mov r8,[rbp+P] then
+/// mov [rbp+Q],r8 same reg: al in 2.0.101321, bl in 2.0.101652) and the closure
+/// starts at rbp+B at or before it (lea r64,[rbp+B], or B = 0 for mov r64,rbp)
 fn page_store_offsets(code: &[u8], lo: usize, hi: usize) -> Vec<i64> {
-    // `[rbp+disp]` after an opcode: (disp, reg field, length of modrm+disp).
+    // [rbp+disp] after an opcode: (disp, reg field, modrm+disp length)
     let rbp_disp = |b: &[u8]| -> Option<(i64, u8, usize)> {
         let m = *b.first()?;
         if m & 7 != 5 {
@@ -136,8 +120,7 @@ fn page_store_offsets(code: &[u8], lo: usize, hi: usize) -> Vec<i64> {
             _ => None,
         }
     };
-    // An optional REX prefix for a byte register (no W, no B so the base
-    // stays rbp): (prefix, its length).
+    // optional rex for a byte reg (no W, no B so the base stays rbp)
     let rex = |b: &[u8]| -> (u8, usize) {
         match b.first() {
             Some(&r @ 0x40..=0x47) if r & 1 == 0 => (r, 1),
@@ -148,7 +131,6 @@ fn page_store_offsets(code: &[u8], lo: usize, hi: usize) -> Vec<i64> {
     let mut bases = Vec::new();
     for i in lo..hi {
         let b = &code[i..];
-        // mov r8, [rbp+P]; mov [rbp+Q], r8 (the same register)
         let (r1, n1) = rex(b);
         if b.get(n1) == Some(&0x8a) {
             if let Some((_, reg1, n)) = rbp_disp(&b[n1 + 1..]) {
@@ -163,14 +145,12 @@ fn page_store_offsets(code: &[u8], lo: usize, hi: usize) -> Vec<i64> {
                 }
             }
         }
-        // lea r64, [rbp+B] (REX.W, REX.B clear so the base is rbp)
         if matches!(b[0], 0x48 | 0x4c) && b.get(1) == Some(&0x8d) {
             if let Some((base, _, _)) = rbp_disp(&b[2..]) {
                 bases.push(base);
             }
         }
-        // mov r64, rbp: `89 /r` with rbp as the source, or `8b /r` with rbp
-        // as the r/m operand.
+        // mov r64,rbp: 89 /r with rbp as source, or 8b /r with rbp as r/m
         let mov_from_rbp = match b {
             [0x48 | 0x49, 0x89, m, ..] => m >> 6 == 3 && (m >> 3) & 7 == 5,
             [0x48 | 0x4c, 0x8b, m, ..] => m >> 6 == 3 && m & 7 == 5,
@@ -190,7 +170,6 @@ fn page_store_offsets(code: &[u8], lo: usize, hi: usize) -> Vec<i64> {
     out
 }
 
-/// Find the click closure's call method from the sidebar function.
 pub(crate) fn locate(
     pe: &Pe,
     ptr_base: u64,
@@ -204,7 +183,7 @@ pub(crate) fn locate(
     let mut returns = rows.returns.clone();
     returns.sort_unstable();
 
-    // Row builder calls: (call site, the label return before it, size, call method).
+    // (call site, label return before it, size, call method)
     let mut builders: Vec<(u32, u32, u64, u32)> = Vec::new();
     for &ret in &returns {
         let lo = (ret - tva) as usize;
@@ -222,7 +201,7 @@ pub(crate) fn locate(
             }
         }
     }
-    // Keep each site once, with the label call nearest before it.
+    // each site once, with the nearest label call before it
     builders.sort_unstable_by_key(|&(site, ret, ..)| (site, std::cmp::Reverse(ret)));
     builders.dedup_by_key(|b| b.0);
 
@@ -257,31 +236,25 @@ pub(crate) fn locate(
     }
 }
 
-// ------------------------------------------------------------------ hook ---
+// hook
 
-/// Discord's call method, past our hook.
 static ORIGINAL: AtomicUsize = AtomicUsize::new(0);
-/// Where the closure keeps its page.
 static PAGE_OFFSET: AtomicUsize = AtomicUsize::new(0);
-/// Our rows' pages, in [`ROWS`] order (`u8::MAX` = unset; real pages are < 64).
+/// u8::MAX = unset, real pages are < 64
 pub(crate) static PAGES: [AtomicU8; 2] = [AtomicU8::new(u8::MAX), AtomicU8::new(u8::MAX)];
 const _: () = assert!(PAGES.len() == ROWS.len());
 
-/// Cinder draws its pages inside Discord's settings: let clicks through.
 pub(crate) static IN_PAGE: AtomicBool = AtomicBool::new(false);
-/// No Cinder row is showing.
 pub(crate) const NO_ROW: u8 = u8::MAX;
-/// The Cinder row last clicked ([`ROWS`] index), or [`NO_ROW`] after a click
-/// on any other row. The overlay clears it when the settings close.
+/// cinder row last clicked (ROWS index), NO_ROW after a click on any other row.
+/// the overlay clears it when settings close
 pub(crate) static SHOWN_ROW: AtomicU8 = AtomicU8::new(NO_ROW);
 
-/// The page Cinder shows for a row.
 pub(crate) fn target(row: u8) -> Option<Page> {
     TARGETS.get(row as usize).copied()
 }
 
-/// Install the click hook. Runs from `DllMain`, before any of Discord's code
-/// (see `sidebar_hook::install`).
+/// runs from DllMain before any discord code
 pub(crate) fn install(module_base: usize, l: &Located, pages: &[u8]) -> Result<(), String> {
     if pages.len() != PAGES.len() || pages.contains(&u8::MAX) {
         return Err("wrong pages for Cinder's rows".into());
@@ -300,10 +273,8 @@ pub(crate) fn install(module_base: usize, l: &Located, pages: &[u8]) -> Result<(
     Ok(())
 }
 
-/// Entry from Discord, `rcx` = the closure. Notes which Cinder row (if any)
-/// was clicked, then goes to Discord's code with every argument register as
-/// it came, except for a Cinder row outside in-page mode: that goes to
-/// [`clicked`].
+/// rcx = the closure. notes which cinder row got clicked, then jumps into discord
+/// with every arg reg untouched. a cinder row outside in-page mode goes to clicked()
 #[unsafe(naked)]
 unsafe extern "win64" fn shim() {
     naked_asm!(
@@ -336,8 +307,7 @@ unsafe extern "win64" fn shim() {
     )
 }
 
-/// A click on one of Cinder's rows: open Cinder's window there. Two atomic
-/// stores (see [`ui::request_open`]); no allocation, no locks, can't panic.
+/// opens the cinder window there. two atomic stores, no alloc, no locks, can't panic
 unsafe extern "win64" fn clicked(closure: *const u8) {
     let page = *closure.add(PAGE_OFFSET.load(Ordering::Relaxed));
     if let Some(row) = PAGES.iter().position(|p| p.load(Ordering::Relaxed) == page) {
@@ -352,7 +322,6 @@ mod tests {
 
     #[test]
     fn closure_field_reads_are_found() {
-        // lea rdx,[rcx+38h]; lea r14,[rbx+58h]; lea rcx,[rbp-20h]; movzx eax,byte [rcx+10h]
         let code = [
             0x48, 0x8d, 0x51, 0x38, 0x4c, 0x8d, 0x73, 0x58, 0x48, 0x8d, 0x4d, 0xe0, 0x0f, 0xb6,
             0x41, 0x10, 0x90, 0x90, 0x90, 0x90,
@@ -365,8 +334,7 @@ mod tests {
         );
     }
 
-    /// 2.0.101652: the page goes through `bl`, and the closure is `rbp`
-    /// itself (`mov rax, rbp`).
+    /// 2.0.101652: page goes through bl and the closure is rbp itself (mov rax,rbp)
     #[test]
     fn page_stores_through_other_registers_and_rbp_itself() {
         let code = [
@@ -376,7 +344,7 @@ mod tests {
             0x48, 0x89, 0xe8, // mov rax, rbp
         ];
         assert_eq!(page_store_offsets(&code, 0, code.len()), vec![0x20, 0x58]);
-        // A load into one register and a store from another is no copy.
+        // a load into one reg and a store from another isn't a copy
         let code = [
             0x8a, 0x9d, 0xff, 0x19, 0, 0, 0x88, 0x45, 0x58, 0x48, 0x89, 0xe8,
         ];
@@ -385,7 +353,6 @@ mod tests {
 
     #[test]
     fn page_stores_are_paired_with_closure_bases() {
-        // lea r14,[rbp-10h]; mov al,[rbp+19D1h]; mov [rbp+48h],al; lea rbx,[rbp+0C60h]
         let code = [
             0x4c, 0x8d, 0x75, 0xf0, 0x8a, 0x85, 0xd1, 0x19, 0, 0, 0x88, 0x45, 0x48, 0x48, 0x8d,
             0x9d, 0x60, 0x0c, 0, 0, 0x90,
@@ -393,7 +360,6 @@ mod tests {
         assert_eq!(page_store_offsets(&code, 0, code.len() - 1), vec![0x58]);
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_click_handler() {

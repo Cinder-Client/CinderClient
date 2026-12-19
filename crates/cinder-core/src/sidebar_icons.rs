@@ -1,51 +1,36 @@
-//! Icons for Cinder's rows in Discord's settings sidebar.
+//! icons for the cinder rows in discord's settings sidebar
 //!
-//! The sidebar picks each row's icon from a `u16` table indexed by page
-//! (`lea rcx, [rip+table]; mov si, [rcx+rax*2]`); the value is an index into
-//! the client's icon set. The icon names are compiled in as one
-//! space-separated list in that same order ("A Accessibility Achievements …"),
-//! so the indices of the icons Cinder wants are found by name.
-//!
-//! The sidebar's `lea` is repointed at a copy of the table with Cinder's pages
-//! changed. Only the sidebar's use changes; the original table stays as it is.
-//! Cosmetic: if anything here doesn't check out, the rows keep the icons
-//! Discord has for those pages.
+//! the sidebar picks icons from a u16 table indexed by page (lea rcx,[rip+table];
+//! mov si,[rcx+rax*2]), values index the client's icon set. icon names are compiled
+//! in as one space separated list in the same order, so indices get found by name
+//! the sidebar's lea gets repointed at a patched copy, original table untouched
+//! cosmetic only, if anything doesn't check out the rows keep discord's icons
 
 use crate::sidebar_rows::ROWS;
 use crate::{image, paths};
 use cinder_locator::{unwind::FunctionTable, Pe};
 
-/// Icon of each row, in [`ROWS`] order.
 const ICONS: [&str; 2] = ["PuzzlePiece", "PaintbrushThick"];
 const _: () = assert!(ICONS.len() == ROWS.len());
 
-/// Start of the icon name list.
 const NAMES_ANCHOR: &[u8] = b"A Accessibility Achievements Activities ";
-/// How many names there are at least (Phoenix has about 700).
+/// phoenix has ~700
 const MIN_NAMES: usize = 200;
-/// How far the name list is read.
 const NAMES_SPAN: usize = 64 * 1024;
-/// Entries copied from the table: every page (pages are < 64).
+/// pages are < 64
 const ENTRIES: usize = 64;
-/// How far past the sidebar function's start the `lea` is looked for.
 const SIDEBAR_SPAN: usize = 0x10000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Located {
-    /// The icon table.
     pub table: u32,
-    /// The sidebar's `lea` of it.
     pub lea: u32,
-    /// Icon index of each row.
     pub icons: [u16; ICONS.len()],
-    /// The icon name list they were found in.
     pub names: u32,
 }
 
-/// The icon names, in icon-index order, from one copy of the list.
 fn names_at(list: &[u8]) -> Vec<&[u8]> {
-    // The list isn't NUL-terminated: the last name runs into whatever string
-    // follows, so it's dropped.
+    // not nul terminated, the last name runs into the next string so drop it
     let end = list
         .iter()
         .position(|&b| !(b.is_ascii_alphanumeric() || b == b' '))
@@ -55,8 +40,7 @@ fn names_at(list: &[u8]) -> Vec<&[u8]> {
     names
 }
 
-/// Icon indices of [`ICONS`], agreed on by every copy of the name list, and
-/// how many icons there are.
+/// indices every copy of the name list agrees on + how many icons there are
 fn icon_indices(pe: &Pe) -> Result<([u16; ICONS.len()], usize, u32), String> {
     let mut answers = Vec::new();
     for s in pe
@@ -87,8 +71,7 @@ fn icon_indices(pe: &Pe) -> Result<([u16; ICONS.len()], usize, u32), String> {
             answers.push((icons, names.len(), rva));
         }
     }
-    // Copies can run on into different text, so they're compared on our
-    // icons only, and the shortest says how many icons there surely are.
+    // copies can run into different text, compare only my icons, the shortest gives the count
     let Some(&(icons, _, rva)) = answers.first() else {
         return Err("no icon name list".into());
     };
@@ -102,11 +85,9 @@ fn icon_indices(pe: &Pe) -> Result<([u16; ICONS.len()], usize, u32), String> {
     ))
 }
 
-/// The sidebar's `lea r64, [rip+T]` directly followed by a 16-bit load
-/// `mov r16, [r64 + idx*2]` based on that register: (lea rva, T).
+/// lea r64,[rip+T] followed right away by mov r16,[r64+idx*2]: (lea rva, T)
 fn table_leas(code: &[u8], code_rva: u32, lo: usize, hi: usize) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
-    // The pattern is 12 bytes long.
     for i in lo..hi.min(code.len().saturating_sub(11)) {
         let rex = code[i];
         let m = code[i + 2];
@@ -114,7 +95,7 @@ fn table_leas(code: &[u8], code_rva: u32, lo: usize, hi: usize) -> Vec<(u32, u32
             continue;
         }
         let reg = ((m >> 3) & 7) | if rex & 4 != 0 { 8 } else { 0 };
-        // 66 [REX] 8b modrm sib: modrm mod=00 rm=100 (SIB), scale 2, base = reg
+        // 66 [rex] 8b modrm sib: mod=00 rm=100, scale 2, base = reg
         let load = &code[i + 7..i + 12];
         let (rex2, rest) = match load[1] {
             r @ 0x40..=0x4f => (r, &load[2..]),
@@ -137,7 +118,6 @@ fn table_leas(code: &[u8], code_rva: u32, lo: usize, hi: usize) -> Vec<(u32, u32
     out
 }
 
-/// Is every table entry for a page up to the highest of `pages` an icon?
 fn entries_ok(pe: &Pe, table: u32, pages: &[u8], count: usize) -> bool {
     let n = pages.iter().copied().max().unwrap_or(0) as usize + 1;
     pe.read_rva(table, n * 2).is_some_and(|b| {
@@ -148,7 +128,6 @@ fn entries_ok(pe: &Pe, table: u32, pages: &[u8], count: usize) -> bool {
     })
 }
 
-/// Find the sidebar's icon table and Cinder's icons.
 fn locate(pe: &Pe, sidebar: u32, pages: &[u8]) -> Result<Located, String> {
     let (icons, count, names) = icon_indices(pe)?;
     let ft = FunctionTable::new(pe).ok_or("no function table")?;
@@ -175,7 +154,6 @@ fn locate(pe: &Pe, sidebar: u32, pages: &[u8]) -> Result<Located, String> {
     })
 }
 
-/// Do the cached values still say what [`locate`] found?
 fn verify(pe: &Pe, pages: &[u8], l: &Located) -> bool {
     let Some(list) = pe.read_to_section_end(l.names, NAMES_SPAN) else {
         return false;
@@ -217,7 +195,6 @@ fn parse(t: &str) -> Option<Located> {
     })
 }
 
-/// [`locate`], with a per-build cache that is re-verified before use.
 pub(crate) fn locate_cached(pe: &Pe, sidebar: u32, pages: &[u8]) -> Result<Located, String> {
     let cache = pe.build_id().and_then(|b| {
         paths::root().map(|r| r.join("cache").join(format!("sidebar-icons-{b}.txt")))
@@ -243,7 +220,6 @@ pub(crate) fn locate_cached(pe: &Pe, sidebar: u32, pages: &[u8]) -> Result<Locat
     Ok(l)
 }
 
-/// The table with row `i`'s page showing icon `icons[i]`.
 fn build(original: &[u8], pages: &[u8], icons: &[u16]) -> Vec<u8> {
     let mut table = original.to_vec();
     for (&p, &icon) in pages.iter().zip(icons) {
@@ -253,8 +229,7 @@ fn build(original: &[u8], pages: &[u8], icons: &[u16]) -> Vec<u8> {
     table
 }
 
-/// Point the sidebar at a copy of the icon table with Cinder's icons. Runs
-/// from `DllMain` (see `sidebar_hook::install`).
+/// runs from DllMain (see sidebar_hook::install)
 pub(crate) fn install(
     pe: &Pe,
     l: &Located,
@@ -298,7 +273,6 @@ mod tests {
 
     #[test]
     fn icon_table_lea_is_found() {
-        // lea rcx,[rip+0x100]; mov si,[rcx+rax*2]; lea rcx,[rip+0x100]; mov esi,[rcx+rax*4]
         let code = [
             0x48, 0x8d, 0x0d, 0x00, 0x01, 0, 0, 0x66, 0x8b, 0x34, 0x41, //
             0x48, 0x8d, 0x0d, 0x00, 0x01, 0, 0, 0x8b, 0x34, 0x81, 0x90, 0x90, 0x90, 0x90, 0x90,
@@ -318,7 +292,6 @@ mod tests {
         assert_eq!((at(5), at(6), at(7)), (50, 506, 431));
     }
 
-    /// Against the installed Phoenix, laid out as the loader maps it. Read-only.
     #[test]
     #[ignore]
     fn real_icon_table() {

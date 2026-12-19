@@ -1,9 +1,6 @@
-# Builds Cinder and packs a zip that can be shared:
-#   dist\Cinder-<version>\  (launcher, DLL, plugins, README, licences)
-#   dist\Cinder-<version>-windows-x64.zip
-#
-# Run from anywhere:  powershell -ExecutionPolicy Bypass -File packaging\make-package.ps1
-# Build paths on this machine (C:\Users\<you>\...) are kept out of the files.
+# builds cinder and packs dist\Cinder-<version>\ + the windows-x64 zip
+# run: powershell -ExecutionPolicy Bypass -File packaging\make-package.ps1
+# local build paths get stripped from the binaries
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
@@ -15,11 +12,8 @@ $dist = Join-Path $root "dist"
 $out = Join-Path $dist $name
 $targetDir = Join-Path $root "target\share"
 
-# Rust records source paths (for error messages, also of code generated while
-# building) and the linker the path of the debug-symbols file; keep the user's
-# folders out of both. The project folder becomes "cinder", anything else in
-# the user's profile "~" (the last matching remap wins). Flags are passed
-# encoded (separated by 0x1F), so paths with spaces work.
+# remap source + pdb paths so no user folders end up in the files
+# project -> cinder, rest of the profile -> ~ (last match wins). 0x1F separated so spaces work
 $sep = [char]0x1F
 function Set-RustFlags([string[]] $flags) { $env:CARGO_ENCODED_RUSTFLAGS = $flags -join $sep }
 $remap = @("--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$root=cinder")
@@ -29,7 +23,7 @@ Write-Host "Building Cinder $version..."
 cargo build --release -p cinder-launcher -p cinder-core --target-dir $targetDir
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
-# Plugins: the path remaps only (the linker flag above is for Windows binaries).
+# plugins only get the remaps, the linker flag is for the exes
 Set-RustFlags $remap
 $plugins = @("invisible-typing", "show-hidden-channels", "message-logger", "anonymise-file-names", "read-all-notifications")
 foreach ($p in $plugins) {

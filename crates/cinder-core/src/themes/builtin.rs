@@ -1,12 +1,11 @@
-//! Themes that ship inside Cinder. Each is a palette theme (tint + accent), so
-//! it recolours all of Discord's ~750 colours, not just a handful, and keeps
-//! working when Discord adds new ones.
+//! themes shipped inside cinder. all palette themes (tint + accent) so they recolour
+//! all ~750 colours and keep working when discord adds new ones
 
-/// Ids of built-in themes start with this, so they can't clash with files.
+/// built-in ids start with this so they can't clash with files
 pub const PREFIX: &str = "builtin:";
 
 pub struct Builtin {
-    /// Without the prefix.
+    /// without the prefix
     pub id: &'static str,
     pub json: &'static str,
 }
@@ -104,7 +103,6 @@ pub const BUILTINS: &[Builtin] = &[
     },
 ];
 
-/// The JSON of a built-in theme, by full id (`builtin:<id>`).
 pub fn get(full_id: &str) -> Option<&'static str> {
     let id = full_id.strip_prefix(PREFIX)?;
     BUILTINS.iter().find(|b| b.id == id).map(|b| b.json)
