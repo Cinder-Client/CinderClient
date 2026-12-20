@@ -1,0 +1,7 @@
+{
+  "name": "Verdant",
+  "author": "Cinder",
+  "description": "Midnight forest greens with a fresh mint accent.",
+  "mode": "dark",
+  "palette": { "tint": "#111d18", "accent": "#34d399" }
+}

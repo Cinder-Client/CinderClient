@@ -47,8 +47,11 @@ const PLUGIN: &str = r#"
 
 /// `start_ok` = start returns ok, otherwise the error "no"
 fn component(start_ok: bool) -> Vec<u8> {
-    let wat = PLUGIN.replace("START_RESULT", if start_ok { "32" } else { "400" });
-    let mut module = wat::parse_str(&wat).unwrap();
+    encode(&PLUGIN.replace("START_RESULT", if start_ok { "32" } else { "400" }))
+}
+
+fn encode(wat: &str) -> Vec<u8> {
+    let mut module = wat::parse_str(wat).unwrap();
     let mut resolve = wit_parser::Resolve::default();
     let pkg = resolve.push_str("plugin.wit", WIT).unwrap();
     let world = resolve.select_world(&[pkg], Some("plugin")).unwrap();
@@ -119,6 +122,64 @@ fn a_plugin_starts_stores_ticks_gets_events_and_stops() {
             "demo Level::Debug tick",
             r#"demo Level::Warn {"x":1}"#,
             "demo Level::Info stopped"
+        ]
+    );
+}
+
+/// logs setting "size" on start ("none" if unset), events log their data
+const SETTINGS_PLUGIN: &str = r#"
+(module
+  (import "cinder:plugin/host@0.1.0" "log" (func $log (param i32 i32 i32)))
+  (import "cinder:plugin/host@0.1.0" "setting-get" (func $get (param i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 256) "size")
+  (data (i32.const 264) "none")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                           (i32.sub (i32.const 0) (local.get 2))))
+    (global.set $heap (i32.add (local.get $p) (local.get 3)))
+    (local.get $p))
+  (func (export "start") (result i32)
+    (call $get (i32.const 256) (i32.const 4) (i32.const 64))
+    (if (i32.load8_u (i32.const 64))
+      (then (call $log (i32.const 1) (i32.load (i32.const 68)) (i32.load (i32.const 72))))
+      (else (call $log (i32.const 1) (i32.const 264) (i32.const 4))))
+    (i32.const 32))
+  (func (export "on-event") (param i32 i32 i32 i32)
+    (call $log (i32.const 1) (local.get 2) (local.get 3)))
+  (func (export "on-timer") (param i32))
+  (func (export "stop"))
+)
+"#;
+
+#[test]
+fn a_plugin_reads_its_settings_and_hears_changes() {
+    use crate::plugin_settings::{changed_event, CHANGED_EVENT};
+    use serde_json::json;
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let load = |sink| {
+        rt.load_bytes("opts", &encode(SETTINGS_PLUGIN), BTreeSet::new(), Storage::open(None), sink)
+            .unwrap()
+    };
+    let mut bare = load(sink.clone());
+    bare.start().unwrap();
+
+    let mut p = load(sink);
+    let values = |n: i64| [("size".to_string(), json!(n))].into_iter().collect();
+    assert_eq!(p.set_settings(values(4)), ["size"]);
+    p.start().unwrap();
+    assert!(p.set_settings(values(4)).is_empty(), "same value, no change");
+    assert_eq!(p.set_settings(values(6)), ["size"]);
+    p.event(CHANGED_EVENT, &changed_event("size", &json!(6))).unwrap();
+    assert_eq!(
+        lines.lock().unwrap().as_slice(),
+        [
+            "opts Level::Info none",
+            "opts Level::Info 4",
+            r#"opts Level::Info {"id":"size","value":6}"#
         ]
     );
 }

@@ -1,109 +1,61 @@
-//! themes shipped inside cinder. all palette themes (tint + accent) so they recolour
-//! all ~750 colours and keep working when discord adds new ones
+//! themes shipped inside cinder, from the repo's themes folder (one json per theme,
+//! listed here so each one gets reviewed in). all palette themes (tint + accent) so they
+//! recolour all ~750 colours and keep working when discord adds new ones
 
 /// built-in ids start with this so they can't clash with files
 pub const PREFIX: &str = "builtin:";
 
 pub struct Builtin {
-    /// without the prefix
+    /// without the prefix, = the file name in themes/
     pub id: &'static str,
     pub json: &'static str,
 }
 
+const fn builtin(id: &'static str, json: &'static str) -> Builtin {
+    Builtin { id, json }
+}
+
+/// order = the themes page's order
 pub const BUILTINS: &[Builtin] = &[
-    Builtin {
-        id: "ember",
-        json: r##"{
-  "name": "Ember",
-  "author": "Cinder",
-  "description": "Warm charcoal and glowing orange, like coals in a fire.",
-  "mode": "dark",
-  "palette": { "tint": "#211915", "accent": "#ff6b2b", "strength": 0.9 }
-}"##,
-    },
-    Builtin {
-        id: "abyss",
-        json: r##"{
-  "name": "Abyss",
-  "author": "Cinder",
-  "description": "Deep-sea navy with an electric cyan accent.",
-  "mode": "dark",
-  "palette": { "tint": "#0d1626", "accent": "#29b6f6" }
-}"##,
-    },
-    Builtin {
-        id: "amethyst",
-        json: r##"{
-  "name": "Amethyst",
-  "author": "Cinder",
-  "description": "Dusky violet with soft lavender highlights.",
-  "mode": "dark",
-  "palette": { "tint": "#1c1629", "accent": "#b388ff" }
-}"##,
-    },
-    Builtin {
-        id: "verdant",
-        json: r##"{
-  "name": "Verdant",
-  "author": "Cinder",
-  "description": "Midnight forest greens with a fresh mint accent.",
-  "mode": "dark",
-  "palette": { "tint": "#111d18", "accent": "#34d399" }
-}"##,
-    },
-    Builtin {
-        id: "neon-dusk",
-        json: r##"{
-  "name": "Neon Dusk",
-  "author": "Cinder",
-  "description": "Indigo night sky lit by hot magenta neon.",
-  "mode": "dark",
-  "palette": { "tint": "#170f2b", "accent": "#ff4fd8" }
-}"##,
-    },
-    Builtin {
-        id: "crimson",
-        json: r##"{
-  "name": "Crimson",
-  "author": "Cinder",
-  "description": "Near-black wine with a bold crimson accent.",
-  "mode": "dark",
-  "palette": { "tint": "#1c1012", "accent": "#ff4757" }
-}"##,
-    },
-    Builtin {
-        id: "obsidian",
-        json: r##"{
-  "name": "Obsidian",
-  "author": "Cinder",
-  "description": "Pure, deep black with a touch of gold. Easy on OLED screens.",
-  "mode": "dark",
-  "palette": { "tint": "#0e0e10", "accent": "#f4c542", "strength": 1.0 }
-}"##,
-    },
-    Builtin {
-        id: "rosewater",
-        json: r##"{
-  "name": "Rosewater",
-  "author": "Cinder",
-  "description": "A soft, blush-pink light theme with rose accents.",
-  "mode": "light",
-  "palette": { "tint": "#fdf2f5", "accent": "#e0457b" }
-}"##,
-    },
-    Builtin {
-        id: "sandstone",
-        json: r##"{
-  "name": "Sandstone",
-  "author": "Cinder",
-  "description": "A warm, sandy light theme with amber accents.",
-  "mode": "light",
-  "palette": { "tint": "#f7f1e8", "accent": "#c9772b" }
-}"##,
-    },
+    builtin("ember", include_str!("../../../../themes/ember.json")),
+    builtin("abyss", include_str!("../../../../themes/abyss.json")),
+    builtin("amethyst", include_str!("../../../../themes/amethyst.json")),
+    builtin("verdant", include_str!("../../../../themes/verdant.json")),
+    builtin("neon-dusk", include_str!("../../../../themes/neon-dusk.json")),
+    builtin("crimson", include_str!("../../../../themes/crimson.json")),
+    builtin("obsidian", include_str!("../../../../themes/obsidian.json")),
+    builtin("rosewater", include_str!("../../../../themes/rosewater.json")),
+    builtin("sandstone", include_str!("../../../../themes/sandstone.json")),
 ];
 
 pub fn get(full_id: &str) -> Option<&'static str> {
     let id = full_id.strip_prefix(PREFIX)?;
     BUILTINS.iter().find(|b| b.id == id).map(|b| b.json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// a theme added to themes/ but not listed here (or the other way) would be lost
+    #[test]
+    fn every_file_in_the_themes_folder_is_listed_and_valid() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../themes");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from))
+            .collect();
+        files.sort();
+        let mut listed: Vec<String> = BUILTINS.iter().map(|b| b.id.to_string()).collect();
+        listed.sort();
+        assert_eq!(files, listed, "themes/*.json and BUILTINS differ");
+        for b in BUILTINS {
+            let t = crate::catalog::parse_theme(b.id, b.json.as_bytes());
+            assert!(t.problems.is_empty(), "{}: {:?}", b.id, t.problems);
+            assert!(t.palette, "{}: built-ins are palette themes", b.id);
+            assert!(t.author.is_some() && t.description.is_some(), "{}: needs author + description", b.id);
+        }
+    }
 }

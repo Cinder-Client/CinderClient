@@ -336,6 +336,8 @@ pub struct PluginEntry {
     pub main: PathBuf,
     pub permissions: Vec<String>,
     pub events: Vec<String>,
+    /// what the plugin lets people change, from "settings"
+    pub settings: Vec<crate::plugin_settings::Spec>,
     pub problems: Vec<String>,
 }
 
@@ -351,6 +353,7 @@ struct PluginManifest {
     permissions: Vec<String>,
     #[serde(default)]
     events: Vec<String>,
+    settings: Option<serde_json::Value>,
 }
 
 pub fn scan_plugins(dir: &Path) -> Vec<PluginEntry> {
@@ -389,6 +392,7 @@ pub fn read_plugin(id: &str, folder: &Path) -> PluginEntry {
         main: folder.join("plugin.wasm"),
         permissions: Vec::new(),
         events: Vec::new(),
+        settings: Vec::new(),
         problems: Vec::new(),
     };
     if !valid_plugin_id(id) {
@@ -420,6 +424,12 @@ pub fn read_plugin(id: &str, folder: &Path) -> PluginEntry {
     entry.description = m.description;
     entry.permissions = m.permissions;
     entry.events = m.events;
+    if let Some(v) = &m.settings {
+        match crate::plugin_settings::parse(v) {
+            Ok(specs) => entry.settings = specs,
+            Err(e) => entry.problems.push(format!("\"settings\" in plugin.json: {e}")),
+        }
+    }
     match m.api.as_deref() {
         Some(PLUGIN_API) => {}
         Some(other) => entry.problems.push(format!(
@@ -601,7 +611,7 @@ mod tests {
         fs::create_dir_all(&good).unwrap();
         fs::write(
             good.join("plugin.json"),
-            br#"{"name":"Hello","version":"0.1.0","author":"me","api":"0.1","permissions":["future:thing"],"events":["cinder.theme-changed"]}"#,
+            br#"{"name":"Hello","version":"0.1.0","author":"me","api":"0.1","permissions":["future:thing"],"events":["cinder.theme-changed"],"settings":[{"id":"loud","type":"toggle","default":true}]}"#,
         )
         .unwrap();
         fs::write(good.join("plugin.wasm"), b"").unwrap();
@@ -611,7 +621,7 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(
             old.join("plugin.json"),
-            br#"{"api":"9.0","main":"../escape.wasm"}"#,
+            br#"{"api":"9.0","main":"../escape.wasm","settings":[{"type":"dial"}]}"#,
         )
         .unwrap();
         let bad_name = dir.path().join("bad name");
@@ -627,10 +637,13 @@ mod tests {
         assert_eq!(hello.main, good.join("plugin.wasm"));
         assert_eq!(hello.permissions, ["future:thing"]);
         assert_eq!(hello.events, ["cinder.theme-changed"]);
+        assert_eq!(hello.settings.len(), 1);
+        assert_eq!(hello.settings[0].id, "loud");
         let old = plugins.iter().find(|p| p.id == "old").unwrap();
-        assert_eq!(old.problems.len(), 2, "{:?}", old.problems);
-        assert!(old.problems[0].contains("plugin API 9.0"));
-        assert!(old.problems[1].contains("must be a file in the plugin's folder"));
+        assert_eq!(old.problems.len(), 3, "{:?}", old.problems);
+        assert!(old.problems[0].contains("\"settings\" in plugin.json"));
+        assert!(old.problems[1].contains("plugin API 9.0"));
+        assert!(old.problems[2].contains("must be a file in the plugin's folder"));
         let bad = plugins.iter().find(|p| p.id == "bad name").unwrap();
         assert!(bad.problems[0].contains("folder name"));
     }

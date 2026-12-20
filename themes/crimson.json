@@ -1,0 +1,7 @@
+{
+  "name": "Crimson",
+  "author": "Cinder",
+  "description": "Near-black wine with a bold crimson accent.",
+  "mode": "dark",
+  "palette": { "tint": "#1c1012", "accent": "#ff4757" }
+}

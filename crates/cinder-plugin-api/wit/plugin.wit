@@ -32,6 +32,12 @@ interface host {
 
     /// granted in settings (also has to be listed under "permissions" in plugin.json)
     has-permission: func(permission: string) -> bool;
+
+    /// one of the plugin's own settings (listed under "settings" in plugin.json, shown on
+    /// its page) as json: true, 4, "text", "#ff8a3d". its default until changed, none for
+    /// an id plugin.json doesn't list. a change arrives as the event
+    /// "cinder.settings-changed" with {"id": ..., "value": ...}, listed in "events" or not
+    setting-get: func(id: string) -> option<string>;
 }
 
 /// changing what discord does. each change ends when the plugin stops (switched off,

@@ -13,8 +13,12 @@ pub struct Settings {
     pub enabled_plugins: BTreeSet<String>,
     /// granted permissions per plugin id. only counts if plugin.json asks for it too
     pub plugin_permissions: BTreeMap<String, BTreeSet<String>>,
+    /// plugin id -> its own settings (declared in its plugin.json), only changed ones
+    pub plugin_settings: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
     /// theme file stem, None = discord's own colours
     pub active_theme: Option<String>,
+    /// customize: part colours + sliders on top of the theme
+    pub theme_tweaks: crate::themes::tweaks::Tweaks,
     /// cinder section in discord's settings sidebar. on by default, turns itself
     /// off if discord didn't close cleanly with it on (name is from when it was new)
     pub experimental_sidebar: bool,
@@ -26,7 +30,6 @@ pub struct Settings {
     pub message_log_hide_in_chat: bool,
     /// composer toggle paused anonymising (plugin stays on)
     pub anonymise_paused: bool,
-    pub tutorial_seen: bool,
     /// custom sounds: slot id -> "builtin:<id>" or "file:<name>"
     pub sounds: BTreeMap<String, String>,
 }
@@ -36,13 +39,14 @@ impl Default for Settings {
         Settings {
             enabled_plugins: BTreeSet::new(),
             plugin_permissions: BTreeMap::new(),
+            plugin_settings: BTreeMap::new(),
             active_theme: None,
+            theme_tweaks: Default::default(),
             experimental_sidebar: true,
             experimental_overlay: true,
             message_log_on_disk: false,
             message_log_hide_in_chat: false,
             anonymise_paused: false,
-            tutorial_seen: false,
             sounds: BTreeMap::new(),
         }
     }

@@ -365,6 +365,7 @@ dependencies = [
  "iced-x86",
  "log",
  "memchr",
+ "miniz_oxide 0.8.9",
  "raw-window-handle",
  "retour",
  "serde",

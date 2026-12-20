@@ -1,0 +1,7 @@
+{
+  "name": "Neon Dusk",
+  "author": "Cinder",
+  "description": "Indigo night sky lit by hot magenta neon.",
+  "mode": "dark",
+  "palette": { "tint": "#170f2b", "accent": "#ff4fd8" }
+}

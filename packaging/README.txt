@@ -33,8 +33,8 @@ INSTALL
    doing, then Discord starts with Cinder in it.
    If Discord is already running (also in the tray), the launcher closes
    it and starts it again with Cinder.
-3. The first time, a short tour shows you around. You can see it again
-   from Cinder's About page (Ctrl+Shift+Comma > About).
+3. Cinder's pages are in Discord's settings, in the Cinder section, or
+   press Ctrl+Shift+Comma for Cinder's own window.
 
 From now on, start Discord with cinder-launcher.exe whenever you want
 Cinder. Tip: right-click cinder-launcher.exe > Send to > Desktop (create

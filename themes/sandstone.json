@@ -1,0 +1,7 @@
+{
+  "name": "Sandstone",
+  "author": "Cinder",
+  "description": "A warm, sandy light theme with amber accents.",
+  "mode": "light",
+  "palette": { "tint": "#f7f1e8", "accent": "#c9772b" }
+}

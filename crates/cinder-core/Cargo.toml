@@ -18,6 +18,7 @@ iced-x86.workspace = true
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts"] }
 log.workspace = true
 memchr = "2.8.4"
+miniz_oxide = "0.8"
 raw-window-handle = "0.6"
 retour = { version = "0.3", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }

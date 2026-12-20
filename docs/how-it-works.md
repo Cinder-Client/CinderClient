@@ -30,13 +30,6 @@ launches anyway). It reports an error if the new Phoenix exits within 3
 seconds, which happens on a hand-off or when Phoenix has fallen back to the
 Electron client after repeated failed starts.
 
-The first time Cinder runs, a short welcome tour shows in Discord's window
-(where the settings, plugins, themes and buttons are). It's interactive: a
-button opens Cinder's settings, switches turn a few plugins on, and theme
-swatches recolour Discord on the spot. The dots jump to a step, the arrow keys
-move between steps and Esc skips. It can be shown again from Cinder's About
-page.
-
 ### Cinder settings
 
 Discord's settings get a **Cinder** section with **Plugins** and **Themes**;
@@ -44,7 +37,8 @@ their pages are drawn inside Discord's settings. **Ctrl+Shift+Comma** (the `,`
 key next to M) opens the same pages in Cinder's own window, with an About page.
 Plugins are cards with a switch each (search with `/`, filter by All, Enabled,
 Running or Disabled); **Configure** opens a plugin's own page with its
-settings, permissions, details, and Restart / Open folder buttons. Themes are
+settings, the options it declares in its `plugin.json`, permissions, details,
+and Restart / Open folder buttons. Themes are
 cards with a small preview of Discord in their colours.
 Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
 `%LocalAppData%\Cinder\logs\cinder-core.log`, locator results are cached under
@@ -52,7 +46,8 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
 
 - **Themes** recolour Discord, and apply as soon as you pick one: no restart.
   Cinder ships nine built-in themes: Ember, Abyss, Amethyst, Verdant, Neon Dusk,
-  Crimson and Obsidian (dark), and Rosewater and Sandstone (light). A theme
+  Crimson and Obsidian (dark), and Rosewater and Sandstone (light), from the
+  repo's [themes](../themes) folder (new built-ins are added there). A theme
   shows whichever mode Discord is in: the result for the theme's own mode is
   copied into Discord's other-mode themes, token by token. Your own themes are
   `.json` files in `%LocalAppData%\Cinder\themes`:
@@ -106,6 +101,27 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   preset table is found from the first preset's name and every record is
   checked before anything changes. Custom colour themes made in Discord's own
   editor still override Cinder.
+
+  **Customize** (under the theme cards) changes things on top of whichever
+  theme is picked, Discord's own colours too, without making a theme: sliders
+  for background brightness, saturation, text contrast and (for palette
+  themes) theme strength, an accent colour, and a switch plus colour picker
+  for each part of Discord (the same parts as `areas`). Part colours and the
+  accent go into the theme as if it had them; the sliders run last over the
+  finished colours. Changes apply live a moment after the last one and are
+  saved as `theme_tweaks` in settings.json.
+
+- **Share your setup** (About page). *Copy share code* puts one code on the
+  clipboard (`CINDER1-` and the settings JSON, compressed); *Save as JSON
+  file* writes the same JSON to Downloads. It holds the theme (a built-in's
+  id, or a whole custom theme), Customize, the plugins that are on and their
+  options, a couple of plugin toggles and built-in sound picks. Pasting a code
+  or a JSON into *Use someone's setup* lists what it would change before
+  anything happens. Never in it: granted permissions (a plugin that asks for
+  some has to be allowed on its page again), imported sound files, the message
+  log or whether it's kept on disk. Plugins that aren't installed are skipped
+  and named; a custom theme is saved into the themes folder (an identical one
+  is reused).
 
 - **The Cinder section in Discord's settings** (About → Inside Discord; on by
   default). How it works, all at start-up before any of Discord's code runs,
@@ -272,8 +288,7 @@ switched off.
     answer is seen. The toggle goes left of the composer's row of small
     square buttons; Read All right of the top bar's back and forward buttons
     (two buttons the same size, side by side, above the rail), their size
-    and spacing, held where it is while Discord lays out bits of the bar. The welcome tour's card is the
-    same kind of window, drawn with GDI.
+    and spacing, held where it is while Discord lays out bits of the bar.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
   `plugins/message-logger`, `plugins/anonymise-file-names`,

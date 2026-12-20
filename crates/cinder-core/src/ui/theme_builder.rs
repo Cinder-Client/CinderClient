@@ -128,7 +128,7 @@ fn hsl(h: f32, s: f32, l: f32) -> Color32 {
 }
 
 /// a text box with a visible frame, brand coloured while typing
-fn input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
+pub(crate) fn input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
     let id = ui.next_auto_id();
     let focused = ui.memory(|m| m.has_focus(id));
     let stroke = if focused {
@@ -147,7 +147,7 @@ fn input(ui: &mut egui::Ui, edit: egui::TextEdit<'_>) -> egui::Response {
 
 /// a colour button and its hex, kept in step
 #[derive(Clone)]
-struct ColorField {
+pub(crate) struct ColorField {
     v: Rgba,
     text: String,
 }
@@ -157,12 +157,16 @@ impl ColorField {
         ColorField { v, text: hex(v) }
     }
 
-    fn of(s: Option<&str>, or: Color32) -> ColorField {
+    pub(crate) fn of(s: Option<&str>, or: Color32) -> ColorField {
         ColorField::new(s.and_then(parse_hex).unwrap_or(or.to_srgba_unmultiplied()))
     }
 
     fn c(&self) -> Color32 {
         color(self.v)
+    }
+
+    pub(crate) fn hex(&self) -> String {
+        hex(self.v)
     }
 
     fn set(&mut self, c: Color32) {
@@ -175,7 +179,7 @@ impl ColorField {
         self.text = hex(v);
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, alpha: bool) -> bool {
+    pub(crate) fn ui(&mut self, ui: &mut egui::Ui, alpha: bool) -> bool {
         use egui::color_picker::{color_edit_button_srgba, Alpha};
         let mut changed = false;
         ui.horizontal(|ui| {

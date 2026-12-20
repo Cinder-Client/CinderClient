@@ -1,0 +1,7 @@
+{
+  "name": "Rosewater",
+  "author": "Cinder",
+  "description": "A soft, blush-pink light theme with rose accents.",
+  "mode": "light",
+  "palette": { "tint": "#fdf2f5", "accent": "#e0457b" }
+}

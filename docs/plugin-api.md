@@ -224,6 +224,7 @@ listed, but it won't run.
 | `main` | no | string | The `.wasm` file to run. Defaults to `"plugin.wasm"`. Must be a plain path inside the plugin folder: no `..`, no drive letters, no absolute paths. |
 | `permissions` | no | list of strings | Permissions the plugin asks for. See [section 9](#9-permissions). |
 | `events` | no | list of strings | Events the plugin wants to receive. `"*"` means all. See [section 8](#8-events). |
+| `settings` | no | list of objects | Options people can change on the plugin's page. See [Plugin options](#plugin-options-settings). |
 
 Unknown fields are ignored. A `plugin.json` that isn't valid JSON, or that doesn't
 say `"api": "0.1"`, is listed as a problem on the Plugins page and the plugin isn't
@@ -243,6 +244,43 @@ Full example:
   "events": ["cinder.theme-changed"]
 }
 ```
+
+### Plugin options (`settings`)
+
+A plugin can list options under `"settings"`. Cinder draws them in an **Options** card
+on the plugin's page, saves what people pick, and hands the values to the plugin with
+[`setting-get`](#setting-getid-string---optionstring). Changing an option doesn't
+restart the plugin: it gets a [`cinder.settings-changed`](#cindersettings-changed) event.
+
+```json
+"settings": [
+  { "type": "heading", "label": "Look" },
+  { "id": "greeting", "type": "text", "label": "Greeting", "default": "hi", "max": 40, "placeholder": "say something" },
+  { "id": "loud", "type": "toggle", "label": "Loud mode", "help": "Logs more.", "default": false },
+  { "id": "delay", "type": "slider", "label": "Delay", "min": 0, "max": 60, "step": 5, "unit": "s", "default": 10 },
+  { "id": "tint", "type": "colour", "label": "Tint", "default": "#ff8a3d" },
+  { "id": "mode", "type": "select", "label": "Mode", "options": [{ "value": "calm", "label": "Calm" }, "wild"], "default": "calm" }
+]
+```
+
+| `type` | Control | Value the plugin gets | Extra fields |
+|---|---|---|---|
+| `toggle` | switch | `true` / `false` | `default` (false) |
+| `text` | text box, saved when it loses focus | text | `default` (""), `max` characters (500, up to 10000), `placeholder`, `multiline` |
+| `number` / `slider` | slider when both `min` and `max` are set, a number box otherwise | number | `default`, `min`, `max`, `step`, `unit` |
+| `colour` (or `color`) | colour picker + hex box | `"#rrggbb"` (`"#rrggbbaa"` with `"alpha": true`) | `default` ("#ffffff"), `alpha` |
+| `select` | dropdown | the option's `value` | `options`: text or `{ "value", "label" }`, `default` (the first) |
+| `heading` | a title between groups | none | none |
+
+Every entry except a heading needs an `id` (letters, digits, `-`, `_`, `.`; unique).
+`label` defaults to the id, `help` is the small text under it. Up to 64 entries.
+
+Values are always checked against this list: a value that no longer fits (the option
+was removed, its type changed, a number is out of range, a select option is gone)
+gives the plugin the default instead. A list Cinder can't read is a problem shown on
+the Plugins page, and the plugin isn't started. Each option has a **Reset** link once
+it's changed. Options travel in [share codes](#17-sharing-your-plugin) with the rest of
+the user's setup.
 
 ---
 
@@ -483,6 +521,23 @@ information.
 `true` if the permission is listed in `plugin.json` **and** the user granted it on the
 plugin's page. See [section 9](#9-permissions).
 
+### `setting-get(id: string) -> option<string>`
+
+One of the plugin's [options](#plugin-options-settings), as JSON text: `true`, `10`,
+`"hi"`, `"#ff8a3d"`. It's the default until the user changes it. `None` for an id that
+isn't in `plugin.json`. Values are ready from the moment `start` is called.
+
+```rust
+let delay: u64 = host::setting_get("delay")
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(10);
+let greeting: String = host::setting_get("greeting")
+    .and_then(|v| serde_json::from_str(&v).ok())
+    .unwrap_or_default();
+```
+
+Added after Cinder 0.0.3: a plugin that calls it won't load in older versions.
+
 ---
 
 ## 7. The `discord` interface
@@ -622,6 +677,18 @@ own colours, or is previewing a theme in the theme builder.
 
 The theme Discord starts with is applied before plugins run, so there's no event for
 it at startup.
+
+#### `cinder.settings-changed`
+
+The user changed one of the plugin's [options](#plugin-options-settings). Sent to the
+plugin whose option it is, whether or not it's listed under `"events"`, once per
+changed option:
+
+```json
+{ "id": "delay", "value": 15 }
+```
+
+`value` is what `setting-get` returns from now on.
 
 More events will be added in later versions. Existing ones keep their names and
 fields, though new fields may be added.
@@ -1017,9 +1084,9 @@ API 0.1 is deliberately small. These aren't possible today:
 
 - **Reading or sending messages, or slash commands.** Plugins never see message
   contents, and can't send messages or add commands to the message box.
-- **Their own UI.** No settings panels, buttons or windows. A plugin's page shows its
-  `plugin.json` details, its permissions, and the built-in controls of the Discord
-  changes it has on.
+- **Their own UI.** No buttons or windows of their own. A plugin's page shows its
+  `plugin.json` details, its permissions, its [options](#plugin-options-settings), and
+  the built-in controls of the Discord changes it has on.
 - **Network access.** No HTTP, no sockets.
 - **Files.** Storage is the only way to keep data.
 - **Calling Discord's API** or reading Discord's data (servers, channels, users).
@@ -1082,6 +1149,12 @@ interface host {
 
     /// granted in settings (also has to be listed under "permissions" in plugin.json)
     has-permission: func(permission: string) -> bool;
+
+    /// one of the plugin's own settings (listed under "settings" in plugin.json, shown on
+    /// its page) as json: true, 4, "text", "#ff8a3d". its default until changed, none for
+    /// an id plugin.json doesn't list. a change arrives as the event
+    /// "cinder.settings-changed" with {"id": ..., "value": ...}, listed in "events" or not
+    setting-get: func(id: string) -> option<string>;
 }
 
 /// changing what discord does. each change ends when the plugin stops (switched off,

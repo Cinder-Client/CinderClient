@@ -1,0 +1,7 @@
+{
+  "name": "Abyss",
+  "author": "Cinder",
+  "description": "Deep-sea navy with an electric cyan accent.",
+  "mode": "dark",
+  "palette": { "tint": "#0d1626", "accent": "#29b6f6" }
+}

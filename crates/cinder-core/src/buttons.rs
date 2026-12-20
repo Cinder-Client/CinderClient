@@ -1,5 +1,5 @@
-//! cinder's buttons in discord's window: read all in the top bar, the file-name toggle
-//! next to the composer buttons, and the welcome tour card on first run
+//! cinder's buttons in discord's window: read all in the top bar and the file-name toggle
+//! next to the composer buttons
 //!
 //! each is a small layered window owned by discord's (stays right above it, minimises
 //! with it, not in the taskbar) and never activated so discord keeps the keyboard.
@@ -7,7 +7,6 @@
 
 use crate::anchors;
 use std::cell::{Cell, RefCell};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -15,11 +14,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
     DrawTextW, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, SelectObject, SetBkMode,
     SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DT_WORDBREAK, HDC, TRANSPARENT,
+    DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
@@ -27,7 +24,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     IsIconic, IsWindow, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassExW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT,
-    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
+    IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
     ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
     WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT, WS_POPUP,
@@ -36,7 +33,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_MOUSELEAVE: u32 = 0x02a3;
 const TICK: Duration = Duration::from_millis(16);
 const TIP_AFTER: Duration = Duration::from_millis(450);
-const TOUR_AFTER: Duration = Duration::from_secs(3);
 
 static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -62,9 +58,6 @@ fn start_thread() -> Result<(), String> {
         })
         .clone()
 }
-
-mod tour;
-pub(crate) use tour::{arm_tour, show_tour};
 
 // colours
 
@@ -123,6 +116,33 @@ impl Canvas {
         ];
     }
 
+    /// `src` (same size) moved `dx` right at `alpha`, only rows `rows`
+    fn over(&mut self, src: &Canvas, dx: i32, alpha: f32, rows: std::ops::Range<i32>) {
+        if alpha <= 0.0 || src.w != self.w || src.h != self.h {
+            return;
+        }
+        let w = self.w;
+        for y in rows.start.max(0)..rows.end.min(self.h) {
+            for x in 0..w {
+                let sx = x - dx;
+                if sx < 0 || sx >= w {
+                    continue;
+                }
+                let s = src.px[(y * w + sx) as usize];
+                if s[3] == 0 {
+                    continue;
+                }
+                let a = s[3] as f32 / 255.0 * alpha;
+                let d = &mut self.px[(y * w + x) as usize];
+                for i in 0..4 {
+                    d[i] = (s[i] as f32 * alpha + d[i] as f32 * (1.0 - a))
+                        .round()
+                        .min(255.0) as u8;
+                }
+            }
+        }
+    }
+
     fn round_rect(&mut self, r: [f32; 4], radius: f32, c: Rgba) {
         let (x0, y0, x1, y1) = bbox(self, r, 1.0);
         for y in y0..y1 {
@@ -136,7 +156,8 @@ impl Canvas {
         }
     }
 
-    /// round ends, crossings painted once
+    /// round ends, crossings painted once (the chip preview's arrows)
+    #[cfg(test)]
     fn strokes(&mut self, segs: &[[f32; 4]], width: f32, c: Rgba) {
         for (i, cover) in self.stroke_cover(segs, width) {
             self.blend(i, c, cover);
@@ -248,13 +269,7 @@ fn bbox(c: &Canvas, r: [f32; 4], grow: f32) -> (i32, i32, i32, i32) {
     (x0, y0, x1, y1)
 }
 
-fn to_f(r: [i32; 4]) -> [f32; 4] {
-    [r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32]
-}
-
 const CENTRED: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-const WRAPPED: u32 = DT_LEFT | DT_WORDBREAK | DT_NOPREFIX;
-const LEFT_LINE: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -393,33 +408,6 @@ fn render_text(
     )
 }
 
-fn text_height(text: &str, face: &str, size: i32, weight: i32, width: i32) -> i32 {
-    let Some(dib) = Dib::new(1, 1) else {
-        return size * 2;
-    };
-    let f = font(face, size, weight);
-    let mut t: Vec<u16> = text.encode_utf16().collect();
-    let mut r = RECT {
-        left: 0,
-        top: 0,
-        right: width,
-        bottom: 0,
-    };
-    unsafe {
-        let old = SelectObject(dib.dc, f);
-        DrawTextW(
-            dib.dc,
-            t.as_mut_ptr(),
-            t.len() as i32,
-            &mut r,
-            WRAPPED | DT_CALCRECT,
-        );
-        SelectObject(dib.dc, old);
-        DeleteObject(f);
-    }
-    r.bottom
-}
-
 /// asking for a missing one makes gdi pick another
 fn font_exists(face: &str) -> bool {
     let Some(dib) = Dib::new(1, 1) else {
@@ -500,8 +488,7 @@ fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
 const READ_ALL: usize = 0;
 const TOGGLE: usize = 1;
 const TIP: usize = 2;
-const CARD: usize = 3;
-const WINDOW_COUNT: usize = 4;
+const WINDOW_COUNT: usize = 3;
 
 /// redrawn only when this changes
 #[derive(Clone, PartialEq, Debug)]
@@ -523,11 +510,7 @@ thread_local! {
     static HOVERED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static PRESSED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
-    static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([None, None, None, None]) };
-    static CARD_HOVER: Cell<u8> = const { Cell::new(0) };
-    static CARD_DOWN: Cell<u8> = const { Cell::new(0) };
-    static CARD_TRACKING: Cell<bool> = const { Cell::new(false) };
-    static UP_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([None, None, None]) };
 }
 
 fn which(hwnd: HWND) -> Option<usize> {
@@ -553,47 +536,6 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
     match (msg, k) {
         (WM_MOUSEACTIVATE, _) => MA_NOACTIVATE as LRESULT,
         (WM_NCHITTEST, Some(TIP)) => HTTRANSPARENT as LRESULT,
-        (WM_SETCURSOR, Some(CARD)) => {
-            let hand = CARD_HOVER.with(|h| h.get()) != 0;
-            SetCursor(LoadCursorW(
-                std::ptr::null_mut(),
-                if hand { IDC_HAND } else { IDC_ARROW },
-            ));
-            1
-        }
-        (WM_MOUSEMOVE, Some(CARD)) => {
-            CARD_HOVER.with(|h| h.set(tour::part_at(lp)));
-            if !CARD_TRACKING.with(|t| t.replace(true)) {
-                let mut t = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                TrackMouseEvent(&mut t);
-            }
-            0
-        }
-        (WM_MOUSELEAVE, Some(CARD)) => {
-            CARD_HOVER.with(|h| h.set(0));
-            CARD_DOWN.with(|d| d.set(0));
-            CARD_TRACKING.with(|t| t.set(false));
-            0
-        }
-        (WM_LBUTTONDOWN, Some(CARD)) => {
-            CARD_DOWN.with(|d| d.set(tour::part_at(lp)));
-            SetCapture(hwnd);
-            0
-        }
-        (WM_LBUTTONUP, Some(CARD)) => {
-            ReleaseCapture();
-            let down = CARD_DOWN.with(|d| d.replace(0));
-            let part = tour::part_at(lp);
-            if part != 0 && part == down {
-                let _ = std::panic::catch_unwind(|| tour::clicked(part));
-            }
-            0
-        }
         (WM_SETCURSOR, Some(k)) if k < 2 => {
             SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
             1
@@ -691,7 +633,7 @@ fn create(owner: HWND) -> [HWND; WINDOW_COUNT] {
             std::ptr::null(),
         )
     };
-    [make(READ_ALL), make(TOGGLE), make(TIP), make(CARD)]
+    [make(READ_ALL), make(TOGGLE), make(TIP)]
 }
 
 fn hide(k: usize) {
@@ -841,18 +783,9 @@ fn tick() {
         };
     let read_all_on = crate::read_all::showing();
     let toggle_on = crate::uploads::active();
-    let tour = tour::wanted();
     anchors::set_active(read_all_on || toggle_on);
-    if !usable {
-        UP_SINCE.with(|u| u.set(None));
-    } else if UP_SINCE.with(|u| u.get()).is_none() {
-        UP_SINCE.with(|u| u.set(Some(Instant::now())));
-    }
-    if !usable || !(read_all_on || toggle_on || tour) {
+    if !usable || !(read_all_on || toggle_on) {
         (0..WINDOW_COUNT).for_each(hide);
-        if !usable {
-            tour::reset();
-        }
         return;
     }
     let ours_ok = owner
@@ -891,11 +824,6 @@ fn tick() {
             && r[1] + r[3] <= client.bottom
     };
     let scale_bits = places.scale.to_bits();
-
-    let up_for = UP_SINCE
-        .with(|u| u.get())
-        .map_or(Duration::ZERO, |t| t.elapsed());
-    tour::frame(discord, origin, client, up_for);
 
     match places.read_all.filter(|r| read_all_on && fits(r)) {
         Some(r) => {

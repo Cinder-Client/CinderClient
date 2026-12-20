@@ -114,6 +114,7 @@ impl Runtime {
             storage,
             granted,
             timers: BTreeMap::new(),
+            settings: BTreeMap::new(),
             sink,
             log_window: (Instant::now(), 0, 0),
             stdout,
@@ -211,6 +212,22 @@ impl Loaded {
         self.store.data().storage.get(key)
     }
 
+    /// new values, returns the ids that changed (no event sent here)
+    pub fn set_settings(&mut self, values: BTreeMap<String, serde_json::Value>) -> Vec<String> {
+        let old = &mut self.store.data_mut().settings;
+        let changed = values
+            .iter()
+            .filter(|(k, v)| old.get(*k) != Some(*v))
+            .map(|(k, _)| k.clone())
+            .collect();
+        *old = values;
+        changed
+    }
+
+    pub fn setting(&self, id: &str) -> Option<serde_json::Value> {
+        self.store.data().settings.get(id).cloned()
+    }
+
     pub fn next_timer(&self) -> Option<Instant> {
         self.store.data().timers.values().map(|t| t.due).min()
     }
@@ -253,6 +270,8 @@ pub struct State {
     storage: Storage,
     granted: BTreeSet<String>,
     timers: BTreeMap<u32, Timer>,
+    /// own settings, id -> value
+    settings: BTreeMap<String, serde_json::Value>,
     sink: LogSink,
     log_window: (Instant, u32, u32),
     stdout: Output,
@@ -456,5 +475,9 @@ impl cinder::plugin::host::Host for State {
 
     fn has_permission(&mut self, permission: String) -> bool {
         self.granted.contains(&permission)
+    }
+
+    fn setting_get(&mut self, id: String) -> Option<String> {
+        self.settings.get(&id).map(|v| v.to_string())
     }
 }

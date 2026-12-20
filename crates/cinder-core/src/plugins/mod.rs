@@ -2,13 +2,14 @@
 //!
 //! one thread runs all of them. every few secs (and on settings changes) it starts
 //! what got switched on, stops what got switched off, restarts what changed, fires
-//! timers and hands out events. a plugin that traps / hangs / won't start stays
+//! timers and hands out events. a changed plugin setting is an event, not a restart. a plugin that traps / hangs / won't start stays
 //! failed until it's toggled or its files change
 
 mod runtime;
 mod storage;
 
 use crate::catalog::{self, PluginEntry};
+use crate::plugin_settings;
 use crate::settings::Settings;
 use runtime::{Loaded, Runtime};
 use std::collections::{BTreeMap, BTreeSet};
@@ -233,7 +234,12 @@ fn sync_with_settings(
     }
 
     for (id, (entry, st)) in wanted {
-        if running.contains_key(&id) || failed.contains_key(&id) {
+        let values = plugin_settings::values(&entry.settings, settings.plugin_settings.get(&id));
+        if running.contains_key(&id) {
+            settings_changed(running, &id, values);
+            continue;
+        }
+        if failed.contains_key(&id) {
             continue;
         }
         set_status(&id, Status::Starting);
@@ -248,7 +254,10 @@ fn sync_with_settings(
                 storage,
                 runtime::log_to_cinder(),
             )
-            .and_then(|mut p| p.start().map(|()| p));
+            .and_then(|mut p| {
+                p.set_settings(values);
+                p.start().map(|()| p)
+            });
         match started {
             Ok(plugin) => {
                 log::info!(
@@ -285,6 +294,31 @@ fn undo_changes(id: &str) {
     crate::read_all::release(id);
     crate::relations::release(id);
     crate::sounds::release(id);
+}
+
+/// hands a running plugin its new values, one event per changed setting
+fn settings_changed(
+    running: &mut BTreeMap<String, Running>,
+    id: &str,
+    values: BTreeMap<String, serde_json::Value>,
+) {
+    let Some(r) = running.get_mut(id) else {
+        return;
+    };
+    let changed = r.plugin.set_settings(values);
+    for key in changed {
+        let Some(r) = running.get_mut(id) else {
+            return;
+        };
+        let Some(v) = r.plugin.setting(&key) else {
+            continue;
+        };
+        let data = plugin_settings::changed_event(&key, &v);
+        if let Err(e) = r.plugin.event(plugin_settings::CHANGED_EVENT, &data) {
+            fail(running, id, "settings change", e);
+            return;
+        }
+    }
 }
 
 fn fail(running: &mut BTreeMap<String, Running>, id: &str, what: &str, e: String) {

@@ -20,6 +20,7 @@ pub mod live;
 pub mod mana;
 pub mod palette;
 pub mod presets;
+pub mod tweaks;
 
 use crate::{catalog, image, paths, settings::Settings};
 use cinder_locator::{scan::find_bytes, Pe};
@@ -44,6 +45,8 @@ pub struct ThemeSpec {
     pub areas: BTreeMap<String, u32>,
     /// applied after the palette and areas
     pub colors: BTreeMap<String, u32>,
+    /// customize sliders, run over the finished colours
+    pub adjust: tweaks::Adjust,
 }
 
 /// builtin:<name> or a file stem in the themes folder
@@ -97,7 +100,15 @@ pub fn spec_from_bytes(bytes: &[u8]) -> Result<ThemeSpec, String> {
         palette,
         areas,
         colors,
+        adjust: tweaks::Adjust::default(),
     })
+}
+
+/// what `id` (None = discord's own) looks like with the customize tweaks on top.
+/// None = discord's own colours, untouched
+pub fn effective_spec(id: Option<&str>) -> Result<Option<ThemeSpec>, String> {
+    let spec = id.map(load_spec).transpose()?;
+    Ok(tweaks::apply(spec, &Settings::load().theme_tweaks))
 }
 
 // the model
@@ -192,6 +203,9 @@ pub fn compute(orig: &Original, spec: Option<&ThemeSpec>) -> Computed {
             }
             if let Some(&c) = spec.colors.get(token) {
                 v = c;
+            }
+            if !spec.adjust.is_none() {
+                v = tweaks::adjust(v, token, dark, &spec.adjust);
             }
             if v != before {
                 table[n][i] = v;
@@ -355,12 +369,18 @@ pub fn startup_result() -> Option<&'static StartupTheme> {
 /// memory writes only, nothing written until every check passes
 pub fn apply_at_startup() {
     let t0 = Instant::now();
-    let result = match Settings::load().active_theme {
-        None => StartupTheme::None,
-        Some(id) => match apply_to_document(&id) {
+    let s = Settings::load();
+    let result = if s.active_theme.is_none() && !s.theme_tweaks.active() {
+        StartupTheme::None
+    } else {
+        let id = s.active_theme.as_deref();
+        match apply_to_document(id) {
             Ok(r) => r,
-            Err(reason) => StartupTheme::Failed { id, reason },
-        },
+            Err(reason) => StartupTheme::Failed {
+                id: id.unwrap_or(DISCORD_ID).to_string(),
+                reason,
+            },
+        }
     };
     let ms = t0.elapsed().as_millis();
     match &result {
@@ -389,8 +409,11 @@ pub fn apply_at_startup() {
     let _ = STARTUP.set(result);
 }
 
-fn apply_to_document(id: &str) -> Result<StartupTheme, String> {
-    let spec = load_spec(id)?;
+/// what the log + about page call discord's own colours with only tweaks on top
+const DISCORD_ID: &str = "discord";
+
+fn apply_to_document(id: Option<&str>) -> Result<StartupTheme, String> {
+    let spec = effective_spec(id)?.ok_or("nothing to change")?;
     let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
     let pe = module
         .parse()
@@ -425,10 +448,10 @@ fn apply_to_document(id: &str) -> Result<StartupTheme, String> {
         st.original = Some(original);
         st.current = Some(computed.table);
     }
-    set_effective(Some(id));
+    set_effective(id);
     changed(spec.mode.clone());
     Ok(StartupTheme::Applied {
-        id: id.to_string(),
+        id: id.unwrap_or(DISCORD_ID).to_string(),
         tokens: computed.changed_tokens,
         unknown: computed.unknown,
         themes: computed.themes,
@@ -449,7 +472,7 @@ pub const PREVIEW_ID: &str = "cinder:preview";
 
 /// None = discord's own colours, no restart
 pub fn apply_live(id: Option<&str>) -> Result<LiveResult, String> {
-    let spec = id.map(load_spec).transpose()?;
+    let spec = effective_spec(id)?;
     apply_spec(id, spec.as_ref())
 }
 
@@ -805,6 +828,7 @@ mod tests {
     fn explicit_colours_win_and_unknown_tokens_are_reported() {
         let orig = tiny_original();
         let spec = ThemeSpec {
+            adjust: Default::default(),
             mode: None,
             palette: None,
             areas: BTreeMap::new(),
@@ -826,6 +850,7 @@ mod tests {
     fn areas_come_between_palette_and_single_colours() {
         let orig = tiny_original();
         let spec = ThemeSpec {
+            adjust: Default::default(),
             mode: Some("dark".into()),
             palette: None,
             areas: [
@@ -841,6 +866,7 @@ mod tests {
         let c = compute(&orig, Some(&spec));
         assert_eq!(c.table[0][0], 0x0102_03ff, "single colour wins");
         let spec = ThemeSpec {
+            adjust: Default::default(),
             colors: BTreeMap::new(),
             ..spec
         };

@@ -1,0 +1,7 @@
+{
+  "name": "Ember",
+  "author": "Cinder",
+  "description": "Warm charcoal and glowing orange, like coals in a fire.",
+  "mode": "dark",
+  "palette": { "tint": "#211915", "accent": "#ff6b2b", "strength": 0.9 }
+}

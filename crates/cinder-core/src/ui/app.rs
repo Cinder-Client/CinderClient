@@ -7,11 +7,16 @@ use crate::settings::Settings;
 use eframe::egui::{
     self, pos2, vec2, Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder,
 };
+use super::theme_builder::ColorField;
+use serde_json::Value;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
+/// a plugin colour is saved once the picker sits still this long
+const SETTLE: Duration = Duration::from_millis(300);
 /// page column max width, min side room, top gap. discord settings vs own window
 const EMBEDDED_WIDTH: f32 = 1080.0;
 const EMBEDDED_SIDE: f32 = 40.0;
@@ -59,6 +64,18 @@ pub struct SettingsApp {
     builder: Option<super::theme_builder::Builder>,
     /// builder preview switch in flight
     preview_pending: Option<Receiver<LiveOutcome>>,
+    /// plugin settings being edited, (plugin, setting) -> what's typed / dragged / picked
+    plugin_text: HashMap<(String, String), String>,
+    plugin_num: HashMap<(String, String), f64>,
+    plugin_colours: HashMap<(String, String), ColorField>,
+    /// last colour change not saved yet (pickers change every frame)
+    plugin_dirty: Option<Instant>,
+    /// customize changed, applied live once it sits still
+    tweak_dirty: Option<Instant>,
+    /// share code box on the about page + what it would import
+    share_text: String,
+    share_preview: Option<Result<crate::share::Bundle, String>>,
+    share_copied: Option<Instant>,
 }
 
 type LiveOutcome = Result<crate::themes::LiveResult, String>;
@@ -85,12 +102,25 @@ impl SettingsApp {
             show_format: false,
             builder: None,
             preview_pending: None,
+            plugin_text: HashMap::new(),
+            plugin_num: HashMap::new(),
+            plugin_colours: HashMap::new(),
+            plugin_dirty: None,
+            tweak_dirty: None,
+            share_text: String::new(),
+            share_preview: None,
+            share_copied: None,
         }
     }
 
     fn rescan(&mut self) {
+        self.flush_plugin_settings();
+        let tweaking = self.tweak_dirty.map(|_| self.settings.theme_tweaks.clone());
         // discord settings page and the window each hold a copy, saves are instant so reload keeps both in sync
         self.settings = Settings::load();
+        if let Some(t) = tweaking {
+            self.settings.theme_tweaks = t;
+        }
         self.themes = crate::paths::themes_dir()
             .map(|d| catalog::scan_themes(&d))
             .unwrap_or_default();
@@ -101,10 +131,9 @@ impl SettingsApp {
     }
 
     fn save(&mut self) {
-        // keep what got toggled elsewhere (composer toggle, tour) as it is on disk
+        // keep what got toggled elsewhere (composer toggle) as it is on disk
         let disk = Settings::load();
         self.settings.anonymise_paused = disk.anonymise_paused;
-        self.settings.tutorial_seen = disk.tutorial_seen;
         match self.settings.save() {
             Ok(()) => self.message = None,
             Err(e) => {
@@ -585,7 +614,237 @@ impl SettingsApp {
             self.plugin_main(ui, p);
             self.plugin_side(ui, p);
         }
-        ui.ctx().request_repaint_after(Duration::from_millis(500));
+        if self.plugin_dirty.is_some_and(|t| t.elapsed() >= SETTLE) {
+            self.flush_plugin_settings();
+        }
+        let wait = if self.plugin_dirty.is_some() { SETTLE } else { Duration::from_millis(500) };
+        ui.ctx().request_repaint_after(wait);
+    }
+
+    fn flush_plugin_settings(&mut self) {
+        if self.plugin_dirty.take().is_some() {
+            self.save();
+            crate::plugins::sync();
+        }
+    }
+
+    /// the settings a plugin declares in its plugin.json
+    fn plugin_settings_card(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
+        use crate::plugin_settings::{values, Kind};
+        if p.settings.is_empty() {
+            return;
+        }
+        let stored = self.settings.plugin_settings.get(&p.id);
+        let current = values(&p.settings, stored);
+        let changed: Vec<String> = stored.map(|m| m.keys().cloned().collect()).unwrap_or_default();
+        // (setting, new value or None = back to default, save right away)
+        let mut commits: Vec<(String, Option<Value>, bool)> = Vec::new();
+        let (texts, nums, colours) = (
+            &mut self.plugin_text,
+            &mut self.plugin_num,
+            &mut self.plugin_colours,
+        );
+        let dirty = self.plugin_dirty.is_some();
+        w::titled_card(ui, "Options", |ui| {
+            let mut gap = false;
+            for spec in &p.settings {
+                if spec.kind == Kind::Heading {
+                    if gap {
+                        ui.add_space(16.0);
+                    }
+                    w::text_line(ui, &spec.label.to_uppercase(), w::bold(12.0), style::text_muted());
+                    if !spec.help.is_empty() {
+                        ui.add_space(2.0);
+                        w::paragraph(ui, &spec.help, w::regular(13.0), style::text_muted());
+                    }
+                    ui.add_space(8.0);
+                    gap = false;
+                    continue;
+                }
+                if gap {
+                    ui.add_space(6.0);
+                    w::divider(ui);
+                    ui.add_space(6.0);
+                }
+                gap = true;
+                let key = (p.id.clone(), spec.id.clone());
+                let now = current.get(&spec.id).cloned().unwrap_or(Value::Null);
+                let is_changed = changed.contains(&spec.id);
+                let reset = |ui: &mut egui::Ui, commits: &mut Vec<(String, Option<Value>, bool)>| {
+                    if is_changed && w::link(ui, "Reset").clicked() {
+                        commits.push((spec.id.clone(), None, true));
+                    }
+                };
+                match &spec.kind {
+                    Kind::Heading => {}
+                    Kind::Toggle { .. } => {
+                        let mut on = now.as_bool().unwrap_or(false);
+                        let help = if spec.help.is_empty() { " " } else { &spec.help };
+                        if w::toggle_row(ui, &spec.label, help, &mut on, true).changed() {
+                            commits.push((spec.id.clone(), Some(Value::Bool(on)), true));
+                        }
+                    }
+                    Kind::Text {
+                        max,
+                        placeholder,
+                        multiline,
+                        ..
+                    } => {
+                        let shown = now.as_str().unwrap_or("").to_string();
+                        let buf = texts.entry(key).or_insert_with(|| shown.clone());
+                        let mut edit = |ui: &mut egui::Ui, wide: bool, commits: &mut Vec<(String, Option<Value>, bool)>| {
+                            let e = if *multiline {
+                                egui::TextEdit::multiline(buf).desired_rows(3)
+                            } else {
+                                egui::TextEdit::singleline(buf)
+                            };
+                            let width = if wide { ui.available_width() - 20.0 } else { 220.0 };
+                            let r = super::theme_builder::input(
+                                ui,
+                                e.char_limit(*max)
+                                    .desired_width(width)
+                                    .hint_text(placeholder.as_str()),
+                            );
+                            if r.lost_focus() {
+                                if *buf != shown {
+                                    commits.push((spec.id.clone(), Some(Value::String(buf.clone())), true));
+                                }
+                            } else if !r.has_focus() && *buf != shown {
+                                // changed somewhere else (reset, import)
+                                *buf = shown.clone();
+                            }
+                        };
+                        if *multiline {
+                            setting_row(ui, &spec.label, &spec.help, 60.0, |ui| reset(ui, &mut commits));
+                            ui.add_space(6.0);
+                            edit(ui, true, &mut commits);
+                        } else {
+                            setting_row(ui, &spec.label, &spec.help, 300.0, |ui| {
+                                edit(ui, false, &mut commits);
+                                reset(ui, &mut commits);
+                            });
+                        }
+                    }
+                    Kind::Number {
+                        min,
+                        max,
+                        step,
+                        unit,
+                        ..
+                    } => {
+                        let shown = now.as_f64().unwrap_or(0.0);
+                        let buf = nums.entry(key).or_insert(shown);
+                        // whole steps and ends: no decimals shown
+                        let whole = step.is_some_and(|s| s.fract() == 0.0)
+                            && min.is_none_or(|m| m.fract() == 0.0);
+                        setting_row(ui, &spec.label, &spec.help, 320.0, |ui| {
+                            let suffix = if unit.is_empty() { String::new() } else { format!(" {unit}") };
+                            let r = match (min, max) {
+                                (Some(lo), Some(hi)) => {
+                                    ui.spacing_mut().slider_width = 170.0;
+                                    let mut s = egui::Slider::new(buf, *lo..=*hi).suffix(suffix);
+                                    if let Some(st) = step {
+                                        s = s.step_by(*st);
+                                    }
+                                    if whole {
+                                        s = s.fixed_decimals(0);
+                                    }
+                                    ui.add(s)
+                                }
+                                _ => {
+                                    let speed = step.unwrap_or(0.1);
+                                    let mut d = egui::DragValue::new(buf).speed(speed).suffix(suffix);
+                                    if whole {
+                                        d = d.fixed_decimals(0);
+                                    }
+                                    if let Some(lo) = min {
+                                        d = d.range(*lo..=f64::INFINITY);
+                                    }
+                                    if let Some(hi) = max {
+                                        d = d.range(f64::NEG_INFINITY..=*hi);
+                                    }
+                                    ui.add(d)
+                                }
+                            };
+                            let busy = r.dragged() || r.has_focus();
+                            if (r.drag_stopped() || (r.changed() && !busy) || r.lost_focus())
+                                && *buf != shown
+                            {
+                                commits.push((spec.id.clone(), Some(serde_json::json!(*buf)), true));
+                            } else if !busy && !r.changed() && *buf != shown {
+                                *buf = shown;
+                            }
+                            reset(ui, &mut commits);
+                        });
+                    }
+                    Kind::Colour { alpha, .. } => {
+                        let shown = now.as_str().unwrap_or("#ffffff").to_string();
+                        let field = colours
+                            .entry(key)
+                            .or_insert_with(|| ColorField::of(Some(&shown), Color32::WHITE));
+                        if !dirty && field.hex() != shown {
+                            *field = ColorField::of(Some(&shown), Color32::WHITE);
+                        }
+                        setting_row(ui, &spec.label, &spec.help, 230.0, |ui| {
+                            if field.ui(ui, *alpha) {
+                                commits.push((spec.id.clone(), Some(Value::String(field.hex())), false));
+                            }
+                            reset(ui, &mut commits);
+                        });
+                    }
+                    Kind::Select { options, .. } => {
+                        let shown = now.as_str().unwrap_or("").to_string();
+                        let label = options
+                            .iter()
+                            .find(|(v, _)| *v == shown)
+                            .map_or(shown.as_str(), |(_, l)| l.as_str());
+                        setting_row(ui, &spec.label, &spec.help, 280.0, |ui| {
+                            egui::ComboBox::from_id_salt(("plugin-select", &p.id, &spec.id))
+                                .selected_text(label)
+                                .width(200.0)
+                                .show_ui(ui, |ui| {
+                                    for (v, l) in options {
+                                        if ui.selectable_label(*v == shown, l).clicked() && *v != shown {
+                                            commits.push((spec.id.clone(), Some(Value::String(v.clone())), true));
+                                        }
+                                    }
+                                });
+                            reset(ui, &mut commits);
+                        });
+                    }
+                }
+            }
+        });
+        if commits.is_empty() {
+            return;
+        }
+        let mut now = false;
+        for (id, v, right_away) in commits {
+            let Some(spec) = p.settings.iter().find(|s| s.id == id) else {
+                continue;
+            };
+            let key = (p.id.clone(), id.clone());
+            let map = self.settings.plugin_settings.entry(p.id.clone()).or_default();
+            match v.and_then(|v| spec.check(&v)) {
+                Some(v) if v != spec.default_value() => {
+                    map.insert(id, v);
+                }
+                _ => {
+                    map.remove(&id);
+                    self.plugin_text.remove(&key);
+                    self.plugin_num.remove(&key);
+                    self.plugin_colours.remove(&key);
+                }
+            }
+            if map.is_empty() {
+                self.settings.plugin_settings.remove(&p.id);
+            }
+            now |= right_away;
+            self.plugin_dirty = Some(Instant::now());
+        }
+        if now {
+            self.flush_plugin_settings();
+        }
     }
 
     fn plugin_main(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
@@ -621,6 +880,8 @@ impl SettingsApp {
         if p.id == "custom-sounds" || crate::sounds::held_by(&p.id) {
             self.sounds_card(ui);
         }
+
+        self.plugin_settings_card(ui, p);
 
         let mut rows: Vec<(&str, &str, bool, bool, Setting)> = Vec::new();
         match p.id.as_str() {
@@ -1443,6 +1704,9 @@ impl SettingsApp {
         }
 
         ui.add_space(28.0);
+        self.customize_card(ui);
+
+        ui.add_space(28.0);
         let mut toggle = false;
         w::titled_card(ui, "Theme file format", |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -1812,21 +2076,12 @@ impl SettingsApp {
     // about
 
     fn about_page(&mut self, ui: &mut egui::Ui) {
-        let mut tour = false;
         w::page_header(
             ui,
             "About Cinder",
             "An open-source client mod for Discord's native desktop app.",
-            |ui| {
-                tour = w::button(ui, Kind::Primary, Some(Icon::Play), "Show the welcome tour")
-                    .clicked();
-            },
+            |_| {},
         );
-        if tour {
-            if let Err(e) = crate::buttons::show_tour() {
-                self.message = Some((format!("Couldn't show the tour: {e}"), style::DANGER));
-            }
-        }
 
         ui.spacing_mut().item_spacing.y = GAP;
         w::card().show(ui, |ui| {
@@ -1862,6 +2117,7 @@ impl SettingsApp {
             w::key_value(ui, "Settings window", |ui| value(ui, super::HOTKEY_LABEL));
         });
 
+        self.share_card(ui);
         self.experiments(ui);
 
         let (mut cinder, mut logs) = (false, false);
@@ -2500,6 +2756,375 @@ fn file_stamp(ms: i64) -> String {
     format!("{y}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
 }
 
+/// customize on the themes page + sharing on the about page
+impl SettingsApp {
+    fn customize_card(&mut self, ui: &mut egui::Ui) {
+        use crate::themes::areas::AREAS;
+        let before = self.settings.theme_tweaks.clone();
+        let mut t = before.clone();
+        let palette = self.settings.active_theme.as_ref().is_some_and(|id| {
+            self.themes
+                .iter()
+                .chain(self.builtins.iter())
+                .any(|e| &e.id == id && e.palette)
+        });
+        let colours = &mut self.plugin_colours;
+        let mut start: Option<&'static str> = None;
+        let mut start_accent = false;
+        let mut reset_all = false;
+        w::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let room = ui.available_width();
+                ui.vertical(|ui| {
+                    ui.set_width((room - 80.0).max(200.0));
+                    w::text_line(ui, "Customize", w::bold(18.0), w::heading_color());
+                    ui.add_space(2.0);
+                    w::paragraph(
+                        ui,
+                        "Sliders and colours for parts of Discord, on top of whichever theme is picked (Discord's own too).",
+                        w::regular(14.0),
+                        style::text_muted(),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    w::toggle_enabled(ui, &mut t.on, true);
+                });
+            });
+            if !t.on {
+                return;
+            }
+            ui.add_space(16.0);
+            w::text_line(ui, "ADJUST", w::bold(12.0), style::text_muted());
+            ui.add_space(8.0);
+            let slider = |ui: &mut egui::Ui, title: &str, help: &str, v: &mut i32| {
+                setting_row(ui, title, help, 330.0, |ui| {
+                    ui.spacing_mut().slider_width = 190.0;
+                    ui.add(egui::Slider::new(v, -100..=100));
+                    if *v != 0 && w::link(ui, "Reset").clicked() {
+                        *v = 0;
+                    }
+                });
+            };
+            slider(ui, "Brightness", "Darker or lighter backgrounds.", &mut t.brightness);
+            ui.add_space(8.0);
+            slider(ui, "Saturation", "Greyer or more colourful, everywhere.", &mut t.saturation);
+            ui.add_space(8.0);
+            slider(ui, "Text contrast", "Softer or crisper text.", &mut t.contrast);
+            if palette || t.accent.is_some() || t.strength.is_some() {
+                ui.add_space(8.0);
+                let help = if t.strength.is_some() {
+                    "How far the theme's colours go."
+                } else {
+                    "How far the theme's colours go. Using the theme's own."
+                };
+                setting_row(ui, "Theme strength", help, 330.0, |ui| {
+                    ui.spacing_mut().slider_width = 190.0;
+                    let mut v = t.strength.unwrap_or(85) as i32;
+                    if ui.add(egui::Slider::new(&mut v, 0..=100)).changed() {
+                        t.strength = Some(v as u8);
+                    }
+                    if t.strength.is_some() && w::link(ui, "Reset").clicked() {
+                        t.strength = None;
+                    }
+                });
+            }
+            ui.add_space(8.0);
+            setting_row(ui, "Accent colour", "Buttons, links, switches and other highlights.", 230.0, |ui| {
+                let mut on = t.accent.is_some();
+                if w::toggle_enabled(ui, &mut on, true).changed() {
+                    if on {
+                        start_accent = true;
+                    } else {
+                        t.accent = None;
+                    }
+                }
+                if let Some(hex) = &t.accent {
+                    let field = colours
+                        .entry(("#tweaks".into(), "accent".into()))
+                        .or_insert_with(|| ColorField::of(Some(hex), Color32::WHITE));
+                    if field.hex() != *hex {
+                        *field = ColorField::of(Some(hex), Color32::WHITE);
+                    }
+                    ui.add_space(8.0);
+                    if field.ui(ui, false) {
+                        t.accent = Some(field.hex());
+                    }
+                }
+            });
+
+            ui.add_space(18.0);
+            w::text_line(ui, "PARTS OF DISCORD", w::bold(12.0), style::text_muted());
+            ui.add_space(8.0);
+            for (i, a) in AREAS.iter().enumerate() {
+                if i > 0 {
+                    ui.add_space(5.0);
+                    w::divider(ui);
+                    ui.add_space(5.0);
+                }
+                setting_row(ui, a.name, a.help, 230.0, |ui| {
+                    let mut on = t.areas.contains_key(a.id);
+                    if w::toggle_enabled(ui, &mut on, true).changed() {
+                        if on {
+                            start = Some(a.id);
+                        } else {
+                            t.areas.remove(a.id);
+                        }
+                    }
+                    if let Some(hex) = t.areas.get(a.id).cloned() {
+                        let field = colours
+                            .entry(("#tweaks".into(), a.id.into()))
+                            .or_insert_with(|| ColorField::of(Some(&hex), Color32::WHITE));
+                        if field.hex() != hex {
+                            *field = ColorField::of(Some(&hex), Color32::WHITE);
+                        }
+                        ui.add_space(8.0);
+                        if field.ui(ui, false) {
+                            t.areas.insert(a.id.into(), field.hex());
+                        }
+                    }
+                });
+            }
+            ui.add_space(14.0);
+            reset_all = w::link(ui, "Reset everything").clicked();
+        });
+        if reset_all {
+            t = crate::themes::tweaks::Tweaks {
+                on: true,
+                ..Default::default()
+            };
+        }
+        // a part / the accent starts from the colour it has right now
+        if let Some(id) = start {
+            t.areas.insert(id.into(), self.colour_now(id));
+        }
+        if start_accent {
+            t.accent = Some(self.colour_now("buttons"));
+        }
+        if t != before {
+            self.settings.theme_tweaks = t;
+            self.tweak_dirty = Some(Instant::now());
+        }
+        if let Some(at) = self.tweak_dirty {
+            if at.elapsed() >= Duration::from_millis(400) && self.live_pending.is_none() {
+                self.tweak_dirty = None;
+                self.save();
+                self.start_live(ui.ctx(), self.settings.active_theme.clone());
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// what an area's first plain token looks like now, #rrggbb
+    fn colour_now(&self, area: &str) -> String {
+        let fallback = "#808080".to_string();
+        let Some(a) = crate::themes::areas::get(area) else {
+            return fallback;
+        };
+        let spec = crate::themes::effective_spec(self.settings.active_theme.as_deref())
+            .ok()
+            .flatten();
+        let light = spec.as_ref().and_then(|s| s.mode.as_deref()) == Some("light");
+        let tokens: Vec<&str> = a.tokens.iter().copied().filter(|t| !t.ends_with('*')).collect();
+        crate::themes::derived_colors(spec.as_ref(), light, &tokens)
+            .and_then(|v| v.into_iter().flatten().next())
+            .map(|c| format!("#{:06x}", c >> 8))
+            .unwrap_or(fallback)
+    }
+
+    fn share_card(&mut self, ui: &mut egui::Ui) {
+        let (mut copy, mut file, mut paste, mut apply, mut cancel) =
+            (false, false, false, false, false);
+        let copied = self
+            .share_copied
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+        let mut typed = false;
+        w::titled_card(ui, "Share your setup", |ui| {
+            w::paragraph(
+                ui,
+                "One code with your theme and its customizations, the plugins you have on and their options. Send it to someone with Cinder and they paste it below. Permissions, imported sound files and the message log stay on this PC.",
+                w::regular(14.0),
+                style::text_muted(),
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+                copy = w::button(
+                    ui,
+                    Kind::Primary,
+                    Some(if copied { Icon::Check } else { Icon::Sparkle }),
+                    if copied { "Copied" } else { "Copy share code" },
+                )
+                .clicked();
+                file = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Save as JSON file")
+                    .clicked();
+            });
+            ui.add_space(14.0);
+            w::divider(ui);
+            ui.add_space(12.0);
+            w::text_line(ui, "Use someone's setup", w::semibold(15.0), w::heading_color());
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let room = ui.available_width();
+                let r = super::theme_builder::input(
+                    ui,
+                    egui::TextEdit::singleline(&mut self.share_text)
+                        .desired_width((room - 110.0).max(160.0))
+                        .hint_text("Paste a code (CINDER1-...) or a settings JSON"),
+                );
+                typed = r.changed();
+                paste = w::button(ui, Kind::Secondary, None, "Paste").clicked();
+            });
+            match &self.share_preview {
+                Some(Ok(b)) => {
+                    ui.add_space(10.0);
+                    let lines = crate::share::describe(b, &self.plugins, &self.builtins);
+                    w::callout(ui, Icon::Info, style::brand(), |ui| {
+                        w::text_line(ui, "This replaces your:", w::semibold(14.0), w::heading_color());
+                        for l in &lines {
+                            w::paragraph(ui, &format!("\u{2022} {l}"), w::regular(14.0), style::text());
+                        }
+                    });
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        apply = w::button(ui, Kind::Primary, Some(Icon::Check), "Use this setup")
+                            .clicked();
+                        cancel = w::button(ui, Kind::Secondary, None, "Cancel").clicked();
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.add_space(10.0);
+                    w::banner(ui, Icon::Warning, style::DANGER, e);
+                }
+                None => {}
+            }
+        });
+        if paste {
+            if let Some(text) = crate::clipboard::get() {
+                self.share_text = text.trim().to_string();
+                typed = true;
+            }
+        }
+        if typed {
+            let text = self.share_text.trim();
+            self.share_preview = (!text.is_empty()).then(|| crate::share::decode(text));
+        }
+        if cancel {
+            self.share_text.clear();
+            self.share_preview = None;
+        }
+        if copy || file {
+            let b = crate::share::collect(&self.settings, crate::paths::themes_dir().as_deref());
+            if copy {
+                crate::clipboard::set(&crate::share::encode(&b));
+                self.share_copied = Some(Instant::now());
+            } else {
+                self.save_share_file(&crate::share::to_json(&b));
+            }
+        }
+        if apply {
+            if let Some(Ok(b)) = self.share_preview.take() {
+                self.use_setup(ui.ctx(), &b);
+            }
+        }
+        if copied {
+            ui.ctx().request_repaint_after(Duration::from_millis(250));
+        }
+    }
+
+    fn save_share_file(&mut self, json: &str) {
+        let dir = std::env::var_os("USERPROFILE")
+            .map(|h| PathBuf::from(h).join("Downloads"))
+            .filter(|d| d.is_dir())
+            .or_else(crate::paths::root);
+        let Some(dir) = dir else { return };
+        let path = dir.join(format!("cinder-settings-{}.json", file_stamp(now_ms())));
+        match std::fs::write(&path, json) {
+            Ok(()) => {
+                self.message = Some((format!("Saved to {}", path.display()), style::OK));
+                let _ = std::process::Command::new("explorer")
+                    .arg(format!("/select,{}", path.display()))
+                    .spawn();
+            }
+            Err(e) => self.message = Some((format!("Couldn't save the file: {e}"), style::DANGER)),
+        }
+    }
+
+    fn use_setup(&mut self, ctx: &egui::Context, b: &crate::share::Bundle) {
+        self.rescan();
+        let plugins = self.plugins.clone();
+        let dir = crate::paths::themes_dir();
+        let out = match crate::share::apply(b, &mut self.settings, &plugins, dir.as_deref()) {
+            Ok(out) => out,
+            Err(e) => {
+                self.message = Some((format!("Couldn't use that setup: {e}"), style::DANGER));
+                return;
+            }
+        };
+        // these keep their own copy, the save below reads the paused flag back from disk
+        crate::uploads::set_paused(self.settings.anonymise_paused);
+        crate::message_log::set_in_chat(!self.settings.message_log_hide_in_chat);
+        self.save();
+        if let Err(e) = crate::sounds::refresh(&self.settings.sounds) {
+            log::warn!("sounds: {e}");
+        }
+        crate::plugins::sync();
+        self.plugin_text.clear();
+        self.plugin_num.clear();
+        self.plugin_colours.clear();
+        self.tweak_dirty = None;
+        self.start_live(ctx, self.settings.active_theme.clone());
+        self.rescan();
+        self.share_text.clear();
+        let mut msg = "Setup imported.".to_string();
+        if let Some(t) = &out.theme_added {
+            msg.push_str(&format!(" Added the theme \"{t}\"."));
+        }
+        if !out.missing.is_empty() {
+            msg.push_str(&format!(
+                " Not installed: {}. Get them on the Plugins page and import again.",
+                out.missing.join(", ")
+            ));
+        }
+        if !out.need_permissions.is_empty() {
+            msg.push_str(&format!(
+                " {} asks for permissions: allow them on its page.",
+                out.need_permissions.join(", ")
+            ));
+        }
+        let colour = if out.missing.is_empty() && out.need_permissions.is_empty() {
+            style::OK
+        } else {
+            style::WARN
+        };
+        self.message = Some((msg, colour));
+    }
+}
+
+/// title + help on the left, `control` on the right (`right` px for it)
+fn setting_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    help: &str,
+    right: f32,
+    control: impl FnOnce(&mut egui::Ui),
+) {
+    ui.horizontal(|ui| {
+        let room = ui.available_width();
+        ui.vertical(|ui| {
+            ui.set_width((room - right - 12.0).max(120.0));
+            w::text_line(ui, title, w::semibold(15.0), w::heading_color());
+            if !help.is_empty() {
+                ui.add_space(2.0);
+                w::paragraph(ui, help, w::regular(13.5), style::text_muted());
+            }
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+    });
+}
+
 fn hex_color(s: &str) -> Option<egui::Color32> {
     let v = crate::themes::mana::parse_color(s)?;
     let [r, g, b, _a] = v.to_be_bytes();
@@ -2532,29 +3157,45 @@ mod tests {
             frames: u32,
             out: PathBuf,
         }
-        const SHOTS: [(&str, Page, Option<&str>, bool); 9] = [
-            ("plugins", Page::Plugins, None, false),
-            (
-                "plugin-logger",
-                Page::Plugins,
-                Some("message-logger"),
-                false,
-            ),
-            ("message-log", Page::Plugins, None, true),
-            ("themes", Page::Themes, None, false),
-            ("theme-builder", Page::Themes, Some("builder"), false),
-            // zoomed out to see all of it
-            ("theme-builder-all", Page::Themes, Some("builder"), true),
-            (
-                "plugin-relations",
-                Page::Plugins,
-                Some("relations-manager"),
-                false,
-            ),
-            ("plugin-sounds", Page::Plugins, Some("custom-sounds"), false),
-            ("about", Page::About, None, false),
+        // (file, page, plugin or "builder", log open, zoom: below 1 to see all of it)
+        const SHOTS: [(&str, Page, Option<&str>, bool, f32); 14] = [
+            ("plugins", Page::Plugins, None, false, 1.0),
+            ("plugin-logger", Page::Plugins, Some("message-logger"), false, 1.0),
+            ("message-log", Page::Plugins, None, true, 1.0),
+            ("themes", Page::Themes, None, false, 1.0),
+            ("themes-all", Page::Themes, None, false, 0.42),
+            // scrolled to the bottom: customize
+            ("themes-mid", Page::Themes, None, false, 0.7),
+            ("themes-bottom", Page::Themes, None, false, 0.7),
+            ("theme-builder", Page::Themes, Some("builder"), false, 1.0),
+            ("theme-builder-all", Page::Themes, Some("builder"), false, 0.42),
+            ("plugin-relations", Page::Plugins, Some("relations-manager"), false, 1.0),
+            ("plugin-sounds", Page::Plugins, Some("custom-sounds"), false, 1.0),
+            ("plugin-options", Page::Plugins, Some("demo-options"), false, 0.62),
+            ("about", Page::About, None, false, 1.0),
+            ("about-all", Page::About, None, false, 0.6),
         ];
         impl eframe::App for Preview {
+            fn raw_input_hook(&mut self, _: &egui::Context, raw: &mut egui::RawInput) {
+                // -bottom scrolls all the way, -mid about two screens
+                let name = SHOTS.get(self.step).map_or("", |s| s.0);
+                let per_frame = if name.ends_with("-bottom") {
+                    2000.0
+                } else if name.ends_with("-mid") {
+                    60.0
+                } else {
+                    0.0
+                };
+                if per_frame > 0.0 && self.frames < 20 {
+                    raw.events.push(egui::Event::PointerMoved(pos2(700.0, 400.0)));
+                    raw.events.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -per_frame),
+                        modifiers: Default::default(),
+                    });
+                }
+            }
+
             fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
                 let shot = ctx.input(|i| {
                     i.events.iter().find_map(|e| match e {
@@ -2572,7 +3213,9 @@ mod tests {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     return;
                 }
-                let (_, page, plugin, log) = SHOTS[self.step];
+                let (_, page, plugin, log, zoom) = SHOTS[self.step];
+                // demo state lives in memory only, nothing here is ever saved
+                self.app.last_scan = Some(Instant::now());
                 self.app.go_to(page);
                 if plugin == Some("builder") {
                     if self.app.builder.is_none() {
@@ -2590,9 +3233,8 @@ mod tests {
                     self.app.builder = None;
                     self.app.plugin_open = plugin.map(String::from);
                 }
-                let zoomed = plugin == Some("builder") && log;
-                ctx.set_zoom_factor(if zoomed { 0.42 } else { 1.0 });
-                self.app.log_open = log && !zoomed;
+                ctx.set_zoom_factor(zoom);
+                self.app.log_open = log;
                 self.app.frame(ctx);
                 self.frames += 1;
                 if self.frames == 30 {
@@ -2617,8 +3259,11 @@ mod tests {
             options,
             Box::new(move |cc| {
                 style::apply(&cc.egui_ctx);
+                let mut app = SettingsApp::new();
+                app.rescan();
+                demo(&mut app);
                 Ok(Box::new(Preview {
-                    app: SettingsApp::new(),
+                    app,
                     step: 0,
                     frames: 0,
                     out,
@@ -2626,6 +3271,50 @@ mod tests {
             }),
         )
         .expect("the preview window runs");
+    }
+
+    /// a plugin with every kind of option, customize in use, a pasted share code
+    fn demo(app: &mut SettingsApp) {
+        let manifest = serde_json::json!([
+            {"type": "heading", "label": "Look"},
+            {"id": "greeting", "type": "text", "label": "Greeting", "help": "Shown when it starts.", "default": "hi", "placeholder": "say something"},
+            {"id": "loud", "type": "toggle", "label": "Loud mode", "help": "Logs every step.", "default": false},
+            {"id": "tint", "type": "colour", "label": "Tint", "help": "Colour of the overlay.", "default": "#ff8a3d"},
+            {"type": "heading", "label": "Timing"},
+            {"id": "delay", "type": "slider", "label": "Delay", "help": "Wait before it acts.", "min": 0, "max": 60, "step": 5, "unit": "s", "default": 10},
+            {"id": "mode", "type": "select", "label": "Mode", "options": [{"value": "calm", "label": "Calm"}, {"value": "wild", "label": "Wild"}]},
+            {"id": "notes", "type": "text", "label": "Notes", "multiline": true}
+        ]);
+        app.plugins.push(PluginEntry {
+            id: "demo-options".into(),
+            name: "Options Demo".into(),
+            version: Some("1.0.0".into()),
+            author: Some("Cinder".into()),
+            description: Some("Shows every kind of option a plugin can have.".into()),
+            main: PathBuf::from("plugin.wasm"),
+            permissions: Vec::new(),
+            events: Vec::new(),
+            settings: crate::plugin_settings::parse(&manifest).unwrap(),
+            problems: Vec::new(),
+        });
+        app.settings.plugin_settings.insert(
+            "demo-options".into(),
+            [
+                ("delay".to_string(), serde_json::json!(25)),
+                ("loud".to_string(), serde_json::json!(true)),
+            ]
+            .into(),
+        );
+        let t = &mut app.settings.theme_tweaks;
+        t.on = true;
+        t.brightness = -20;
+        t.contrast = 30;
+        t.accent = Some("#ff8a3d".into());
+        t.areas.insert("chat".into(), "#24171c".into());
+        t.areas.insert("buttons".into(), "#ff7a5c".into());
+        let code = crate::share::encode(&crate::share::collect(&app.settings, None));
+        app.share_preview = Some(crate::share::decode(&code));
+        app.share_text = code;
     }
 
     fn save_bmp(path: &std::path::Path, img: &egui::ColorImage) {

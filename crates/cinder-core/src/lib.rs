@@ -21,10 +21,12 @@ mod page_area;
 mod page_nav;
 mod page_view;
 mod paths;
+mod plugin_settings;
 mod plugins;
 mod read_all;
 mod relations;
 mod settings;
+mod share;
 mod sidebar;
 mod sidebar_click;
 mod sidebar_hook;
@@ -98,7 +100,6 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);
     let _ = breaker::guard("anchors.arm", anchors::arm_at_startup);
-    let _ = breaker::guard("tour.arm", buttons::arm_tour);
     let _ = breaker::guard("plugins.start", plugins::start);
     // settings window works even if something above failed
     let _ = breaker::guard("ui.start", ui::start);

@@ -190,6 +190,11 @@ fn covers(area: &Area, token: &str) -> bool {
     })
 }
 
+/// `token` is one of area `id`'s
+pub fn in_area(id: &str, token: &str) -> bool {
+    get(id).is_some_and(|a| covers(a, token))
+}
+
 /// the area colour `token` gets, the first area listing it wins
 pub fn colour_of<'a>(
     token: &str,

@@ -1,0 +1,7 @@
+{
+  "name": "Obsidian",
+  "author": "Cinder",
+  "description": "Pure, deep black with a touch of gold. Easy on OLED screens.",
+  "mode": "dark",
+  "palette": { "tint": "#0e0e10", "accent": "#f4c542", "strength": 1.0 }
+}
