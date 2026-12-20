@@ -5,8 +5,8 @@
 //! "badges" before discord reads it. it's a copy of a badge already there so every
 //! field discord wants is there with the right type, only id/description/link/icon
 //! change. its icon id is cinder's own, and the fn that builds badge icon urls
-//! ("{cdn}/badge-icons/{icon}.png") gets the repo's .github folder as cdn for it, so
-//! discord's own code makes the url and the logo comes from github
+//! ("{cdn}/badge-icons/{icon}.png") gets the site's logo as cdn for it, ending in '?'
+//! so discord's own path after it is only a query the site ignores
 //!
 //! finding it:
 //! - the profile badge visitor uses the "struct ProfileBadge with 5 elements" message
@@ -35,8 +35,10 @@ const DESCRIPTION: &str = "Cinder Developer";
 const LINK: &str = "https://cinderclient.xyz";
 /// cinder's own icon id, never one of discord's
 const ICON: &str = "cinder-developer";
-/// + "/badge-icons/cinder-developer.png" = the logo in the repo
-const ICON_BASE: &str = "https://raw.githubusercontent.com/Cinder-Client/CinderClient/main/.github";
+/// the logo on the site (the github repo is private, raw urls 404)
+const ICON_URL: &str = "https://cinderclient.xyz/favicon.png";
+/// discord adds "/badge-icons/{icon}.png" after the cdn, here that's a query
+const ICON_BASE: &str = "https://cinderclient.xyz/favicon.png?";
 
 const VISITOR_MESSAGE: &[u8] = b"struct ProfileBadge with 5 elements";
 const URL_PATH: &[u8] = b"/badge-icons/";
@@ -102,14 +104,10 @@ fn make_badge(template: Option<&Value>) -> Value {
         o.insert("icon".into(), json!(ICON));
         // a full url if it's text, anything else stays as discord sent it
         if o.get("icon_src").is_none_or(Value::is_string) {
-            o.insert("icon_src".into(), json!(icon_url()));
+            o.insert("icon_src".into(), json!(ICON_URL));
         }
     }
     b
-}
-
-fn icon_url() -> String {
-    format!("{ICON_BASE}/badge-icons/{ICON}.png")
 }
 
 /// field names only, once: what a profile looked like when the badge list wasn't found
@@ -324,6 +322,7 @@ static PARSE_ORIG: [AtomicUsize; MAX_HOOKS] = [const { AtomicUsize::new(0) }; MA
 static ICON_ORIG: [AtomicUsize; MAX_HOOKS] = [const { AtomicUsize::new(0) }; MAX_HOOKS];
 static KEEP: Mutex<VecDeque<Box<[u8]>>> = Mutex::new(VecDeque::new());
 static ADDED: AtomicBool = AtomicBool::new(false);
+static ICON_ASKED: AtomicBool = AtomicBool::new(false);
 
 /// a rewritten profile lives on for a while after its parse
 fn keep(buf: Vec<u8>) -> Option<(*const u8, usize)> {
@@ -359,6 +358,9 @@ unsafe fn parse_hook(slot: usize, out: *mut u8, p: *const u8, len: usize) -> *mu
 unsafe fn icon_hook(slot: usize, out: *mut u8, config: *const u8, p: *const u8, len: usize) -> *mut u8 {
     let orig: IconFn = std::mem::transmute(ICON_ORIG[slot].load(Ordering::SeqCst));
     if !p.is_null() && len == ICON.len() && std::slice::from_raw_parts(p, len) == ICON.as_bytes() {
+        if !ICON_ASKED.swap(true, Ordering::SeqCst) {
+            log::info!("badges: discord asked for the Cinder Developer icon url");
+        }
         // a String {cap, ptr, len} as the builder reads it
         let fake: [usize; 3] = [0, ICON_BASE.as_ptr() as usize, ICON_BASE.len()];
         return orig(out, fake.as_ptr() as *const u8, p, len);
@@ -476,7 +478,7 @@ mod tests {
         assert_eq!(badges.len(), 2);
         assert_eq!(badges[0]["id"], BADGE_ID);
         assert_eq!(badges[0]["icon"], ICON);
-        assert_eq!(badges[0]["icon_src"], icon_url());
+        assert_eq!(badges[0]["icon_src"], ICON_URL);
         assert_eq!(badges[1]["id"], "active_developer", "theirs stay");
         assert_eq!(v["user"]["username"], "someone");
         assert!(rewrite(&out).is_none(), "never twice");

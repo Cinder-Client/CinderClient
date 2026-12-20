@@ -131,8 +131,9 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   before Discord reads it: a copy of a badge already in the list, so every
   field Discord needs is there, with Cinder's id, text, link and icon id. The
   function that builds badge icon urls (`{cdn}/badge-icons/{icon}.png`) gets
-  `.github` in this repo as the cdn for Cinder's icon only, so the picture is
-  `.github/badge-icons/cinder-developer.png`. Everyone else's profile, and
+  `https://cinderclient.xyz/favicon.png?` as the cdn for Cinder's icon only, so
+  the picture is the site's logo (Discord's own path after it is only a query
+  the site ignores). Everyone else's profile, and
   any profile Cinder can't read, reaches Discord untouched.
 
 - **The Cinder section in Discord's settings** (About → Inside Discord; on by
