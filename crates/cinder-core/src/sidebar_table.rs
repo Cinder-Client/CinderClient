@@ -4,8 +4,9 @@
 //! (that only feeds search). each 0x40 entry is (flag u64, i18n key &str,
 //! english &str, key hash u64, pages &[u8])
 //!
-//! the drawing fn gets a copy with a cinder section before the last one ("Other").
-//! three things in it name the table and all three must be found exactly:
+//! the drawing fn gets a copy with a cinder section above "Games & Apps" (before the
+//! last one, "Other", if that ever goes). three things in it name the table and all
+//! three must be found exactly:
 //! - lea r,[table] (once or more): repointed at the copy
 //! - cmp r,N*0x40, the loop bound: +1 entry
 //! - cmp r,N-1 right before lea r,[table+(N-1)*0x40]: index of "Other". log out
@@ -23,6 +24,8 @@ const OFF_TEXT: usize = 0x18;
 const OFF_HASH: usize = 0x28;
 const OFF_PAGES: usize = 0x30;
 const ANCHOR_KEY: &[u8] = b"USER_SETTINGS_EXPERIENCE_SECTION";
+/// cinder's section goes right above this one
+const ABOVE_KEY: &[u8] = b"USER_SETTINGS_GAMES_AND_APPS_SECTION";
 /// bytes either side of a table lea to search
 const WINDOW: usize = 0x80;
 
@@ -329,8 +332,14 @@ fn key_hash(key: &str) -> u64 {
     })
 }
 
-/// `template` = entry to copy the flag from
-fn build(original: &[u8], count: usize, template: usize, pages: &'static [u8]) -> Vec<u8> {
+/// `template` = entry to copy the flag from, `at` = where ours goes (before the last at most)
+fn build(
+    original: &[u8],
+    count: usize,
+    template: usize,
+    at: usize,
+    pages: &'static [u8],
+) -> Vec<u8> {
     let mut ours = original[template * ENTRY..(template + 1) * ENTRY].to_vec();
     let mut put = |off: usize, v: u64| ours[off..off + 8].copy_from_slice(&v.to_le_bytes());
     put(OFF_KEY, SECTION.0.as_ptr() as u64);
@@ -341,7 +350,7 @@ fn build(original: &[u8], count: usize, template: usize, pages: &'static [u8]) -
     put(OFF_PAGES, pages.as_ptr() as u64);
     put(OFF_PAGES + 8, pages.len() as u64);
 
-    let split = (count - 1) * ENTRY;
+    let split = at.min(count - 1) * ENTRY;
     let mut table = Vec::with_capacity((count + 1) * ENTRY);
     table.extend_from_slice(&original[..split]);
     table.extend_from_slice(&ours);
@@ -361,13 +370,18 @@ pub(crate) fn install(
     let original = pe
         .read_rva(l.table, l.count * ENTRY)
         .ok_or("can't read the sidebar table")?;
-    let template = (0..l.count)
-        .find(|&i| {
+    let index_of = |key: &[u8]| {
+        (0..l.count).find(|&i| {
             entry(pe, module_base as u64, l.table + (i * ENTRY) as u32)
-                .is_some_and(|(k, _)| k.as_bytes() == ANCHOR_KEY)
+                .is_some_and(|(k, _)| k.as_bytes() == key)
         })
-        .ok_or("no section to copy")?;
-    let table = build(original, l.count, template, pages);
+    };
+    let template = index_of(ANCHOR_KEY).ok_or("no section to copy")?;
+    let at = index_of(ABOVE_KEY).unwrap_or_else(|| {
+        log::info!("sidebar: no Games & Apps section, Cinder goes above Other");
+        l.count - 1
+    });
+    let table = build(original, l.count, template, at, pages);
 
     let new = image::alloc_near(module_base + module_size, table.len(), 1 << 30)
         .ok_or("no memory near Discord's code for the sidebar table")?;
@@ -431,14 +445,20 @@ mod tests {
     }
 
     #[test]
-    fn ours_goes_before_the_last_section() {
+    fn ours_goes_where_asked_but_never_after_the_last_section() {
         let mut original = vec![0u8; 3 * ENTRY];
         for (i, e) in original.chunks_mut(ENTRY).enumerate() {
             e[0] = i as u8;
             e[OFF_HASH] = 0xa0 + i as u8;
         }
         static PAGES: [u8; 2] = [11, 12];
-        let t = build(&original, 3, 1, &PAGES);
+        // above the second one
+        let t = build(&original, 3, 0, 1, &PAGES);
+        assert_eq!(&t[..ENTRY], &original[..ENTRY]);
+        assert_eq!(word(&t[ENTRY..], OFF_PAGES), PAGES.as_ptr() as u64);
+        assert_eq!(&t[2 * ENTRY..], &original[ENTRY..]);
+        // past the end it still lands before the last
+        let t = build(&original, 3, 1, 9, &PAGES);
         assert_eq!(t.len(), 4 * ENTRY);
         assert_eq!(&t[..2 * ENTRY], &original[..2 * ENTRY]);
         assert_eq!(&t[3 * ENTRY..], &original[2 * ENTRY..]);

@@ -38,13 +38,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const HOTKEY_LABEL: &str = "Ctrl+Shift+Comma";
 
-/// theme brand colour (rgb) for stuff drawn outside egui
-pub(crate) fn theme_brand() -> [u8; 3] {
-    style::refresh();
-    let c = style::brand();
-    [c.r(), c.g(), c.b()]
-}
-
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// loop ended or failed, can't restart it in this process
 static DEAD: AtomicBool = AtomicBool::new(false);

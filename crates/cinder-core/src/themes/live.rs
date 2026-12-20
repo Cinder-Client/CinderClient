@@ -15,7 +15,7 @@
 //! - every match is re-checked right before the write with discord's threads paused
 //! - each theme block must be found exactly once in the image or nothing changes (restart instead)
 
-use super::Table;
+use super::{presets::Swap, Table};
 use crate::{image, threads::ThreadFreeze};
 use memchr::memmem::Finder;
 use std::time::Instant;
@@ -36,6 +36,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 pub struct Report {
     pub table_blocks: usize,
     pub heap_copies: usize,
+    /// copies of discord's colour theme presets
+    pub preset_copies: usize,
     /// changed before they could be written, left alone
     pub skipped: usize,
     pub windows: usize,
@@ -48,20 +50,34 @@ const PAGE: usize = 4096;
 
 struct Hit {
     addr: usize,
-    theme: usize,
+    needle: usize,
     in_image: bool,
 }
 
-/// swaps every run of current[n] for target[n]. `ours` = my own buffers (addr, len)
-pub fn rewrite(current: &Table, target: &Table, ours: &[(usize, usize)]) -> Result<Report, String> {
+struct Needle<'a> {
+    old: &'a [u32],
+    new: &'a [u32],
+    /// a theme block, has to be in the image exactly once
+    theme: Option<usize>,
+}
+
+/// swaps every run of current[n] for target[n], and of each extra's old for its new
+/// (heap only). `ours` = my own buffers (addr, len)
+pub fn rewrite(
+    current: &Table,
+    target: &Table,
+    extra: &[Swap],
+    ours: &[(usize, usize)],
+) -> Result<Report, String> {
     let module = image::MainModule::current().ok_or("can't find Discord's main module")?;
     let image_range = (module.base as usize, module.base as usize + module.size);
-    let mut report = rewrite_in(image_range, current, target, ours)?;
+    let mut report = rewrite_in(image_range, current, target, extra, ours)?;
     report.windows = repaint();
     log::info!(
-        "theme live switch: {} table block(s), {} heap copie(s), {} skipped, {} MB scanned, {} window(s) redrawn, {} ms",
+        "theme live switch: {} table block(s), {} heap copie(s), {} preset copie(s), {} skipped, {} MB scanned, {} window(s) redrawn, {} ms",
         report.table_blocks,
         report.heap_copies,
+        report.preset_copies,
         report.skipped,
         report.scanned_mb,
         report.windows,
@@ -75,6 +91,7 @@ fn rewrite_in(
     image: (usize, usize),
     current: &Table,
     target: &Table,
+    extra: &[Swap],
     ours: &[(usize, usize)],
 ) -> Result<Report, String> {
     let t0 = Instant::now();
@@ -86,16 +103,29 @@ fn rewrite_in(
         .filter(|&n| current[n] != target[n])
         .collect();
     let mut report = Report::default();
-    if changed.is_empty() {
+    let needles: Vec<Needle> = changed
+        .iter()
+        .map(|&n| Needle {
+            old: &current[n],
+            new: &target[n],
+            theme: Some(n),
+        })
+        .chain(
+            extra
+                .iter()
+                .filter(|s| s.old.len() == s.new.len() && s.old != s.new)
+                .map(|s| Needle {
+                    old: &s.old,
+                    new: &s.new,
+                    theme: None,
+                }),
+        )
+        .collect();
+    if needles.is_empty() {
         return Ok(report);
     }
-
-    let needles: Vec<(usize, &[u8])> = changed
-        .iter()
-        .map(|&n| (n, as_bytes(&current[n])))
-        .collect();
-    let longest = needles.iter().map(|(_, b)| b.len()).max().unwrap_or(0);
-    let finders: Vec<(usize, Finder)> = needles.iter().map(|&(n, b)| (n, Finder::new(b))).collect();
+    let longest = needles.iter().map(|n| n.old.len() * 4).max().unwrap_or(0);
+    let finders: Vec<Finder> = needles.iter().map(|n| Finder::new(as_bytes(n.old))).collect();
     let mut buf = vec![0u8; CHUNK + longest];
     let buf_range = (buf.as_ptr() as usize, buf.len());
     let mut hits: Vec<Hit> = Vec::new();
@@ -103,20 +133,20 @@ fn rewrite_in(
 
     // matches starting in the first `main` bytes, later ones get found by the next window
     let find = |pos: usize, data: &[u8], main: usize, hits: &mut Vec<Hit>| {
-        for (n, f) in &finders {
+        for (n, f) in finders.iter().enumerate() {
             for off in f.find_iter(data) {
                 if off >= main {
                     continue;
                 }
                 let addr = pos + off;
-                let n_len = current[*n].len() * 4;
+                let n_len = needles[n].old.len() * 4;
                 let overlaps = |&(a, l): &(usize, usize)| addr < a + l && a < addr + n_len;
                 if !addr.is_multiple_of(4) || ours.iter().any(overlaps) || overlaps(&buf_range) {
                     continue;
                 }
                 hits.push(Hit {
                     addr,
-                    theme: *n,
+                    needle: n,
                     in_image: addr >= image.0 && addr < image.1,
                 });
             }
@@ -168,8 +198,12 @@ fn rewrite_in(
     }
     report.scanned_mb = scanned >> 20;
 
-    for &n in &changed {
-        let in_image = hits.iter().filter(|h| h.theme == n && h.in_image).count();
+    for (k, n) in needles
+        .iter()
+        .enumerate()
+        .filter_map(|(k, x)| x.theme.map(|n| (k, n)))
+    {
+        let in_image = hits.iter().filter(|h| h.needle == k && h.in_image).count();
         if in_image != 1 {
             return Err(format!(
                 "Discord's colour table isn't laid out as Cinder expects (theme {n} found {in_image} times); \
@@ -180,15 +214,17 @@ fn rewrite_in(
 
     // pause discord, re-check each match, replace. no alloc/logging/locks while paused
     let mut check = vec![0u8; longest];
-    let (mut blocks, mut heap, mut skipped) = (0usize, 0usize, 0usize);
+    let (mut blocks, mut heap, mut presets, mut skipped) = (0usize, 0usize, 0usize, 0usize);
     {
         let _freeze = ThreadFreeze::all_other_threads();
         for h in &hits {
-            let old = as_bytes(&current[h.theme]);
-            let new = as_bytes(&target[h.theme]);
+            let n = &needles[h.needle];
+            let (old, new) = (as_bytes(n.old), as_bytes(n.new));
             let check = &mut check[..old.len()];
             if read(h.addr, check) && check == old && write(h.addr, new) {
-                if h.in_image {
+                if n.theme.is_none() {
+                    presets += 1;
+                } else if h.in_image {
                     blocks += 1;
                 } else {
                     heap += 1;
@@ -200,6 +236,7 @@ fn rewrite_in(
     }
     report.table_blocks = blocks;
     report.heap_copies = heap;
+    report.preset_copies = presets;
     report.skipped = skipped;
     report.millis = t0.elapsed().as_millis();
     Ok(report)
@@ -359,7 +396,7 @@ mod tests {
             (old.as_ptr() as usize, 752 * 4),
         ];
 
-        let r = rewrite_in(image, &current, &target, &ours).unwrap();
+        let r = rewrite_in(image, &current, &target, &[], &ours).unwrap();
         assert_eq!(r.table_blocks, 1);
         assert!(r.heap_copies >= 2, "{r:?}");
         assert_eq!(&table[..], &new[..]);
@@ -381,7 +418,7 @@ mod tests {
             (old.as_ptr() as usize, 752 * 4),
         ];
 
-        let err = rewrite_in((0, 0), &current, &target, &ours).unwrap_err();
+        let err = rewrite_in((0, 0), &current, &target, &[], &ours).unwrap_err();
         assert!(err.contains("found 0 times"), "{err}");
         assert_eq!(&copy[..], &old[..]);
     }
@@ -389,8 +426,31 @@ mod tests {
     #[test]
     fn nothing_changed_writes_nothing() {
         let t: Table = vec![vec![1, 2, 3]];
-        let r = rewrite_in((0, 0), &t, &t.clone(), &[]).unwrap();
+        let r = rewrite_in((0, 0), &t, &t.clone(), &[], &[]).unwrap();
         assert_eq!(r.table_blocks + r.heap_copies + r.skipped, 0);
+    }
+
+    /// preset copies only need to be on the heap, no table block required
+    #[test]
+    fn extra_runs_are_swapped_on_the_heap() {
+        let old = palette(0xC1D0_0003)[..24].to_vec();
+        let new: Vec<u32> = old.iter().map(|v| v ^ 0x0101_0100).collect();
+        let copy: Box<[u32]> = old.clone().into_boxed_slice();
+        let swap = Swap {
+            old: old.clone(),
+            new: new.clone(),
+        };
+        let t: Table = vec![vec![1, 2, 3]];
+        let ours = [
+            (swap.old.as_ptr() as usize, 24 * 4),
+            (swap.new.as_ptr() as usize, 24 * 4),
+            (old.as_ptr() as usize, 24 * 4),
+            (new.as_ptr() as usize, 24 * 4),
+        ];
+        let r = rewrite_in((0, 0), &t, &t.clone(), std::slice::from_ref(&swap), &ours).unwrap();
+        assert!(r.preset_copies >= 1, "{r:?}");
+        assert_eq!(&copy[..], &new[..]);
+        assert_eq!(swap.old, old);
     }
 
     #[test]

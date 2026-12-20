@@ -2580,6 +2580,8 @@ mod tests {
                             .unwrap();
                         d.name = "Sunset Glow".into();
                         d.colors.insert("text-link".into(), "#ffb199".into());
+                        d.areas.insert("chat".into(), "#24171c".into());
+                        d.areas.insert("buttons".into(), "#ff8a3d".into());
                         let mut b = super::super::theme_builder::Builder::from_draft(&d, None);
                         b.live = false;
                         self.app.builder = Some(b);
@@ -2589,7 +2591,7 @@ mod tests {
                     self.app.plugin_open = plugin.map(String::from);
                 }
                 let zoomed = plugin == Some("builder") && log;
-                ctx.set_zoom_factor(if zoomed { 0.55 } else { 1.0 });
+                ctx.set_zoom_factor(if zoomed { 0.42 } else { 1.0 });
                 self.app.log_open = log && !zoomed;
                 self.app.frame(ctx);
                 self.frames += 1;

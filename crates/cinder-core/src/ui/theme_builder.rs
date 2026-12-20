@@ -1,13 +1,14 @@
 //! theme builder: make or edit a theme without touching json
 //!
-//! palette (background, accent, strength, mode) plus optional single colours, a mock
-//! discord drawn in the colours it would get, and a live preview in discord while
+//! palette (background, accent, strength, mode), colours per area (server list, chat, ...)
+//! and optional single colours, a mock discord drawn in the colours it would get (hover a
+//! part to find its area, click to colour it), and a live preview in discord while
 //! editing. saves a normal theme file in the themes folder
 
 use super::style;
 use super::widgets::{self as w, Icon, Kind};
 use crate::catalog::{self, PaletteDraft, ThemeDraft};
-use crate::themes::ThemeSpec;
+use crate::themes::{areas::AREAS, ThemeSpec};
 use eframe::egui::{self, pos2, vec2, Align2, Color32, Rect, Stroke};
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,7 @@ const PREVIEW_AFTER: Duration = Duration::from_millis(450);
 const MAX_MATCHES: usize = 8;
 
 /// tokens the mock window is painted with, in Mock order
-const MOCK_TOKENS: [&str; 11] = [
+const MOCK_TOKENS: [&str; 12] = [
     "background-base-lowest",
     "background-base-lower",
     "chat-background",
@@ -28,6 +29,7 @@ const MOCK_TOKENS: [&str; 11] = [
     "background-brand",
     "text-link",
     "channels-default",
+    "chat-input-background",
 ];
 
 pub(crate) enum Action {
@@ -224,6 +226,13 @@ pub(crate) struct Builder {
     tint: ColorField,
     accent: ColorField,
     strength: f32,
+    /// area id -> colour, in AREAS order
+    areas: Vec<(&'static str, ColorField)>,
+    /// area under the mouse, in the list or the mock (last frame's)
+    hot_area: Option<&'static str>,
+    next_hot: Option<&'static str>,
+    /// picked from the mock, its row flashes
+    picked: Option<(&'static str, Instant)>,
     colors: Vec<(String, ColorField)>,
     query: String,
     /// discord's colour names, None outside discord
@@ -263,6 +272,16 @@ impl Builder {
                 .and_then(|p| p.strength)
                 .unwrap_or(crate::themes::palette::DEFAULT_STRENGTH)
                 .clamp(0.0, 1.0),
+            areas: AREAS
+                .iter()
+                .filter_map(|a| {
+                    let v = d.areas.get(a.id).and_then(|v| parse_hex(v))?;
+                    Some((a.id, ColorField::new(v)))
+                })
+                .collect(),
+            hot_area: None,
+            next_hot: None,
+            picked: None,
             colors: d
                 .colors
                 .iter()
@@ -315,6 +334,11 @@ impl Builder {
                 accent: Some(hex(self.accent.v)),
                 strength: Some((self.strength * 100.0).round() / 100.0),
             }),
+            areas: self
+                .areas
+                .iter()
+                .map(|(id, f)| (id.to_string(), hex(f.v)))
+                .collect(),
             colors: self
                 .colors
                 .iter()
@@ -383,6 +407,34 @@ impl Builder {
         self.mode = Mode::of(d.mode.as_deref());
     }
 
+    /// starts colouring `id` from what it looks like now
+    fn add_area(&mut self, id: &'static str) {
+        if self.areas.iter().any(|(a, _)| *a == id) {
+            return;
+        }
+        let Some(area) = crate::themes::areas::get(id) else {
+            return;
+        };
+        let now = area
+            .tokens
+            .iter()
+            .filter(|t| !t.ends_with('*'))
+            .find_map(|t| self.derived_one(t))
+            .map(|mut v| {
+                v[3] = 255;
+                v
+            })
+            .unwrap_or(self.tint.v);
+        let at = AREAS.iter().position(|a| a.id == id).unwrap_or(0);
+        let i = self
+            .areas
+            .iter()
+            .position(|(a, _)| AREAS.iter().position(|x| x.id == *a).unwrap_or(0) > at)
+            .unwrap_or(self.areas.len());
+        self.areas.insert(i, (id, ColorField::new(now)));
+        self.touch();
+    }
+
     fn tokens(&mut self) -> Option<&Vec<String>> {
         self.tokens
             .get_or_insert_with(crate::themes::token_names)
@@ -422,6 +474,7 @@ impl Builder {
             self.controls(ui, builtins);
         }
 
+        self.hot_area = self.next_hot.take();
         if let Action::None = action {
             action = self.maybe_preview(busy);
         }
@@ -601,6 +654,8 @@ impl Builder {
             });
         });
 
+        changed |= self.areas_card(ui);
+
         w::titled_card(ui, "Single colours", |ui| {
             w::paragraph(
                 ui,
@@ -689,6 +744,87 @@ impl Builder {
         }
     }
 
+    fn areas_card(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut changed = false;
+        let mut add = None;
+        let mut remove = None;
+        let flash = self
+            .picked
+            .filter(|(_, t)| t.elapsed() < Duration::from_millis(1600));
+        w::titled_card(ui, "Areas", |ui| {
+            w::paragraph(
+                ui,
+                "Colour one part of Discord at a time. Point at the preview to find a part, click it to colour it.",
+                w::regular(13.5),
+                style::text_muted(),
+            );
+            ui.add_space(6.0);
+            for area in AREAS {
+                let set = self.areas.iter().position(|(a, _)| *a == area.id);
+                let hot = self.hot_area == Some(area.id);
+                let flashing = flash.is_some_and(|(id, _)| id == area.id);
+                let fill = if flashing || hot {
+                    w::mix(w::card_fill(), style::brand(), if flashing { 0.22 } else { 0.1 })
+                } else {
+                    Color32::TRANSPARENT
+                };
+                let row = egui::Frame::new()
+                    .fill(fill)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width((ui.available_width() - 250.0).max(120.0));
+                                w::text_line(ui, area.name, w::semibold(14.5), w::heading_color());
+                                w::paragraph(ui, area.help, w::regular(12.5), style::text_muted());
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| match set {
+                                    Some(i) => {
+                                        if w::button_sized(ui, Kind::Secondary, None, "Reset", 30.0)
+                                            .on_hover_text("Back to what the palette gives it")
+                                            .clicked()
+                                        {
+                                            remove = Some(i);
+                                        }
+                                        changed |= self.areas[i].1.ui(ui, true);
+                                    }
+                                    None => {
+                                        if w::button_sized(ui, Kind::Secondary, Some(Icon::Plus), "Colour it", 30.0)
+                                            .clicked()
+                                        {
+                                            add = Some(area.id);
+                                        }
+                                    }
+                                },
+                            );
+                        });
+                    })
+                    .response;
+                if flashing && flash.is_some_and(|(_, t)| t.elapsed() < Duration::from_millis(100)) {
+                    row.scroll_to_me(Some(egui::Align::Center));
+                }
+                if ui.rect_contains_pointer(row.rect) {
+                    self.next_hot = Some(area.id);
+                }
+            }
+        });
+        if let Some(i) = remove {
+            self.areas.remove(i);
+            changed = true;
+        }
+        if let Some(id) = add {
+            self.add_area(id);
+            changed = true;
+        }
+        if flash.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(30));
+        }
+        changed
+    }
+
     /// what `token` looks like with the theme so far
     fn derived_one(&self, token: &str) -> Option<Rgba> {
         let json = self.draft().to_json();
@@ -728,8 +864,18 @@ impl Builder {
         match self.derived.as_ref().and_then(|d| d.1.as_ref()) {
             Some(v) => fallback.with(v),
             None => {
-                // outside discord: guesses plus the single colours i know
+                // outside discord: guesses plus the colours i know
                 let mut m = fallback;
+                for (id, f) in &self.areas {
+                    let Some(area) = crate::themes::areas::get(id) else {
+                        continue;
+                    };
+                    for (i, t) in MOCK_TOKENS.iter().enumerate() {
+                        if area.tokens.contains(t) {
+                            m.set(i, f.c());
+                        }
+                    }
+                }
                 for (k, f) in &self.colors {
                     if let Some(i) = MOCK_TOKENS.iter().position(|t| t == k) {
                         m.set(i, f.c());
@@ -745,8 +891,22 @@ impl Builder {
         let mock = self.mock();
         w::titled_card(ui, "Preview", |ui| {
             let width = ui.available_width();
-            let (rect, _) = ui.allocate_exact_size(vec2(width, 300.0), egui::Sense::hover());
-            mock_discord(ui.painter(), rect, &mock, self.name());
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, 300.0), egui::Sense::click());
+            let parts = mock_discord(ui.painter(), rect, &mock, self.name(), self.hot_area);
+            let under = resp
+                .hover_pos()
+                .and_then(|p| parts.iter().find(|(_, r)| r.contains(p)))
+                .map(|(id, _)| *id);
+            if let Some(id) = under {
+                self.next_hot = Some(id);
+                let name = crate::themes::areas::get(id).map_or(id, |a| a.name);
+                let resp = resp.on_hover_text(format!("{name}: click to colour it"));
+                if resp.clicked() {
+                    self.add_area(id);
+                    self.picked = Some((id, Instant::now()));
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             ui.add_space(12.0);
             let mut live = self.live;
             if w::toggle_row(
@@ -806,9 +966,9 @@ impl Builder {
                 if w::button(ui, Kind::Primary, Some(Icon::Check), label).clicked() {
                     if self.name().is_empty() {
                         self.error = Some("Give it a name first.".into());
-                    } else if !self.palette_on && self.colors.is_empty() {
+                    } else if !self.palette_on && self.colors.is_empty() && self.areas.is_empty() {
                         self.error = Some(
-                            "Switch on \"Recolour everything\" or add a single colour first."
+                            "Switch on \"Recolour everything\", colour an area or add a single colour first."
                                 .into(),
                         );
                     } else {
@@ -872,6 +1032,7 @@ struct Mock {
     brand: Color32,
     link: Color32,
     channel: Color32,
+    input: Color32,
 }
 
 impl Mock {
@@ -902,6 +1063,7 @@ impl Mock {
             brand: accent,
             link: w::mix(accent, lift, 0.25),
             channel: w::mix(ink, tint, 0.3),
+            input: w::mix(tint, lift, 0.05),
         }
     }
 
@@ -922,6 +1084,7 @@ impl Mock {
             8 => self.brand = solid(self.chat),
             9 => self.link = solid(self.chat),
             10 => self.channel = solid(self.list),
+            11 => self.input = solid(self.chat),
             _ => {}
         }
     }
@@ -936,8 +1099,16 @@ impl Mock {
     }
 }
 
-fn mock_discord(p: &egui::Painter, r: Rect, m: &Mock, name: &str) {
+/// paints the mock, returns each part's area (smallest first) and outlines `hot`'s
+fn mock_discord(
+    p: &egui::Painter,
+    r: Rect,
+    m: &Mock,
+    name: &str,
+    hot: Option<&str>,
+) -> Vec<(&'static str, Rect)> {
     let p = p.with_clip_rect(r);
+    let mut parts: Vec<(&'static str, Rect)> = Vec::new();
     p.rect_filled(r, 12, m.rail);
     let font = |s: f32| egui::FontId::proportional(s);
 
@@ -955,6 +1126,7 @@ fn mock_discord(p: &egui::Painter, r: Rect, m: &Mock, name: &str) {
             );
         }
     }
+    let rail = Rect::from_min_max(r.min, pos2(r.left() + rail_w, r.bottom()));
 
     // channel list
     let list_w = (r.width() * 0.3).clamp(110.0, 170.0);
@@ -994,17 +1166,21 @@ fn mock_discord(p: &egui::Painter, r: Rect, m: &Mock, name: &str) {
         );
         let color = if i == 1 {
             p.rect_filled(row, 6, m.selected);
+            parts.push(("hover", row));
             m.strong
         } else {
             m.channel
         };
-        p.text(
+        let t = p.text(
             pos2(row.left() + 8.0, y),
             Align2::LEFT_CENTER,
             format!("# {ch}"),
             font(13.0),
             color,
         );
+        if i != 1 {
+            parts.push(("muted-text", t.expand(3.0)));
+        }
     }
 
     // chat
@@ -1031,27 +1207,29 @@ fn mock_discord(p: &egui::Painter, r: Rect, m: &Mock, name: &str) {
         let y = chat.top() + 56.0 + i as f32 * 50.0;
         let av = pos2(chat.left() + 30.0, y + 8.0);
         p.circle_filled(av, 15.0, if i == 1 { m.card } else { m.brand });
-        p.text(
+        let n = p.text(
             pos2(chat.left() + 54.0, y),
             Align2::LEFT_CENTER,
             *who,
             font(13.5),
             m.strong,
         );
-        p.text(
+        let t = p.text(
             pos2(chat.left() + 54.0, y + 18.0),
             Align2::LEFT_CENTER,
             *text,
             font(13.0),
             if *link { m.link } else { m.text },
         );
+        parts.push(("text", n.expand(3.0)));
+        parts.push((if *link { "links" } else { "text" }, t.expand(3.0)));
     }
     // message box
     let input = Rect::from_min_max(
         pos2(chat.left() + 14.0, chat.bottom() - 52.0),
         pos2(chat.right() - 14.0, chat.bottom() - 14.0),
     );
-    p.rect_filled(input, 8, m.card);
+    p.rect_filled(input, 8, m.input);
     p.text(
         pos2(input.left() + 14.0, input.center().y),
         Align2::LEFT_CENTER,
@@ -1064,6 +1242,22 @@ fn mock_discord(p: &egui::Painter, r: Rect, m: &Mock, name: &str) {
         vec2(26.0, 26.0),
     );
     p.rect_filled(send, 6, m.brand);
+
+    parts.insert(0, ("buttons", send));
+    parts.insert(1, ("message-box", input));
+    parts.extend([("server-list", rail), ("channel-list", list), ("chat", chat)]);
+    if let Some(hot) = hot {
+        let glow = style::brand();
+        for (_, rect) in parts.iter().filter(|(id, _)| *id == hot) {
+            p.rect_stroke(
+                rect.shrink(1.0),
+                6,
+                Stroke::new(2.0_f32, glow),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+    parts
 }
 
 #[cfg(test)]
@@ -1091,6 +1285,7 @@ mod tests {
                 strength: Some(0.6),
             }),
             colors: [("text-link".to_string(), "#c2410c".to_string())].into(),
+            areas: [("chat".to_string(), "#fff4ee".to_string())].into(),
         };
         let b = Builder::from_draft(&d, Some("sunset".into()));
         assert_eq!(b.draft(), d);

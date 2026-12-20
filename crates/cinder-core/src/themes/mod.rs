@@ -7,16 +7,19 @@
 //!   in the json, same length, so phoenix parses mine as its own. see mana
 //! - live (apply_live, from the settings window): rewrite the parsed table + every
 //!   heap copy, then ask discord to redraw. see live
+//! - discord's gradient presets would mix over all of it, they follow the theme. see presets
 //!
 //! model: original colours (from the untouched doc), the table currently in effect,
 //! and the target table computed from a theme. themes are explicit colours or a
 //! palette that derives everything from discord's own
 //! doc found by a string anchor (exactly once), cached per build, verified before use
 
+pub mod areas;
 pub mod builtin;
 pub mod live;
 pub mod mana;
 pub mod palette;
+pub mod presets;
 
 use crate::{catalog, image, paths, settings::Settings};
 use cinder_locator::{scan::find_bytes, Pe};
@@ -37,7 +40,9 @@ pub struct ThemeSpec {
     /// "dark", "light", or all if None
     pub mode: Option<String>,
     pub palette: Option<palette::Palette>,
-    /// applied after the palette
+    /// area id -> colour, after the palette
+    pub areas: BTreeMap<String, u32>,
+    /// applied after the palette and areas
     pub colors: BTreeMap<String, u32>,
 }
 
@@ -78,12 +83,19 @@ pub fn spec_from_bytes(bytes: &[u8]) -> Result<ThemeSpec, String> {
         .iter()
         .filter_map(|(k, v)| mana::parse_color(v).map(|c| (k.clone(), c)))
         .collect();
-    if palette.is_none() && colors.is_empty() {
+    let areas: BTreeMap<String, u32> = src
+        .areas
+        .iter()
+        .filter(|(k, _)| areas::get(k).is_some())
+        .filter_map(|(k, v)| mana::parse_color(v).map(|c| (k.clone(), c)))
+        .collect();
+    if palette.is_none() && colors.is_empty() && areas.is_empty() {
         return Err("the theme has no valid palette or colours".into());
     }
     Ok(ThemeSpec {
         mode: src.mode,
         palette,
+        areas,
         colors,
     })
 }
@@ -173,6 +185,10 @@ pub fn compute(orig: &Original, spec: Option<&ThemeSpec>) -> Computed {
             let mut v = before;
             if let Some(p) = &spec.palette {
                 v = palette::transform(before, reference, dark, p);
+            }
+            let set = spec.areas.iter().map(|(k, &c)| (k.as_str(), c));
+            if let Some(c) = areas::colour_of(token, set) {
+                v = areas::shade(c, v, token, dark);
             }
             if let Some(&c) = spec.colors.get(token) {
                 v = c;
@@ -398,6 +414,12 @@ fn apply_to_document(id: &str) -> Result<StartupTheme, String> {
     }
     let doc_addr = module.base as usize + rva as usize;
     unsafe { write_values(doc_addr, doc.len, &writes)? };
+    // nothing has copied a preset yet, the table is all there is
+    let colour = presets::colour_for(&original, &computed.table, Some(&spec));
+    match presets::plan(colour).and_then(presets::commit) {
+        Ok(n) => log::info!("theme presets: {n} gradient preset(s) follow the theme"),
+        Err(e) => log::warn!("theme presets left as they are: {e}"),
+    }
 
     if let Ok(mut st) = STATE.lock() {
         st.original = Some(original);
@@ -523,7 +545,22 @@ fn apply_spec(id: Option<&str>, spec: Option<&ThemeSpec>) -> Result<LiveResult, 
     {
         ours.push((v.as_ptr() as usize, v.len() * 4));
     }
-    live::rewrite(current, &computed.table, &ours)?;
+    // presets follow along. their heap copies go in the same pass, the table after it works
+    let plan = presets::plan(presets::colour_for(original, &computed.table, spec))
+        .map_err(|e| log::warn!("theme presets left as they are: {e}"))
+        .ok();
+    let swaps: &[presets::Swap] = plan.as_ref().map_or(&[], |p| &p.swaps);
+    ours.extend(presets::ours());
+    for s in swaps {
+        ours.push((s.old.as_ptr() as usize, s.old.len() * 4));
+        ours.push((s.new.as_ptr() as usize, s.new.len() * 4));
+    }
+    live::rewrite(current, &computed.table, swaps, &ours)?;
+    if let Some(plan) = plan {
+        if let Err(e) = presets::commit(plan) {
+            log::warn!("theme presets: {e}");
+        }
+    }
 
     st.current = Some(computed.table);
     set_effective(id);
@@ -770,6 +807,7 @@ mod tests {
         let spec = ThemeSpec {
             mode: None,
             palette: None,
+            areas: BTreeMap::new(),
             colors: [
                 ("background-brand".to_string(), 0x1122_33ff),
                 ("nope".to_string(), 0),
@@ -782,6 +820,36 @@ mod tests {
         assert_eq!(c.table[1][1], 0x1122_33ff, "no mode = every theme");
         assert_eq!(c.changed_tokens, 1);
         assert_eq!(c.unknown, ["nope"]);
+    }
+
+    #[test]
+    fn areas_come_between_palette_and_single_colours() {
+        let orig = tiny_original();
+        let spec = ThemeSpec {
+            mode: Some("dark".into()),
+            palette: None,
+            areas: [
+                ("channel-list".to_string(), 0x1020_30ff),
+                ("buttons".to_string(), 0x4050_60ff),
+            ]
+            .into_iter()
+            .collect(),
+            colors: [("background-base-lower".to_string(), 0x0102_03ff)]
+                .into_iter()
+                .collect(),
+        };
+        let c = compute(&orig, Some(&spec));
+        assert_eq!(c.table[0][0], 0x0102_03ff, "single colour wins");
+        let spec = ThemeSpec {
+            colors: BTreeMap::new(),
+            ..spec
+        };
+        let c = compute(&orig, Some(&spec));
+        assert_eq!(c.table[0][0], 0x1020_30ff);
+        assert_eq!(c.table[0][1], orig.themes[0].values[1], "no area for brand");
+        let json = br##"{"areas":{"chat":"#112233","nope":"#000000"}}"##;
+        let s = spec_from_bytes(json).unwrap();
+        assert_eq!(s.areas.len(), 1, "unknown areas are dropped");
     }
 
     #[test]

@@ -38,6 +38,8 @@ struct ThemeFile {
     mode: Option<String>,
     palette: Option<PaletteFile>,
     #[serde(default)]
+    areas: BTreeMap<String, String>,
+    #[serde(default)]
     colors: BTreeMap<String, String>,
 }
 
@@ -51,6 +53,7 @@ pub struct PaletteFile {
 pub struct ThemeSource {
     pub mode: Option<String>,
     pub palette: Option<PaletteFile>,
+    pub areas: BTreeMap<String, String>,
     pub colors: BTreeMap<String, String>,
 }
 
@@ -60,6 +63,7 @@ pub fn read_theme_source(bytes: &[u8]) -> Result<ThemeSource, String> {
     Ok(ThemeSource {
         mode: f.mode,
         palette: f.palette,
+        areas: f.areas,
         colors: f.colors,
     })
 }
@@ -166,7 +170,20 @@ pub fn parse_theme(id: &str, bytes: &[u8]) -> ThemeEntry {
             .problems
             .push(format!("invalid colours: {}{more}", shown.join(", ")));
     }
-    if file.colors.is_empty() && !entry.palette {
+    let mut bad_areas = Vec::new();
+    for (area, value) in &file.areas {
+        if crate::themes::areas::get(area).is_some() && is_valid_color(value) {
+            entry.colors += 1;
+        } else {
+            bad_areas.push(format!("{area}: {value}"));
+        }
+    }
+    if !bad_areas.is_empty() {
+        entry
+            .problems
+            .push(format!("invalid areas: {}", bad_areas.join(", ")));
+    }
+    if file.colors.is_empty() && file.areas.is_empty() && !entry.palette {
         entry
             .problems
             .push("no \"palette\" or \"colors\" listed".into());
@@ -221,6 +238,9 @@ pub struct ThemeDraft {
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palette: Option<PaletteDraft>,
+    /// area id -> colour, see themes::areas
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub areas: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, String>,
 }

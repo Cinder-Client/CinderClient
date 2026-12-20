@@ -31,8 +31,11 @@ seconds, which happens on a hand-off or when Phoenix has fallen back to the
 Electron client after repeated failed starts.
 
 The first time Cinder runs, a short welcome tour shows in Discord's window
-(where the settings, plugins, themes and buttons are). It can be shown again
-from Cinder's About page.
+(where the settings, plugins, themes and buttons are). It's interactive: a
+button opens Cinder's settings, switches turn a few plugins on, and theme
+swatches recolour Discord on the spot. The dots jump to a step, the arrow keys
+move between steps and Esc skips. It can be shown again from Cinder's About
+page.
 
 ### Cinder settings
 
@@ -59,24 +62,31 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
     "name": "My theme",
     "mode": "dark",
     "palette": { "tint": "#1b1f2a", "accent": "#ff8a3d", "strength": 0.85 },
+    "areas": { "server-list": "#101218", "chat": "#1d212c" },
     "colors": { "text-link": "#ffb27a" }
   }
   ```
 
   A `palette` recolours everything from two colours: `tint` becomes the main
   background (all greys follow it) and `accent` replaces Discord's blurple.
-  Status colours (red, green, yellow) are kept. `colors` sets single tokens
-  by the names Phoenix's own themes use (`background-base-lowest`, …), as
-  `#rrggbb` or `#rrggbbaa`. `mode` says which of Discord's themes (dark or
-  light) the theme is made from.
+  Status colours (red, green, yellow) are kept. `areas` colour one part of
+  Discord at a time: `server-list`, `channel-list`, `chat`, `message-box`,
+  `popouts`, `hover`, `text`, `muted-text`, `icons`, `links`, `buttons`,
+  `mentions`, `borders` and `scrollbars`. Each covers a group of Phoenix's
+  tokens; they keep their own transparency and hover/pressed states get a
+  shade of the colour. `colors` sets single tokens by the names Phoenix's own
+  themes use (`background-base-lowest`, …), as `#rrggbb` or `#rrggbbaa`, and
+  wins over the palette and areas. `mode` says which of Discord's themes (dark
+  or light) the theme is made from.
 
   The **theme builder** (Themes → *Create a theme*, *Edit* on your own themes,
   *Customise* on a built-in) makes these files without touching JSON: name,
   author and description, background and accent pickers, strength, mode,
-  *Start from* a built-in or a random palette, and single colours picked by
-  name from the tokens of the running Discord build. A small Discord drawn in
-  the colours the theme would give (computed from Phoenix's own table) updates
-  as you edit, and Discord itself recolours too (about half a second after the
+  *Start from* a built-in or a random palette, a colour per area, and single
+  colours picked by name from the tokens of the running Discord build. A small
+  Discord drawn in the colours the theme would give (computed from Phoenix's
+  own table) updates as you edit; pointing at part of it outlines that area
+  and clicking it starts colouring it. Discord itself recolours too (about half a second after the
   last change; leaving without saving puts your theme back). *Save* writes
   `themes\<name>.json` (editing keeps the file) and applies it; *Copy as JSON*
   is for sharing.
@@ -88,12 +98,22 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   switch can't be done safely, nothing is changed and the window asks you to
   restart Discord instead.
 
+  Discord's own colour themes (Appearance → the gradient presets such as Mint
+  Apple or Sunset) mix their gradient over the palette, which used to bury a
+  Cinder theme. While a Cinder theme is on, Cinder gives every preset the
+  theme's background as its colours and turns its mix off, so picking one keeps
+  Cinder's colours; with no Cinder theme the presets are Discord's again. The
+  preset table is found from the first preset's name and every record is
+  checked before anything changes. Custom colour themes made in Discord's own
+  editor still override Cinder.
+
 - **The Cinder section in Discord's settings** (About → Inside Discord; on by
   default). How it works, all at start-up before any of Discord's code runs,
   and all found at runtime by structure (never by address):
   - Phoenix draws the sidebar from a fixed table of sections, each a list of
     settings pages. Cinder gives the sidebar a copy of that table with its own
-    section added.
+    section added right above "Games & Apps" (at the end if a build has no
+    such section).
   - Each row is one of Phoenix's settings pages. Cinder's rows borrow pages
     that no other part of the sidebar or the search uses.
   - Small hooks give those rows their own labels and icons, and note clicks on
