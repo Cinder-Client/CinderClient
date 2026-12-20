@@ -3,6 +3,7 @@
 //! on a worker inside the circuit breaker so a failure just turns a feature off
 
 mod anchors;
+mod badges;
 mod breaker;
 mod buttons;
 mod catalog;
@@ -100,6 +101,7 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);
     let _ = breaker::guard("anchors.arm", anchors::arm_at_startup);
+    let _ = breaker::guard("badges.start", badges::start);
     let _ = breaker::guard("plugins.start", plugins::start);
     // settings window works even if something above failed
     let _ = breaker::guard("ui.start", ui::start);

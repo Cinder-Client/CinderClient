@@ -123,6 +123,18 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   and named; a custom theme is saved into the themes folder (an identical one
   is reused).
 
+- **Cinder badges** (always on). Cinder's developers get a "Cinder Developer"
+  badge on their Discord profile, with the Cinder logo, seen by anyone using
+  Cinder. Discord reads a profile's JSON with one parse function, found from
+  its badge reader (named in serde's "struct ProfileBadge" message) by
+  walking up its callers. A hook adds the badge to a developer's badge list
+  before Discord reads it: a copy of a badge already in the list, so every
+  field Discord needs is there, with Cinder's id, text, link and icon id. The
+  function that builds badge icon urls (`{cdn}/badge-icons/{icon}.png`) gets
+  `.github` in this repo as the cdn for Cinder's icon only, so the picture is
+  `.github/badge-icons/cinder-developer.png`. Everyone else's profile, and
+  any profile Cinder can't read, reaches Discord untouched.
+
 - **The Cinder section in Discord's settings** (About → Inside Discord; on by
   default). How it works, all at start-up before any of Discord's code runs,
   and all found at runtime by structure (never by address):
