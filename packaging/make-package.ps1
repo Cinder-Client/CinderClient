@@ -47,6 +47,8 @@ foreach ($p in $plugins) {
     Copy-Item (Join-Path $root "plugins\$p\plugin.json") $dir
     $wasm = ($p -replace "-", "_") + ".wasm"
     Copy-Item (Join-Path $targetDir "plugins\wasm32-wasip2\release\$wasm") (Join-Path $dir "plugin.wasm")
+    # next to the source too, so a plugin's folder from the repo works as it is
+    Copy-Item (Join-Path $dir "plugin.wasm") (Join-Path $root "plugins\$p\plugin.wasm")
 }
 
 $zip = Join-Path $dist "$name-windows-x64.zip"

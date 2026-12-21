@@ -2,7 +2,7 @@ CINDER PLUGIN TEMPLATE
 ======================
 
 A small working plugin to start from: a button in Discord's top bar that
-counts clicks. Needs Cinder 0.0.9 or newer.
+counts clicks. Needs Cinder 0.0.8 or newer.
 
 
 SET UP (ONCE)

@@ -571,7 +571,7 @@ host::notify("Time for a break", "You've been in this call for an hour.")?;
   "Do not disturb" on.
 - The text is never written to Cinder's log.
 
-Added after Cinder 0.0.8: a plugin that calls it won't load in older versions.
+Added in Cinder 0.0.8: a plugin that calls it won't load in older versions.
 
 ### `copy-text(text: string) -> result<_, string>`
 
@@ -579,7 +579,7 @@ Puts text on the clipboard, up to 64 KiB. Needs the permission `clipboard`. It r
 what the user had there, so do it when they asked for it, for example on a click. There's
 no way to read the clipboard.
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 ---
 
@@ -686,7 +686,7 @@ from: [`plugins/call-timer`](../plugins/call-timer/src/lib.rs).
 right of its back and forward buttons. In Rust: `use cinder::plugin::top_bar;`. No
 permission needed.
 
-Added after Cinder 0.0.8: a plugin that uses it won't load in older versions.
+Added in Cinder 0.0.8: a plugin that uses it won't load in older versions.
 
 ```rust
 use cinder::plugin::top_bar::{self, Item};
@@ -754,7 +754,7 @@ page. See [section 9](#9-permissions).
 "permissions": ["web:api.example.com"]
 ```
 
-Added after Cinder 0.0.8: a plugin that uses it won't load in older versions.
+Added in Cinder 0.0.8: a plugin that uses it won't load in older versions.
 
 #### `send(id: u32, request: request) -> result<_, string>`
 
@@ -894,7 +894,7 @@ server or person it is, and there are no events for other people.
   one of the voice events isn't started, and its page says why. With `"*"` it
   starts, and just doesn't get them.
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 #### `cinder.voice-changed`
 
@@ -905,7 +905,7 @@ moderator, the event doesn't say which.
 { "muted": true, "deafened": false }
 ```
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 #### `cinder.voice-left`
 
@@ -918,7 +918,7 @@ The user left the call that the last `cinder.voice-joined` was about.
 After a lost connection, Cinder waits about 30 seconds for Discord to rejoin the same
 channel before it sends this. It isn't sent when Discord closes.
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 #### `cinder.top-bar-click`
 
@@ -929,7 +929,7 @@ only to the plugin that owns it, whether or not it's listed under `"events"`.
 { "id": 1 }
 ```
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 #### `cinder.web-response`
 
@@ -949,7 +949,7 @@ them. If there was no answer at all, there's only an `error`:
 { "id": 1, "error": "the site couldn't be found (no internet?)" }
 ```
 
-Added after Cinder 0.0.8.
+Added in Cinder 0.0.8.
 
 More events will be added in later versions. Existing ones keep their names and
 fields, though new fields may be added.
