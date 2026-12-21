@@ -16,7 +16,9 @@ Plugin API version: **0.1** (WIT package `cinder:plugin@0.1.0`)
 6. [The `host` interface](#6-the-host-interface)
 7. [The `discord` interface](#7-the-discord-interface)
    - [The `top-bar` interface](#the-top-bar-interface)
+   - [The `buttons` interface](#the-buttons-interface)
    - [The `web` interface](#the-web-interface)
+   - [The `data` interface](#the-data-interface)
 8. [Events](#8-events)
 9. [Permissions](#9-permissions)
 10. [Sandbox and limits](#10-sandbox-and-limits)
@@ -42,11 +44,12 @@ Cinder runs every plugin inside a sandbox (wasmtime). A plugin:
 
 - **can** write to Cinder's log, keep up to 1 MiB of its own data across restarts, set
   timers, receive events from Cinder, show Windows notifications, put text and buttons
-  in Discord's top bar, and switch on the Discord changes Cinder offers
+  in Discord's top bar and message box, and switch on the Discord changes Cinder offers
   (invisible typing, hidden channels, the message logger and the rest; see
   [section 7](#7-the-discord-interface));
-- **can**, if the user allows it, send https requests to the sites it names and put text
-  on the clipboard (see [section 9](#9-permissions));
+- **can**, if the user allows it, see the open channel, the user's servers, friends and
+  who's in voice channels, send https requests to the sites it names, and put text on the
+  clipboard (see [section 9](#9-permissions));
 - **can't** touch files, the rest of the network, environment variables, other plugins,
   Discord's memory, or anything else on the computer. It only gets what the interface
   offers.
@@ -742,6 +745,49 @@ Removes it. Nothing happens if there's no such item.
 A click on an item with `button: true` arrives in `on-event` as
 [`cinder.top-bar-click`](#cindertop-bar-click), only in the plugin that owns it.
 
+### The `buttons` interface
+
+`cinder:plugin/buttons@0.1.0`. Small icon buttons next to Discord's own. In Rust:
+`use cinder::plugin::buttons;`. No permission needed.
+
+Added in Cinder 0.0.9: a plugin that uses it won't load in older versions.
+
+```rust
+use cinder::plugin::buttons::{self, Button, Place};
+
+buttons::set_button(1, &Button {
+    place: Place::MessageBox,
+    icon: "\u{e713}".into(),
+    tooltip: Some("Open my thing".into()),
+    active: false,
+})?;
+```
+
+| Field | Meaning |
+|---|---|
+| `place` | `message-box`: left of the gift, GIF, sticker and emoji buttons. `top-bar`: in the row with the [top bar items](#the-top-bar-interface). |
+| `icon` | One emoji or symbol, drawn in one colour. Or an icon from Windows' own icon font, Segoe Fluent Icons: look one up in [Microsoft's list](https://learn.microsoft.com/windows/apps/design/style/segoe-fluent-icons-font) and write its code as `"\u{e713}"`. |
+| `tooltip` | Shown while the pointer is on it, up to 100 characters. |
+| `active` | `true`: drawn in Discord's blue, for something that's switched on. |
+
+#### `set-button(id: u32, button: button) -> result<_, string>`
+
+Adds a button, or changes the one that has this `id`. It fails if Discord's buttons can't
+be found in this Discord build.
+
+- Up to 3 per plugin, in both places together. Their ids have nothing to do with the ids
+  of top bar items.
+- The message box has room for 4 from all plugins together. They're only there while a
+  message box is, and never cover its left half.
+- They go away on their own when the plugin stops.
+
+#### `remove-button(id: u32)`
+
+Removes it. Nothing happens if there's no such button.
+
+A click arrives in `on-event` as [`cinder.button-click`](#cinderbutton-click), only in the
+plugin that owns the button. A button can't read or change what's typed in the message box.
+
 ### The `web` interface
 
 `cinder:plugin/web@0.1.0`. Web requests, and opening pages in the user's browser. In
@@ -798,6 +844,67 @@ share one while the key is in it. **Never** ask for a Discord token.
 
 Opens a page in the user's browser. It needs the same permission as a request to that
 site, because an address can carry data too. Up to 3 a minute.
+
+### The `data` interface
+
+`cinder:plugin/data@0.1.0`. What Discord knows about the open channel, the user's servers,
+the people in them, voice channels and friends. In Rust: `use cinder::plugin::data;`.
+
+Only for looking: nothing here changes anything in Discord. Messages aren't part of it.
+
+Added in Cinder 0.0.9: a plugin that uses it won't load in older versions.
+
+| Function | Permission | Returns |
+|---|---|---|
+| `ready()` | none | `true` once Discord's data is there |
+| `current-place()` | `current-channel` | The open channel or DM with its server. `None` on pages without one. |
+| `servers()` | `servers` | Every server: name, owner, members, online, boosts |
+| `channels(server-id)` | `servers` | Name, kind, category and position |
+| `roles(server-id)` | `servers` | Name, colour and position, highest first. Often empty, see below. |
+| `members(server-id, skip)` | `servers` | Name, nickname, roles and status. Up to 1000 at once, by name; `skip` leaves out that many first. |
+| `voice-members(server-id)` | `voice-members` | Everyone in the server's voice channels |
+| `friends()` | `friends` | Every friend with their status |
+
+```rust
+use cinder::plugin::data;
+
+if let Some(place) = data::current_place()? {
+    if place.server_id.as_deref() == Some("1234567890") {
+        // only in this server
+    }
+}
+
+for m in data::voice_members(&server_id)? {
+    host::log(Level::Debug, &format!("{} muted: {}", m.person.id, m.muted));
+}
+```
+
+Each function returns an error if its permission isn't allowed, if the user isn't in that
+server, or if this Discord build isn't understood. Ids are Discord's, as text. The fields
+are all in [the WIT file](#18-the-full-wit-file).
+
+**When it's there.** Discord sends most of this once, while it starts. Everything except
+`current-place` is an error until then, so wait for [`cinder.data-ready`](#cinderdata-ready)
+or check `ready()`. If the user switches on the first plugin that needs it while Discord is
+already running, Discord has to be restarted once. The plugin's page tells them.
+
+**What's missing.** Cinder only passes on what Discord itself was sent. It never asks for
+more.
+
+- `members` has the people Discord has shown or needed so far, which in a big server is a
+  small part of them. Compare with `server.members` for the real number.
+- `online` is known once the server has been opened.
+- **Roles are usually missing.** Discord saves servers between starts and then only gets
+  what's new. `complete` is `false` for those, and `roles` is empty or has only the ones
+  that changed. After a normal start that can be every server, so don't build a plugin that
+  can't do without role names. A member's role ids are there either way.
+- In big servers, statuses and voice channels are updated less often while the server isn't
+  open.
+
+**Be careful with it.** This is about people who didn't install your plugin. Don't log names
+or ids beyond testing, keep only what you need, and don't send it anywhere without saying so
+in the description. If a plugin asks for one of these and for a site too, its page warns
+that it can send what it sees there.
 
 ---
 
@@ -931,6 +1038,85 @@ only to the plugin that owns it, whether or not it's listed under `"events"`.
 
 Added in Cinder 0.0.8.
 
+#### `cinder.button-click`
+
+The user clicked one of the plugin's [icon buttons](#the-buttons-interface). Sent only to
+the plugin that owns it, whether or not it's listed under `"events"`.
+
+```json
+{ "id": 1 }
+```
+
+Added in Cinder 0.0.9.
+
+#### `cinder.data-ready`
+
+Discord's data is there and the [`data`](#the-data-interface) functions work. `data` is `{}`.
+A plugin that starts later gets it right after `start`. It comes again when Discord has had
+to load everything anew, for example after losing the connection for longer.
+
+Added in Cinder 0.0.9.
+
+#### `cinder.place-changed`
+
+The user opened another channel, DM or page. Needs the permission `current-channel`. Also
+sent right after `start`.
+
+```json
+{
+  "server": { "id": "1234", "name": "My server" },
+  "channel": { "id": "5678", "name": "general", "kind": "text" }
+}
+```
+
+`server` is `null` in a DM, both are `null` on a page without a channel. `kind` is one of
+`text`, `voice`, `announcement`, `stage`, `forum`, `thread`, `dm`, `group-dm` and `other`.
+In a DM the channel's `name` is who it's with. A `name` can be `null` if it isn't known yet.
+
+Added in Cinder 0.0.9.
+
+#### `cinder.friend-status`
+
+A friend came online, went offline or changed their status. Needs the permission `friends`.
+
+```json
+{
+  "user": { "id": "42", "name": "Ann", "username": "ann", "bot": false, "me": false },
+  "before": "offline",
+  "status": "online"
+}
+```
+
+Both are one of `online`, `idle`, `dnd` and `offline`. Friends who are already online when
+Discord starts don't cause one.
+
+Added in Cinder 0.0.9.
+
+#### `cinder.voice-member-joined` and `cinder.voice-member-left`
+
+Someone joined or left a voice channel in one of the user's servers. Both need the
+permission `voice-members`.
+
+```json
+{
+  "user": { "id": "42", "name": "Ann", "username": "ann", "bot": false, "me": false },
+  "server": { "id": "1234", "name": "My server" },
+  "channel": { "id": "5679", "name": "Lounge" },
+  "friend": true
+}
+```
+
+- Moving to another channel is a left and then a joined.
+- `friend` is only there if the plugin also has the permission `friends`.
+- The user themselves counts too (`"me": true`). For how long their own call takes, use
+  [`cinder.voice-joined`](#cindervoice-joined).
+- `name` is empty for someone Discord hasn't loaded yet.
+
+Added in Cinder 0.0.9.
+
+> List the events above by name. `"*"` delivers them too, but doesn't make Cinder start
+> reading Discord's data.
+
 #### `cinder.web-response`
 
 The answer to a [`web.send`](#the-web-interface). Sent only to the plugin that asked,
@@ -981,6 +1167,10 @@ current state.
 |---|---|---|
 | `web:<site>`, for example `web:api.example.com` | "Connect to api.example.com" | [`web.send`](#the-web-interface) and `web.open-link` for that site |
 | `clipboard` | "Copy text" | [`copy-text`](#copy-texttext-string---result_-string) |
+| `current-channel` | "See what's open" | [`data.current-place`](#the-data-interface) and `cinder.place-changed` |
+| `servers` | "See your servers" | `data.servers`, `channels`, `roles` and `members` |
+| `voice-members` | "See who's in voice channels" | `data.voice-members`, `cinder.voice-member-joined` and `-left` |
+| `friends` | "See your friends" | `data.friends`, `cinder.friend-status` |
 
 Everything else in this document works without one.
 
@@ -1017,6 +1207,8 @@ if !host::has_permission("web:api.example.com") {
 | Timers | 32 per plugin, minimum delay 50 ms |
 | Notifications | 5 a minute, title 80 characters, text 300 characters |
 | Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
+| Icon buttons | 3 per plugin, 4 in the message box in all, one symbol, tooltip 100 characters |
+| Server members | 1000 per call |
 | Web requests | 4 at once, 60 a minute, 60 s each, 256 KiB sent, 1 MiB received |
 | Links | 3 a minute |
 | Copied text | 64 KiB |
@@ -1281,6 +1473,15 @@ Discord has an outage. It's short, and uses the newer parts together: a permissi
 request on a timer, a top bar button that opens a page, a notification, an option and
 storage.
 
+### More examples: Server Info and Friend Alerts
+
+[`docs/examples/server-info`](examples/server-info) puts a button in the message box that
+shows how many members, channels and roles the open server has. It uses `buttons`, `data`
+and `cinder.place-changed`.
+
+[`plugins/friend-alerts`](../plugins/friend-alerts) is a real plugin made from two events
+and three options: it says when a friend comes online or joins a voice channel.
+
 ---
 
 ## 13. Other languages
@@ -1375,6 +1576,10 @@ What the Plugins page or the log says, and what to do.
 | `permission "web:…" in plugin.json: …` | Not a public site by its full name, or one of Discord's. | See [section 9](#9-permissions). |
 | `a plugin can have up to 4 requests going at once` | Too many at the same time. | Send the next one when an answer comes. |
 | `a plugin can have up to 3 top bar items` | 4th top bar id. | Reuse ids or remove one. |
+| `a plugin can have up to 3 buttons` | 4th button id. | Reuse ids or remove one. |
+| `a button's icon is one emoji or symbol` | Empty, or a word. | Use one symbol. |
+| `Discord's data isn't there yet, …` | A `data` function was called too early, or the plugin was the first to need it. | Wait for `cinder.data-ready`. Restart Discord if it never comes. |
+| `the user isn't in that server` | Unknown server id. | Take ids from `data.servers`. |
 | `"…" isn't a #rrggbb colour` | Bad `color` in a top bar item. | Use `#` and six hex digits. |
 | `keys can be up to 256 bytes` / `values can be up to 64 KiB` / `a plugin can store up to 1 MiB` | Storage limit. | Store less. |
 
@@ -1386,15 +1591,16 @@ API 0.1 is deliberately small. These aren't possible today:
 
 - **Reading or sending messages, or slash commands.** Plugins never see message
   contents, and can't send messages or add commands to the message box.
-- **Their own UI**, apart from short text and buttons in the [top
-  bar](#the-top-bar-interface) and Windows notifications. A plugin's page shows its
+- **Their own UI**, apart from text and buttons in the [top bar](#the-top-bar-interface)
+  and the [message box](#the-buttons-interface), and Windows notifications. A plugin's page shows its
   `plugin.json` details, its permissions, its [options](#plugin-options-settings), and
   the built-in controls of the Discord changes it has on.
 - **Open network access.** Only https requests to sites the user allowed. No sockets, no
   WebSockets, nothing on the local network.
 - **Files.** Storage is the only way to keep data.
-- **Calling Discord's API** or reading Discord's data (servers, channels, users). The
-  voice events only say when the user joins, leaves, or is muted.
+- **Changing anything in Discord's data**, or calling Discord's API. The [`data`
+  interface](#the-data-interface) is only for looking, and has what Discord itself has
+  loaded.
 - **Talking to other plugins.**
 
 Some of these are planned. Anything that touches messages or personal data will need
@@ -1519,6 +1725,144 @@ interface top-bar {
     remove-item: func(id: u32);
 }
 
+/// what discord knows: the open channel, servers, people, voice channels, friends. only
+/// for looking, nothing here changes anything. ids are discord's, as text
+///
+/// each kind needs its permission (in plugin.json, allowed in settings): "current-channel",
+/// "servers", "voice-members", "friends"
+///
+/// it comes from what discord gets sent, so it's there from cinder.data-ready on. until
+/// then everything but current-place is an error. discord doesn't load all of it: members
+/// are the ones it has shown or needed so far, and big servers are updated less often
+/// while they aren't open
+interface data {
+    enum status { online, idle, dnd, offline }
+
+    record person {
+        id: string,
+        /// their display name. empty if discord hasn't said it yet
+        name: string,
+        username: string,
+        bot: bool,
+        /// the user themselves
+        me: bool,
+    }
+
+    record place {
+        /// none in a dm
+        server-id: option<string>,
+        server-name: option<string>,
+        channel-id: string,
+        /// who it's with in a dm
+        channel-name: option<string>,
+        /// "text", "voice", "announcement", "stage", "forum", "thread", "dm", "group-dm" or
+        /// "other"
+        kind: string,
+    }
+
+    record server {
+        id: string,
+        name: string,
+        owner-id: option<string>,
+        members: option<u32>,
+        /// known once the server was opened
+        online: option<u32>,
+        boosts: option<u32>,
+        /// false = discord had it saved and only got what's new, so roles can be missing
+        complete: bool,
+    }
+
+    record channel {
+        id: string,
+        name: string,
+        /// like in place, or "category"
+        kind: string,
+        /// the category it's in
+        parent-id: option<string>,
+        position: s32,
+    }
+
+    record role {
+        id: string,
+        name: string,
+        /// "#rrggbb", none = no colour
+        color: option<string>,
+        position: s32,
+    }
+
+    record member {
+        person: person,
+        nickname: option<string>,
+        /// role ids
+        roles: list<string>,
+        /// none = not known
+        status: option<status>,
+    }
+
+    record voice-member {
+        person: person,
+        channel-id: string,
+        /// by themselves or by the server
+        muted: bool,
+        deafened: bool,
+        streaming: bool,
+        camera: bool,
+    }
+
+    record friend {
+        person: person,
+        status: option<status>,
+    }
+
+    /// true once discord's data is there (cinder.data-ready says when)
+    ready: func() -> bool;
+
+    /// the open channel or dm, none on pages without one. needs "current-channel"
+    current-place: func() -> result<option<place>, string>;
+
+    /// these need "servers"
+    servers: func() -> result<list<server>, string>;
+    channels: func(server-id: string) -> result<list<channel>, string>;
+    /// highest first
+    roles: func(server-id: string) -> result<list<role>, string>;
+    /// by name, up to 1000 at once, `skip` = how many to leave out at the start
+    members: func(server-id: string, skip: u32) -> result<list<member>, string>;
+
+    /// everyone in the server's voice channels. needs "voice-members"
+    voice-members: func(server-id: string) -> result<list<voice-member>, string>;
+
+    /// needs "friends"
+    friends: func() -> result<list<friend>, string>;
+}
+
+/// small icon buttons next to discord's own. cinder draws them, they go away when the
+/// plugin stops
+interface buttons {
+    enum place {
+        /// in the message box, left of the gift/gif/emoji buttons
+        message-box,
+        /// in the top bar, in the row with the top-bar items
+        top-bar,
+    }
+
+    record button {
+        place: place,
+        /// one emoji or symbol, drawn in one colour. or an icon from windows' icon font
+        /// (segoe fluent icons), like "\u{e713}" for the cog
+        icon: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// true = drawn in discord's blue, for something that's on
+        active: bool,
+    }
+
+    /// adds a button, or changes the one with this id. up to 3 per plugin, the message box
+    /// has room for 4 in all. a click is the event "cinder.button-click" with {"id": ...},
+    /// listed in "events" or not
+    set-button: func(id: u32, button: button) -> result<_, string>;
+    remove-button: func(id: u32);
+}
+
 /// changing what discord does. each change ends when the plugin stops (switched off,
 /// failed or restarted) or discord closes
 interface discord {
@@ -1569,6 +1913,8 @@ world plugin {
     import discord;
     import top-bar;
     import web;
+    import data;
+    import buttons;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
@@ -1579,6 +1925,16 @@ world plugin {
     ///   right after start if the user is in a voice channel already
     /// - cinder.voice-changed {"muted", "deafened"}
     /// - cinder.voice-left {"seconds": how long it was}
+    /// - cinder.data-ready {}, also right after start if it was before, and after a reconnect
+    /// - cinder.place-changed {"server": {"id", "name"} or null, "channel": {"id", "name",
+    ///   "kind"} or null}, another channel or page got opened. also right after start.
+    ///   needs "current-channel"
+    /// - cinder.friend-status {"user": {"id", "name", "username", "bot", "me"}, "status",
+    ///   "before"}, one of online, idle, dnd, offline. needs "friends"
+    /// - cinder.voice-member-joined {"user": {...}, "server": {"id", "name"}, "channel":
+    ///   {"id", "name"}, "friend": true or false (only with "friends" allowed too)}
+    /// - cinder.voice-member-left, the same. moving to another channel is a left and a
+    ///   joined. both need "voice-members"
     export on-event: func(name: string, data: string);
 
     export on-timer: func(id: u32);

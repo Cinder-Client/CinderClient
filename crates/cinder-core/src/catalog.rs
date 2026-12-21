@@ -343,10 +343,56 @@ pub fn permission_text(p: &str) -> (String, &'static str) {
             "Put text on your clipboard. It can't read what's on it.",
         );
     }
+    use crate::discord_data::world;
+    let known = match p {
+        world::PLACE => (
+            "See what's open",
+            "Which server, channel or DM you're looking at. No messages.",
+        ),
+        world::SERVERS => (
+            "See your servers",
+            "Their names, channels, roles, and the members Discord has loaded, with who's online.",
+        ),
+        world::VOICE_MEMBERS => (
+            "See who's in voice channels",
+            "In all your servers, and when someone joins or leaves.",
+        ),
+        world::FRIENDS => (
+            "See your friends",
+            "Your friend list, and when friends go online or offline.",
+        ),
+        _ => ("", ""),
+    };
+    if !known.0.is_empty() {
+        return (known.0.into(), known.1);
+    }
     (
         p.into(),
         "This version of Cinder doesn't know this one, so it does nothing.",
     )
+}
+
+/// one of these only works once discord's startup data went by
+pub fn needs_startup_data(granted: &std::collections::BTreeSet<String>) -> bool {
+    use crate::discord_data::world;
+    [world::SERVERS, world::VOICE_MEMBERS, world::FRIENDS]
+        .iter()
+        .any(|p| granted.contains(*p))
+}
+
+/// it can see things about people and connect to sites
+pub fn could_share_data(permissions: &[String]) -> bool {
+    use crate::discord_data::world;
+    let data = [
+        world::PLACE,
+        world::SERVERS,
+        world::VOICE_MEMBERS,
+        world::FRIENDS,
+    ];
+    permissions.iter().any(|p| data.contains(&p.as_str()))
+        && permissions
+            .iter()
+            .any(|p| p.starts_with(crate::web::PERMISSION))
 }
 
 #[derive(Debug, Clone)]
@@ -525,6 +571,11 @@ mod tests {
             assert_eq!(problems(bad).len(), 1, "{bad}");
         }
         assert_eq!(permission_text("web:a.com").0, "Connect to a.com");
+        assert_eq!(permission_text("friends").0, "See your friends");
+        let l = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert!(could_share_data(&l(&["friends", "web:a.com"])));
+        assert!(!could_share_data(&l(&["clipboard", "web:a.com"])));
+        assert!(!could_share_data(&l(&["friends", "servers"])));
     }
 
     #[test]

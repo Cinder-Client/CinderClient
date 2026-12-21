@@ -1310,6 +1310,7 @@ impl SettingsApp {
 
     fn plugin_side(&mut self, ui: &mut egui::Ui, p: &PluginEntry) {
         let mut grant = None;
+        let p_running = crate::plugins::status(&p.id) == crate::plugins::Status::Running;
         w::titled_card(ui, "Permissions", |ui| {
             if p.permissions.is_empty() {
                 w::paragraph(
@@ -1332,6 +1333,26 @@ impl SettingsApp {
                 if w::toggle_row(ui, &title, about, &mut on, true).changed() {
                     grant = Some((perm.clone(), on));
                 }
+            }
+            if crate::catalog::could_share_data(&p.permissions) {
+                ui.add_space(8.0);
+                w::paragraph(
+                    ui,
+                    "With both allowed it can send what it sees to those sites.",
+                    w::regular(14.0),
+                    style::text_muted(),
+                );
+            }
+            // discord only sends all of it when it starts
+            let looks = granted.is_some_and(crate::catalog::needs_startup_data);
+            if looks && p_running && !crate::discord_data::ready() {
+                ui.add_space(8.0);
+                w::paragraph(
+                    ui,
+                    "Waiting for Discord's data. If this doesn't go away, restart Discord once.",
+                    w::regular(14.0),
+                    style::text_muted(),
+                );
             }
         });
         if let Some((perm, on)) = grant {

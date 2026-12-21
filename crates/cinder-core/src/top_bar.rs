@@ -17,6 +17,10 @@ pub(crate) struct Item {
     /// a pill in this colour, none = plain text
     pub color: Option<[u8; 3]>,
     pub button: bool,
+    /// one of the icon buttons, text = its icon
+    pub icon: bool,
+    /// an icon button that's on
+    pub active: bool,
 }
 
 /// plugin + its own id for the item
@@ -47,16 +51,20 @@ fn color(s: &str) -> Result<[u8; 3], String> {
     Ok([(v >> 16) as u8, (v >> 8) as u8, v as u8])
 }
 
+/// where discord has its own buttons, for the icon buttons too
+pub(crate) fn find_places() -> Result<(), String> {
+    #[cfg(test)]
+    return tests::start();
+    #[cfg(not(test))]
+    crate::buttons::start()
+}
+
 /// finds the top bar and keeps following it for this plugin
 pub(crate) fn open(by: &str) -> Result<(), String> {
     if bar().users.contains(by) {
         return Ok(());
     }
-    #[cfg(test)]
-    let started = tests::start();
-    #[cfg(not(test))]
-    let started = crate::buttons::start();
-    started.map_err(|e| format!("can't use the top bar in this version of Discord: {e}"))?;
+    find_places().map_err(|e| format!("can't use the top bar in this version of Discord: {e}"))?;
     bar().users.insert(by.to_string());
     Ok(())
 }
@@ -76,6 +84,7 @@ pub(crate) fn set(
             .filter(|t| !t.is_empty()),
         color: colour.map(color).transpose()?,
         button,
+        ..Item::default()
     };
     if item.text.is_empty() {
         return Err("a top bar item needs some text".into());
@@ -136,7 +145,7 @@ pub(crate) mod tests {
         PRETEND.with(|p| p.set(true));
     }
 
-    pub(super) fn start() -> Result<(), String> {
+    pub(crate) fn start() -> Result<(), String> {
         if PRETEND.with(|p| p.get()) {
             Ok(())
         } else {

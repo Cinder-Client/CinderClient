@@ -1,0 +1,9 @@
+{
+  "name": "Server Info",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "A button in the message box that shows numbers about the open server.",
+  "api": "0.1",
+  "events": ["cinder.place-changed"],
+  "permissions": ["current-channel", "servers", "voice-members"]
+}

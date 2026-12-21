@@ -485,6 +485,62 @@ pub(crate) fn guild_field(pe: &Pe) -> Result<u32, String> {
     }
 }
 
+/// fns naming a channel's fields: its serializer, its debug printer and a few others
+fn naming(pe: &Pe) -> Result<BTreeSet<u32>, String> {
+    let ft = FunctionTable::new(pe).ok_or("no function table")?;
+    let (tva, code) = text(pe)?;
+    let marks: HashSet<u32> = find_bytes(pe, MARKER, &[".rdata"])
+        .into_iter()
+        .map(|f| f.rva)
+        .collect();
+    Ok(lea_refs(code, tva, &marks)
+        .into_iter()
+        .filter_map(|(site, _)| ft.function_start(site))
+        .collect())
+}
+
+/// the serializer leaves out a channel's position, the debug printer has it. it has to
+/// agree with the serializer on the rest
+pub(crate) fn position(pe: &Pe, written: &HashMap<String, u32>) -> Option<u32> {
+    const SAME: [&str; 5] = ["id", "guild_id", "parent_id", "last_message_id", "nsfw"];
+    let found: BTreeSet<u32> = naming(pe)
+        .ok()?
+        .into_iter()
+        .map(|f| serialized_fields(pe, f, SERIALIZER_SPAN))
+        .filter(|d| {
+            SAME.iter()
+                .all(|k| d.contains_key(*k) && d.get(*k) == written.get(*k))
+                && d.get("kind") == written.get("type")
+        })
+        .filter_map(|d| d.get("position").copied())
+        .collect();
+    match found.into_iter().collect::<Vec<_>>().as_slice() {
+        // 4 bytes of its own, so a plain number
+        [one] if one % 4 == 0 && !written.values().any(|o| (one + 1..one + 4).contains(o)) => {
+            Some(*one)
+        }
+        _ => None,
+    }
+}
+
+/// the one fn writing a stored channel
+pub(crate) fn serializer(pe: &Pe) -> Result<u32, String> {
+    let found: BTreeSet<u32> = naming(pe)?
+        .into_iter()
+        .filter(|&f| {
+            let fields = serialized_fields(pe, f, SERIALIZER_SPAN);
+            FIELDS.iter().all(|k| fields.contains_key(*k)) && fields.contains_key("guild_id")
+        })
+        .collect();
+    match found.into_iter().collect::<Vec<_>>().as_slice() {
+        [one] => Ok(*one),
+        many => Err(format!(
+            "{} functions look like Discord's channel serializer",
+            many.len()
+        )),
+    }
+}
+
 /// discord ids from the last ~10 years
 fn snowflake(v: u64) -> bool {
     (1 << 50..1 << 63).contains(&v)

@@ -706,7 +706,7 @@ fn the_template_counts_clicks() {
 #[test]
 fn the_examples_plugin_json_are_fine() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples");
-    for id in ["ghost-hour", "discord-status"] {
+    for id in ["ghost-hour", "discord-status", "server-info"] {
         let p = crate::catalog::read_plugin(id, &std::path::Path::new(dir).join(id));
         // only the wasm is missing, that's built
         let problems: Vec<_> = p
@@ -793,4 +793,140 @@ fn the_ghost_hour_example_runs() {
         *lines.lock().unwrap(),
         ["ghost-hour Level::Info ghost hour started"]
     );
+}
+
+fn built(id: &str, wasm: &str, permissions: &[&str], sink: LogSink) -> super::runtime::Loaded {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let bytes = std::fs::read(root.join(wasm)).expect("build it first");
+    Runtime::new()
+        .unwrap()
+        .load_bytes(
+            id,
+            &bytes,
+            permissions.iter().map(|p| p.to_string()).collect(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap()
+}
+
+#[test]
+#[ignore = "needs plugins/friend-alerts built for wasm32-wasip2"]
+fn the_friend_alerts_plugin_says_who_it_is() {
+    let wasm = "plugins/friend-alerts/target/wasm32-wasip2/release/friend_alerts.wasm";
+    let (sink, _) = collector();
+    let e = built("friends-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("See your friends"), "{e}");
+
+    let mut p = built("friends", wasm, &["friends", "voice-members"], sink);
+    p.set_settings(
+        [("online", true), ("offline", false), ("voice", true)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), serde_json::json!(v)))
+            .collect(),
+    );
+    p.start().unwrap();
+    let mut said = |event: &str, data: serde_json::Value| {
+        let before = crate::notify::tests::kept().len();
+        p.event(event, &data.to_string()).unwrap();
+        let new = crate::notify::tests::kept().split_off(before);
+        new.into_iter().map(|t| (t.title, t.body)).collect::<Vec<_>>()
+    };
+    let ann = serde_json::json!({"id": "101", "name": "Ann"});
+    let status = |before: &str, now: &str| serde_json::json!({"user": ann, "before": before, "status": now});
+    let is = |t: &str| vec![("Ann".to_string(), t.to_string())];
+    assert_eq!(said("cinder.friend-status", status("offline", "idle")), is("is online"));
+    assert!(said("cinder.friend-status", status("idle", "online")).is_empty());
+    assert!(said("cinder.friend-status", status("online", "offline")).is_empty(), "off");
+    assert!(said("cinder.friend-status", status("offline", "online")).is_empty(), "just said");
+    let joined = |friend: bool| {
+        serde_json::json!({
+            "user": ann, "friend": friend, "server": {"id": "1", "name": "One"},
+            "channel": {"id": "12", "name": "Lounge"}
+        })
+    };
+    assert!(said("cinder.voice-member-joined", joined(false)).is_empty());
+    assert_eq!(said("cinder.voice-member-joined", joined(true)), is("joined Lounge in One"));
+}
+
+/// discord's data and an icon button, with a made up server
+#[test]
+#[ignore = "needs docs/examples/server-info built for wasm32-wasip2"]
+fn the_server_info_example_counts() {
+    use crate::icon_buttons::{at, Place, CLICKED};
+    let wasm = "docs/examples/server-info/target/wasm32-wasip2/release/server_info.wasm";
+    crate::top_bar::tests::pretend();
+    let (sink, lines) = collector();
+    let id = "server-info-test";
+    let all = ["current-channel", "servers", "voice-members"];
+    assert!(built(id, wasm, &all[..1], sink.clone()).start().is_err());
+
+    crate::discord_data::tests::pretend(11);
+    let mut p = built(id, wasm, &all, sink.clone());
+    p.start().unwrap();
+    p.event("cinder.place-changed", "{}").unwrap();
+    let mine = || -> Vec<_> {
+        let all = at(Place::MessageBox).into_iter();
+        all.filter(|(k, _)| k.0 == id).map(|(_, b)| b).collect()
+    };
+    assert_eq!(mine()[0].tooltip.as_deref(), Some("About One"));
+    p.event(CLICKED, r#"{"id":1}"#).unwrap();
+    let t = crate::notify::tests::kept().pop().unwrap();
+    assert_eq!(t.title, "One");
+    assert_eq!(t.body, "12 members, 2 channels, 2 roles, 1 in voice");
+
+    // without "voice-members" it leaves that part out
+    let mut q = built(id, wasm, &all[..2], sink);
+    q.start().unwrap();
+    q.event(CLICKED, r#"{"id":1}"#).unwrap();
+    let t = crate::notify::tests::kept().pop().unwrap();
+    assert_eq!(t.body, "12 members, 2 channels, 2 roles");
+
+    // a dm: no server, no button
+    crate::discord_data::tests::pretend(900);
+    p.event("cinder.place-changed", "{}").unwrap();
+    assert!(mine().is_empty());
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+#[test]
+fn data_goes_only_where_it_may() {
+    use super::{data_for, wants_data};
+    use crate::discord_data::world::{News, VOICE_JOINED, VOICE_MEMBERS};
+    let news = News {
+        event: VOICE_JOINED,
+        permission: Some(VOICE_MEMBERS),
+        data: serde_json::json!({"user": {"id": "1"}, "friend": true}),
+    };
+    let may = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(data_for(&may(&["friends"]), &news), None);
+    let some = data_for(&may(&["voice-members"]), &news).unwrap();
+    assert!(!some.contains("friend"), "that says who's a friend");
+    let all = data_for(&may(&["voice-members", "friends"]), &news).unwrap();
+    assert!(all.contains("\"friend\":true"));
+
+    let list = |e: &[&str]| e.iter().map(|e| e.to_string()).collect::<Vec<_>>();
+    assert!(wants_data(&list(&["cinder.friend-status"])));
+    assert!(!wants_data(&list(&["*", "cinder.voice-joined"])));
+}
+
+#[test]
+fn the_plugins_own_json_is_fine() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+    let mut n = 0;
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if !e.path().join("plugin.json").exists() {
+            continue;
+        }
+        n += 1;
+        let id = e.file_name().to_string_lossy().into_owned();
+        let p = crate::catalog::read_plugin(&id, &e.path());
+        let rest: Vec<_> = p
+            .problems
+            .iter()
+            .filter(|p| *p != "missing plugin.wasm")
+            .collect();
+        assert!(rest.is_empty(), "{id}: {rest:?}");
+    }
+    assert!(n >= 10, "{n}");
 }

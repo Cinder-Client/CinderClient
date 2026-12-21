@@ -817,6 +817,10 @@ extern "win64" fn observe(
             }
             return false;
         }
+        // the gateway hook hands it over
+        if kind == Kind::Ready && crate::gateway::installed() {
+            return false;
+        }
         // message events only while on, names whenever the hooks are in (so READY gets seen)
         let on = ON.load(Ordering::Relaxed);
         if !on && !names_only(kind) {
@@ -1160,6 +1164,32 @@ fn install() -> Result<(), String> {
         .clone()
 }
 
+/// READY from the gateway hook, its handler never gets it
+pub(crate) fn on_ready(json: &[u8]) {
+    if let Some(tx) = SENDER.get() {
+        if tx.try_send((Kind::Ready, json.to_vec(), None)).is_err() {
+            DROPPED.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// where discord keeps its channels: offset of the map in the handlers' state, its layout
+pub(crate) fn channel_entries() -> Result<(u32, channels::Entries, crate::image::MainModule), String>
+{
+    let module = crate::image::MainModule::current().ok_or("can't find Discord's main module")?;
+    let pe = module
+        .parse()
+        .map_err(|e| format!("can't read Discord's image: {e}"))?;
+    let c = locate_cached(&pe, module.base as u64)?
+        .channels
+        .ok_or("Discord's channel list wasn't found")?;
+    let entries = match c.index {
+        Some(e) => e,
+        None => channels::entries_of(&pe, &c)?,
+    };
+    Ok((c.map, entries, module))
+}
+
 /// for others that need discord's events (read all). messages only get logged while on
 pub(crate) fn install_hooks() -> Result<(), String> {
     install()
@@ -1178,10 +1208,14 @@ fn marker() -> Option<PathBuf> {
     crate::paths::root().map(|r| r.join("message-log.on"))
 }
 
+pub(crate) fn armed_at_startup() -> bool {
+    marker().is_some_and(|m| m.exists())
+}
+
 /// at startup before discord connects, if the logger was on last time, so READY's
 /// names get seen. only names until a plugin turns it on
 pub(crate) fn arm_at_startup() {
-    let wanted = marker().is_some_and(|m| m.exists())
+    let wanted = armed_at_startup()
         || crate::relations::armed_at_startup()
         || crate::voice::armed_at_startup();
     if !wanted {

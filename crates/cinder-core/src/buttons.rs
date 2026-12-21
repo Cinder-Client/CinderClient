@@ -7,7 +7,7 @@
 
 use crate::spotify::{Command, Repeat, Track};
 use crate::top_bar::{self, Item};
-use crate::{anchors, dock};
+use crate::{anchors, dock, icon_buttons};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -498,7 +498,10 @@ const PLAYER: usize = 2;
 /// the first of the top bar items
 const ITEM: usize = 3;
 const ITEMS: usize = 8;
-const TIP: usize = ITEM + ITEMS;
+/// plugins' buttons next to the message box's own
+const BOX: usize = ITEM + ITEMS;
+const BOXES: usize = 4;
+const TIP: usize = BOX + BOXES;
 const WINDOW_COUNT: usize = TIP + 1;
 /// the first ones can take the mouse, the tip lets it through to discord
 const CLICKABLE: usize = TIP;
@@ -529,8 +532,8 @@ thread_local! {
         const { Cell::new([false; CLICKABLE]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
     /// what the item windows show, none = not in use
-    static SLOTS: RefCell<[Option<(top_bar::Key, Item)>; ITEMS]> =
-        const { RefCell::new([const { None }; ITEMS]) };
+    static SLOTS: RefCell<[Option<(top_bar::Key, Item)>; ITEMS + BOXES]> =
+        const { RefCell::new([const { None }; ITEMS + BOXES]) };
     static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([const { None }; WINDOW_COUNT]) };
 }
 
@@ -648,8 +651,12 @@ fn clicked(k: usize) {
         TOGGLE => crate::uploads::set_paused(!crate::uploads::paused()),
         PLAYER => {}
         _ => {
-            if let Some((key, _)) = slot(k) {
-                top_bar::clicked(&key);
+            if let Some((key, item)) = slot(k) {
+                if item.icon {
+                    icon_buttons::clicked(&key);
+                } else {
+                    top_bar::clicked(&key);
+                }
             }
         }
     }
@@ -657,7 +664,7 @@ fn clicked(k: usize) {
 
 /// the item window `k` shows
 fn slot(k: usize) -> Option<(top_bar::Key, Item)> {
-    let i = k.checked_sub(ITEM).filter(|i| *i < ITEMS)?;
+    let i = k.checked_sub(ITEM).filter(|i| *i < ITEMS + BOXES)?;
     SLOTS.with(|s| s.borrow()[i].clone())
 }
 
@@ -731,6 +738,8 @@ fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) 
 }
 
 const UI_FONT: &str = "Segoe UI";
+/// falls back to other fonts for plain symbols
+const EMOJI_FONT: &str = "Segoe UI Emoji";
 const ICON_FONTS: [&str; 2] = ["Segoe Fluent Icons", "Segoe MDL2 Assets"];
 /// segoe "Ringer" (bell) under read all's check
 const BELL: &str = "\u{EA8F}";
@@ -828,6 +837,31 @@ fn draw_toggle(l: &Look) -> Canvas {
         400,
         colour,
     );
+    c
+}
+
+/// a plugin's icon, looks like the toggle
+fn draw_icon(l: &Look) -> Canvas {
+    let mut c = Canvas::new(l.w, l.h);
+    let s = f32::from_bits(l.scale_bits);
+    let back = match (l.hover, l.pressed) {
+        (_, true) => Rgba(255, 255, 255, 36),
+        (true, _) => HOVER,
+        _ => CLEAR,
+    };
+    c.round_rect([0.0, 0.0, l.w as f32, l.h as f32], 6.0 * s, back);
+    let colour = match (l.state == 1, l.hover) {
+        (true, _) => BLURPLE,
+        (false, true) => TEXT,
+        (false, false) => ICON,
+    };
+    let face = if icon_buttons::from_icon_font(&l.text) {
+        icon_font()
+    } else {
+        EMOJI_FONT
+    };
+    let size = (l.h as f32 * 0.6).round() as i32;
+    c.text(&l.text, face, size, 400, colour);
     c
 }
 
@@ -969,20 +1003,69 @@ fn call_timer() -> Option<(top_bar::Key, Item)> {
     Some(((String::new(), 0), item))
 }
 
-fn tick_items(origin: POINT, client: &RECT, places: &anchors::Places, read_all_on: bool) {
+fn icon_item(b: icon_buttons::Button) -> Item {
+    Item {
+        text: b.icon,
+        tooltip: b.tooltip,
+        button: true,
+        icon: true,
+        active: b.active,
+        ..Item::default()
+    }
+}
+
+/// going left from the file-name toggle, or starting in its place while that's off
+fn box_places(toggle: [i32; 4], gap: i32, limit: i32, toggle_on: bool, n: usize) -> Vec<[i32; 4]> {
+    let [x, y, w, h] = toggle;
+    (0..n.min(BOXES) as i32)
+        .map(|i| [x - (i + toggle_on as i32) * (w + gap), y, w, h])
+        .take_while(|r| r[0] >= limit)
+        .collect()
+}
+
+fn tick_boxes(places: &anchors::Places, toggle: Option<[i32; 4]>, toggle_on: bool) -> Vec<Placed> {
+    let buttons = icon_buttons::at(icon_buttons::Place::MessageBox);
+    let at = toggle.map_or(Vec::new(), |t| {
+        let (gap, limit) = (places.toggle_gap, places.toggle_limit);
+        box_places(t, gap, limit, toggle_on, buttons.len())
+    });
+    let items = buttons.into_iter().map(|(k, b)| (k, icon_item(b)));
+    items.zip(at).collect()
+}
+
+type Placed = ((top_bar::Key, Item), [i32; 4]);
+
+fn tick_items(client: &RECT, places: &anchors::Places, read_all_on: bool) -> Vec<Placed> {
     let s = places.scale.max(1.0);
-    let items: Vec<(top_bar::Key, Item)> =
-        call_timer().into_iter().chain(top_bar::items()).collect();
+    let icons = icon_buttons::at(icon_buttons::Place::TopBar);
+    let items: Vec<(top_bar::Key, Item)> = call_timer()
+        .into_iter()
+        .chain(top_bar::items())
+        .chain(icons.into_iter().map(|(k, b)| (k, icon_item(b))))
+        .collect();
     let at = match places.read_all {
         Some(r) if r[1] >= 0 && r[1] + r[3] <= client.bottom => {
-            let widths: Vec<i32> = items.iter().map(|(_, i)| item_width(i, s)).collect();
-            item_places(r, read_all_on, &widths, s, item_limit(client.right, s))
+            let width = |i: &Item| if i.icon { r[2] } else { item_width(i, s) };
+            let widths: Vec<i32> = items.iter().map(|(_, i)| width(i)).collect();
+            let mut at = item_places(r, read_all_on, &widths, s, item_limit(client.right, s));
+            for (at, (_, i)) in at.iter_mut().zip(&items) {
+                if i.icon {
+                    // as high as read all
+                    *at = [at[0], r[1], r[2], r[3]];
+                }
+            }
+            at
         }
         _ => Vec::new(),
     };
-    let mut row = items.into_iter().zip(at);
-    for i in 0..ITEMS {
-        let k = ITEM + i;
+    items.into_iter().zip(at).collect()
+}
+
+/// `n` windows from `first`, the ones left over are hidden
+fn show_items(origin: POINT, s: f32, first: usize, n: usize, placed: Vec<Placed>) {
+    let mut row = placed.into_iter();
+    for k in first..first + n {
+        let i = k - ITEM;
         let Some(((key, item), r)) = row.next() else {
             SLOTS.with(|s| s.borrow_mut()[i] = None);
             hide(k);
@@ -990,7 +1073,7 @@ fn tick_items(origin: POINT, client: &RECT, places: &anchors::Places, read_all_o
         };
         let takes_mouse = item.button || item.tooltip.is_some();
         // another item moved in here: a press on the old one isn't a click on this one
-        let same = slot(k).is_some_and(|(was, _)| was == key);
+        let same = slot(k).is_some_and(|(was, w)| was == key && w.icon == item.icon);
         if !same || !takes_mouse {
             set_flag(&HOVERED, k, false);
             set_flag(&PRESSED, k, false);
@@ -1005,13 +1088,14 @@ fn tick_items(origin: POINT, client: &RECT, places: &anchors::Places, read_all_o
             scale_bits: s.to_bits(),
             hover: flag(&HOVERED, k),
             pressed: flag(&PRESSED, k),
-            state: item.button as u8,
+            state: if item.icon { item.active } else { item.button } as u8,
             text: item.text.clone(),
             tint: item.color.map(|[r, g, b]| Rgba(r, g, b, 255)),
             ..Look::default()
         };
+        let draw = if item.icon { draw_icon } else { draw_item };
         SLOTS.with(|s| s.borrow_mut()[i] = Some((key, item)));
-        show(k, look, [origin.x + r[0], origin.y + r[1]], draw_item);
+        show(k, look, [origin.x + r[0], origin.y + r[1]], draw);
     }
 }
 
@@ -1087,7 +1171,7 @@ fn tick() {
     let read_all_on = crate::read_all::showing();
     let toggle_on = crate::uploads::active();
     let player_on = crate::spotify::showing();
-    let items_on = top_bar::in_use() || crate::voice::showing();
+    let items_on = top_bar::in_use() || icon_buttons::in_use() || crate::voice::showing();
     let any = read_all_on || toggle_on || player_on || items_on;
     anchors::set_active(any);
     if !player_on {
@@ -1183,7 +1267,11 @@ fn tick() {
         None => hide(TOGGLE),
     }
 
-    tick_items(origin, &client, &places, read_all_on);
+    let s = places.scale.max(1.0);
+    let row = tick_items(&client, &places, read_all_on);
+    show_items(origin, s, ITEM, ITEMS, row);
+    let boxes = tick_boxes(&places, places.toggle.filter(|r| fits(r)), toggle_on);
+    show_items(origin, s, BOX, BOXES, boxes);
 
     if player_on {
         watch_clicks(discord, origin);
@@ -1228,14 +1316,16 @@ fn tick() {
                     (at[0] + r[0] + (r[2] - w) / 2).max(origin.x + gap),
                     at[1] + r[1] - h - gap / 2,
                 ]
-            } else if k == READ_ALL || k >= ITEM {
+            } else if k == READ_ALL || (ITEM..BOX).contains(&k) {
                 // under it, kept inside the window
                 [
                     (at[0] + look_k.w / 2 - w / 2).max(origin.x + gap),
                     at[1] + look_k.h + gap,
                 ]
             } else {
-                [at[0] + look_k.w / 2 - w / 2, at[1] - h - gap]
+                // and not past the right edge
+                let x = (at[0] + look_k.w / 2 - w / 2).min(origin.x + client.right - w - gap);
+                [x.max(origin.x + gap), at[1] - h - gap]
             };
             let look = Look {
                 w,
@@ -1302,9 +1392,9 @@ mod tests {
     fn item(text: &str, color: Option<[u8; 3]>, button: bool) -> Item {
         Item {
             text: text.into(),
-            tooltip: None,
             color,
             button,
+            ..Item::default()
         }
     }
 
@@ -1322,6 +1412,54 @@ mod tests {
         // small windows leave room for discord's title
         assert!(item_limit(940, 1.0) <= 350);
         assert!(item_places(bell, true, &[60], 1.0, 100).is_empty());
+    }
+
+    #[test]
+    fn plugin_buttons_go_left_of_the_message_boxs_own() {
+        let toggle = [800, 700, 32, 32];
+        let x = |on, n, limit| -> Vec<i32> {
+            let at = box_places(toggle, 4, limit, on, n);
+            at.iter().map(|r| r[0]).collect()
+        };
+        assert_eq!(x(false, 2, 0), [800, 764]);
+        assert_eq!(x(true, 2, 0), [764, 728]);
+        assert_eq!(x(true, 9, 0).len(), BOXES);
+        assert_eq!(x(true, 4, 720), [764, 728], "the text keeps its half");
+    }
+
+    /// writes plugins' icon buttons to CINDER_ICONS_PREVIEW (bmp)
+    #[test]
+    #[ignore = "writes a picture; set CINDER_ICONS_PREVIEW"]
+    fn icons_preview() {
+        let Some(out) = std::env::var_os("CINDER_ICONS_PREVIEW") else {
+            return;
+        };
+        let mut columns = Vec::new();
+        for (icon, active, hover) in [
+            ("\u{e713}", false, false),
+            ("\u{e713}", false, true),
+            ("\u{e713}", true, false),
+            ("\u{1f600}", false, false),
+            ("\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}", false, false),
+            ("\u{2764}\u{fe0f}", false, false),
+            ("\u{2605}", true, true),
+            ("B", false, false),
+        ] {
+            let look = Look {
+                w: 32,
+                h: 32,
+                scale_bits: 1.0_f32.to_bits(),
+                hover,
+                state: active as u8,
+                text: icon.into(),
+                ..Look::default()
+            };
+            let mut back = Canvas::new(32, 32);
+            back.round_rect([0.0, 0.0, 32.0, 32.0], 0.0, hex(0x383a40));
+            back.over(&draw_icon(&look), 0, 1.0, 0..32);
+            columns.push(back);
+        }
+        write_bmp(&columns, 3, out);
     }
 
     #[test]

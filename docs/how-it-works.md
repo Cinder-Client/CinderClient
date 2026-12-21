@@ -235,7 +235,7 @@ switched off.
     JSON, which Cinder copies before Discord's code runs as normal.
     `MESSAGE_CREATE` is remembered in memory (the last 20,000), so a later
     `MESSAGE_DELETE`/`_BULK` or `MESSAGE_UPDATE` can be matched with what the
-    message said. Phoenix resumes its session at start-up (no READY), so
+    message said. `READY` leaves out servers Phoenix already has saved, so
     channel names are read from Discord's own channel store when a message
     arrives (the lookup found in the `MESSAGE_CREATE` handler, the layout from
     Discord's channel serializer). Only deleted/edited messages go into the
@@ -328,12 +328,28 @@ switched off.
     square buttons; Read All right of the top bar's back and forward buttons
     (two buttons the same size, side by side, above the rail), their size
     and spacing, held where it is while Discord lays out bits of the bar.
+  - The `data` functions and events (open channel, servers, voice members,
+    friends) come from the gateway events Discord receives anyway; Cinder
+    never asks Discord's servers for anything. One function in Discord hands
+    out every event, `READY` included. It's found as the one that compares
+    event names in its code and is called with the text `READY`, and hooked
+    to look only: the few events in `discord_data::WATCHED` are copied
+    before Discord's code runs as normal, and read on a thread of Cinder's.
+    `VOICE_SERVER_UPDATE` isn't one of them. The result is kept in memory
+    only and never logged, and Cinder only collects it while a plugin that
+    uses it is on. Discord saves servers between starts and then gets only
+    what changed, so missing server names and channels are read from
+    Discord's own memory, on Discord's thread. The open channel comes from
+    the function that builds the window title.
+  - Plugins' icon buttons are windows like the ones above: the message box's
+    go left of the file-name toggle's place, the top bar's into the row with
+    the text items.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
   `plugins/message-logger`, `plugins/anonymise-file-names`,
   `plugins/read-all-notifications`, `plugins/relations-manager`,
-  `plugins/custom-sounds`, `plugins/spotify-controls` and
-  `plugins/call-timer`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/custom-sounds`, `plugins/spotify-controls`,
+  `plugins/call-timer` and `plugins/friend-alerts`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for
@@ -344,9 +360,11 @@ switched off.
   `cinder.voice-joined` (`{"since": ms, "muted", "deafened"}`),
   `cinder.voice-changed` (`{"muted", "deafened"}`), `cinder.voice-left`
   (`{"seconds": n}`), and, only for the plugin concerned,
-  `cinder.settings-changed`, `cinder.top-bar-click` and
-  `cinder.web-response`. The voice events are
-  about the user alone and name no channel, server or person.
+  `cinder.settings-changed`, `cinder.top-bar-click`, `cinder.button-click`
+  and `cinder.web-response`. These voice events are about the user alone and
+  name no channel, server or person. With a permission each:
+  `cinder.place-changed`, `cinder.friend-status` and
+  `cinder.voice-member-joined` / `-left`, plus `cinder.data-ready`.
 
 ### After a Discord update
 

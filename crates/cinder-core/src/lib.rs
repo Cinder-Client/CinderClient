@@ -11,9 +11,12 @@ mod clipboard;
 mod com;
 mod crash_marker;
 mod dcomp_layer;
+mod discord_data;
 mod dock;
 mod egui_d3d;
+mod gateway;
 mod hidden_channels;
+mod icon_buttons;
 mod image;
 mod imports;
 mod logging;
@@ -104,6 +107,7 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     logging::init();
     // before discord connects so READY's names get seen
     let _ = breaker::guard("message_log.arm", message_log::arm_at_startup);
+    let _ = breaker::guard("discord_data.arm", discord_data::arm_at_startup);
     let _ = breaker::guard("session.watch", crash_marker::watch_session_end);
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);

@@ -1,0 +1,30 @@
+{
+  "name": "Friend Alerts",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "A Windows notification when a friend comes online, goes offline or joins a voice channel in one of your servers.",
+  "api": "0.1",
+  "events": ["cinder.friend-status", "cinder.voice-member-joined"],
+  "permissions": ["friends", "voice-members"],
+  "settings": [
+    {
+      "id": "online",
+      "type": "toggle",
+      "label": "When a friend comes online",
+      "default": true
+    },
+    {
+      "id": "offline",
+      "type": "toggle",
+      "label": "When a friend goes offline",
+      "default": false
+    },
+    {
+      "id": "voice",
+      "type": "toggle",
+      "label": "When a friend joins a voice channel",
+      "help": "Needs \"See who's in voice channels\" under Permissions.",
+      "default": true
+    }
+  ]
+}

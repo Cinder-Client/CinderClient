@@ -121,6 +121,8 @@ INCLUDED PLUGINS (all start switched off)
 * Call Timer - how long you've been in a voice channel or call, at the
   top left while you're in one. If you switch it on during a call, it
   starts with the next one you join.
+* Friend Alerts - a Windows notification when a friend comes online or
+  joins a voice channel in one of your servers. Asks before it looks.
 
 
 TROUBLESHOOTING

@@ -40,6 +40,7 @@ enum Msg {
     /// the same, dropped if the plugin was restarted since it asked
     Answer(String, u64, &'static str, String),
     Voice(crate::voice::News),
+    Data(crate::discord_data::world::News),
     Restart(String),
 }
 
@@ -101,6 +102,12 @@ pub(crate) fn emit_voice(news: crate::voice::News) {
     }
 }
 
+pub(crate) fn emit_data(news: crate::discord_data::world::News) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Msg::Data(news));
+    }
+}
+
 const VOICE_JOINED: &str = "cinder.voice-joined";
 const VOICE_CHANGED: &str = "cinder.voice-changed";
 const VOICE_LEFT: &str = "cinder.voice-left";
@@ -133,11 +140,31 @@ pub(crate) fn any_wants_voice() -> bool {
 }
 
 /// what a plugin imports is in its wasm as plain text
-pub(crate) fn any_uses_top_bar() -> bool {
-    switched_on().iter().any(|e| {
-        std::fs::read(&e.main)
-            .is_ok_and(|b| memchr::memmem::find(&b, b"cinder:plugin/top-bar@").is_some())
+fn imports(e: &PluginEntry, any_of: &[&str]) -> bool {
+    std::fs::read(&e.main).is_ok_and(|b| {
+        any_of
+            .iter()
+            .any(|i| memchr::memmem::find(&b, format!("cinder:plugin/{i}@").as_bytes()).is_some())
     })
+}
+
+pub(crate) fn any_uses_top_bar() -> bool {
+    switched_on()
+        .iter()
+        .any(|e| imports(e, &["top-bar", "buttons"]))
+}
+
+/// listed by name, "*" alone doesn't count
+fn wants_data(events: &[String]) -> bool {
+    events
+        .iter()
+        .any(|e| crate::discord_data::EVENTS.contains(&e.as_str()))
+}
+
+pub(crate) fn any_uses_data() -> bool {
+    switched_on()
+        .iter()
+        .any(|e| wants_data(&e.events) || imports(e, &["data"]))
 }
 
 pub fn start() {
@@ -207,6 +234,7 @@ fn run(rx: Receiver<Msg>) {
     crate::uploads::warm_up();
     crate::read_all::warm_up();
     crate::anchors::warm_up();
+    crate::gateway::warm_up();
     log::info!("plugins: ready (plugin API {})", catalog::PLUGIN_API);
     let mut running: BTreeMap<String, Running> = BTreeMap::new();
     // failed plugins aren't retried until toggled or their files change
@@ -229,6 +257,12 @@ fn run(rx: Receiver<Msg>) {
                 let ids: Vec<String> = running.keys().cloned().collect();
                 for id in ids {
                     tell_voice(&mut running, &id, &news);
+                }
+            }
+            Ok(Msg::Data(news)) => {
+                let ids: Vec<String> = running.keys().cloned().collect();
+                for id in ids {
+                    tell_data(&mut running, &id, &news);
                 }
             }
             Ok(Msg::Restart(id)) => {
@@ -344,6 +378,9 @@ fn sync_with_settings(
                         r => r?,
                     }
                 }
+                if wants_data(&entry.events) {
+                    crate::discord_data::open()?;
+                }
                 p.start().map(|()| p)
             });
         match started {
@@ -365,6 +402,9 @@ fn sync_with_settings(
                 );
                 if let Some(news) = crate::voice::current() {
                     tell_voice(running, &id, &news);
+                }
+                for news in crate::discord_data::news_so_far() {
+                    tell_data(running, &id, &news);
                 }
             }
             Err(e) => {
@@ -389,6 +429,7 @@ fn undo_changes(id: &str) {
     crate::spotify::release(id);
     crate::voice::release(id);
     crate::top_bar::release(id);
+    crate::icon_buttons::release(id);
 }
 
 /// hands a running plugin its new values, one event per changed setting
@@ -455,6 +496,36 @@ fn tell_voice(running: &mut BTreeMap<String, Running>, id: &str, news: &crate::v
     if listens(&r.events, name) {
         send(running, id, name, &data);
     }
+}
+
+fn tell_data(
+    running: &mut BTreeMap<String, Running>,
+    id: &str,
+    news: &crate::discord_data::world::News,
+) {
+    let Some(r) = running.get(id).filter(|r| listens(&r.events, news.event)) else {
+        return;
+    };
+    if let Some(data) = data_for(&r.stamp.granted, news) {
+        send(running, id, news.event, &data);
+    }
+}
+
+/// what a plugin with these permissions gets of it, if anything
+fn data_for(
+    granted: &BTreeSet<String>,
+    news: &crate::discord_data::world::News,
+) -> Option<String> {
+    if news.permission.is_some_and(|p| !granted.contains(p)) {
+        return None;
+    }
+    let mut data = news.data.clone();
+    if !granted.contains(crate::discord_data::world::FRIENDS) {
+        if let Some(o) = data.as_object_mut() {
+            o.remove("friend");
+        }
+    }
+    Some(data.to_string())
 }
 
 fn voice_event(

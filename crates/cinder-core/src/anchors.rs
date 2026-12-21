@@ -183,6 +183,8 @@ struct State {
     scale: f32,
     composer: Option<Bounds>,
     toggle: Option<Bounds>,
+    /// between the composer's buttons
+    toggle_gap: f32,
     toggle_shown: bool,
     ancestors: Vec<Bounds>,
     logo: Option<Bounds>,
@@ -214,6 +216,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     scale: 0.0,
     composer: None,
     toggle: None,
+    toggle_gap: 0.0,
     toggle_shown: false,
     ancestors: Vec::new(),
     logo: None,
@@ -402,6 +405,10 @@ impl State {
                 }
             }
             self.composer = Some(c);
+            self.toggle_gap = row_of(&c, &f.icons)
+                .first()
+                .filter(|_| toggle.1)
+                .map_or(4.0, |r| r[0] - (toggle.0[0] + toggle.0[2]));
             self.toggle = Some(toggle.0);
             self.toggle_shown = true;
         } else if let (true, Some(c)) = (self.toggle_shown, self.composer) {
@@ -672,6 +679,9 @@ fn toggle_place(c: &Bounds, icons: &[Bounds]) -> (Bounds, bool) {
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Places {
     pub toggle: Option<[i32; 4]>,
+    pub toggle_gap: i32,
+    /// the composer's middle, nothing goes left of it
+    pub toggle_limit: i32,
     pub read_all: Option<[i32; 4]>,
     pub scale: f32,
 }
@@ -722,6 +732,10 @@ pub(crate) fn places() -> Places {
     let read_all = now_at.map(|r| px(r, scale));
     Places {
         toggle,
+        toggle_gap: (s.toggle_gap * scale).round() as i32,
+        toggle_limit: s
+            .composer
+            .map_or(0, |c| ((c[0] + c[2] / 2.0) * scale).round() as i32),
         read_all,
         scale,
     }

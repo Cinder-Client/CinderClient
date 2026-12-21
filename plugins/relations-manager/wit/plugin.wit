@@ -97,6 +97,144 @@ interface top-bar {
     remove-item: func(id: u32);
 }
 
+/// what discord knows: the open channel, servers, people, voice channels, friends. only
+/// for looking, nothing here changes anything. ids are discord's, as text
+///
+/// each kind needs its permission (in plugin.json, allowed in settings): "current-channel",
+/// "servers", "voice-members", "friends"
+///
+/// it comes from what discord gets sent, so it's there from cinder.data-ready on. until
+/// then everything but current-place is an error. discord doesn't load all of it: members
+/// are the ones it has shown or needed so far, and big servers are updated less often
+/// while they aren't open
+interface data {
+    enum status { online, idle, dnd, offline }
+
+    record person {
+        id: string,
+        /// their display name. empty if discord hasn't said it yet
+        name: string,
+        username: string,
+        bot: bool,
+        /// the user themselves
+        me: bool,
+    }
+
+    record place {
+        /// none in a dm
+        server-id: option<string>,
+        server-name: option<string>,
+        channel-id: string,
+        /// who it's with in a dm
+        channel-name: option<string>,
+        /// "text", "voice", "announcement", "stage", "forum", "thread", "dm", "group-dm" or
+        /// "other"
+        kind: string,
+    }
+
+    record server {
+        id: string,
+        name: string,
+        owner-id: option<string>,
+        members: option<u32>,
+        /// known once the server was opened
+        online: option<u32>,
+        boosts: option<u32>,
+        /// false = discord had it saved and only got what's new, so roles can be missing
+        complete: bool,
+    }
+
+    record channel {
+        id: string,
+        name: string,
+        /// like in place, or "category"
+        kind: string,
+        /// the category it's in
+        parent-id: option<string>,
+        position: s32,
+    }
+
+    record role {
+        id: string,
+        name: string,
+        /// "#rrggbb", none = no colour
+        color: option<string>,
+        position: s32,
+    }
+
+    record member {
+        person: person,
+        nickname: option<string>,
+        /// role ids
+        roles: list<string>,
+        /// none = not known
+        status: option<status>,
+    }
+
+    record voice-member {
+        person: person,
+        channel-id: string,
+        /// by themselves or by the server
+        muted: bool,
+        deafened: bool,
+        streaming: bool,
+        camera: bool,
+    }
+
+    record friend {
+        person: person,
+        status: option<status>,
+    }
+
+    /// true once discord's data is there (cinder.data-ready says when)
+    ready: func() -> bool;
+
+    /// the open channel or dm, none on pages without one. needs "current-channel"
+    current-place: func() -> result<option<place>, string>;
+
+    /// these need "servers"
+    servers: func() -> result<list<server>, string>;
+    channels: func(server-id: string) -> result<list<channel>, string>;
+    /// highest first
+    roles: func(server-id: string) -> result<list<role>, string>;
+    /// by name, up to 1000 at once, `skip` = how many to leave out at the start
+    members: func(server-id: string, skip: u32) -> result<list<member>, string>;
+
+    /// everyone in the server's voice channels. needs "voice-members"
+    voice-members: func(server-id: string) -> result<list<voice-member>, string>;
+
+    /// needs "friends"
+    friends: func() -> result<list<friend>, string>;
+}
+
+/// small icon buttons next to discord's own. cinder draws them, they go away when the
+/// plugin stops
+interface buttons {
+    enum place {
+        /// in the message box, left of the gift/gif/emoji buttons
+        message-box,
+        /// in the top bar, in the row with the top-bar items
+        top-bar,
+    }
+
+    record button {
+        place: place,
+        /// one emoji or symbol, drawn in one colour. or an icon from windows' icon font
+        /// (segoe fluent icons), like "\u{e713}" for the cog
+        icon: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// true = drawn in discord's blue, for something that's on
+        active: bool,
+    }
+
+    /// adds a button, or changes the one with this id. up to 3 per plugin, the message box
+    /// has room for 4 in all. a click is the event "cinder.button-click" with {"id": ...},
+    /// listed in "events" or not
+    set-button: func(id: u32, button: button) -> result<_, string>;
+    remove-button: func(id: u32);
+}
+
 /// changing what discord does. each change ends when the plugin stops (switched off,
 /// failed or restarted) or discord closes
 interface discord {
@@ -147,6 +285,8 @@ world plugin {
     import discord;
     import top-bar;
     import web;
+    import data;
+    import buttons;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
@@ -157,6 +297,16 @@ world plugin {
     ///   right after start if the user is in a voice channel already
     /// - cinder.voice-changed {"muted", "deafened"}
     /// - cinder.voice-left {"seconds": how long it was}
+    /// - cinder.data-ready {}, also right after start if it was before, and after a reconnect
+    /// - cinder.place-changed {"server": {"id", "name"} or null, "channel": {"id", "name",
+    ///   "kind"} or null}, another channel or page got opened. also right after start.
+    ///   needs "current-channel"
+    /// - cinder.friend-status {"user": {"id", "name", "username", "bot", "me"}, "status",
+    ///   "before"}, one of online, idle, dnd, offline. needs "friends"
+    /// - cinder.voice-member-joined {"user": {...}, "server": {"id", "name"}, "channel":
+    ///   {"id", "name"}, "friend": true or false (only with "friends" allowed too)}
+    /// - cinder.voice-member-left, the same. moving to another channel is a left and a
+    ///   joined. both need "voice-members"
     export on-event: func(name: string, data: string);
 
     export on-timer: func(id: u32);

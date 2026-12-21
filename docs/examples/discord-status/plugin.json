@@ -9,7 +9,7 @@
     {
       "id": "notify",
       "type": "toggle",
-      "name": "Notify me when it changes",
+      "label": "Notify me when it changes",
       "default": true
     }
   ]

@@ -23,7 +23,10 @@ wasmtime::component::bindgen!({
     path: "../cinder-plugin-api/wit",
 });
 
+use crate::discord_data::{self, world, world::World};
 pub use cinder::plugin::host::Level;
+
+use cinder::plugin::data;
 
 const TICK: Duration = Duration::from_millis(10);
 /// time budgets: setup + start (runtimes boot slow), each event/timer, stop
@@ -495,6 +498,181 @@ impl cinder::plugin::top_bar::Host for State {
 
     fn remove_item(&mut self, id: u32) {
         crate::top_bar::remove(&self.id, id);
+    }
+}
+
+impl cinder::plugin::buttons::Host for State {
+    fn set_button(
+        &mut self,
+        id: u32,
+        b: cinder::plugin::buttons::Button,
+    ) -> Result<(), String> {
+        use crate::icon_buttons::Place;
+        let place = match b.place {
+            cinder::plugin::buttons::Place::MessageBox => Place::MessageBox,
+            cinder::plugin::buttons::Place::TopBar => Place::TopBar,
+        };
+        crate::icon_buttons::set(
+            &self.id,
+            id,
+            place,
+            &b.icon,
+            b.tooltip.as_deref(),
+            b.active,
+        )
+    }
+
+    fn remove_button(&mut self, id: u32) {
+        crate::icon_buttons::remove(&self.id, id);
+    }
+}
+
+const MEMBERS_AT_ONCE: usize = 1000;
+
+impl State {
+    /// `f` with the server, if the plugin may and it's a known one
+    fn server<R>(
+        &self,
+        permission: &str,
+        id: &str,
+        f: impl FnOnce(&World, u64) -> Option<R>,
+    ) -> Result<R, String> {
+        self.allowed(permission)?;
+        let id: u64 = id.parse().map_err(|_| "that isn't a server id")?;
+        discord_data::read(|w| f(w, id))?.ok_or_else(|| "the user isn't in that server".into())
+    }
+
+    fn allowed(&self, permission: &str) -> Result<(), String> {
+        if self.granted.contains(permission) {
+            Ok(())
+        } else {
+            Err(crate::web::needs(permission))
+        }
+    }
+}
+
+fn person(p: world::Person) -> data::Person {
+    data::Person {
+        id: p.id.to_string(),
+        name: p.name,
+        username: p.username,
+        bot: p.bot,
+        me: p.me,
+    }
+}
+
+fn status(s: world::Status) -> data::Status {
+    match s {
+        world::Status::Online => data::Status::Online,
+        world::Status::Idle => data::Status::Idle,
+        world::Status::Dnd => data::Status::Dnd,
+        world::Status::Offline => data::Status::Offline,
+    }
+}
+
+impl data::Host for State {
+    fn ready(&mut self) -> bool {
+        discord_data::open().is_ok() && discord_data::ready()
+    }
+
+    fn current_place(&mut self) -> Result<Option<data::Place>, String> {
+        self.allowed(world::PLACE)?;
+        Ok(discord_data::place()?.map(|p| {
+            let (server_id, server_name) = p.server.map(|(i, n)| (i.to_string(), n)).unzip();
+            data::Place {
+                server_id,
+                server_name,
+                channel_id: p.channel.to_string(),
+                channel_name: p.name,
+                kind: p.kind.into(),
+            }
+        }))
+    }
+
+    fn servers(&mut self) -> Result<Vec<data::Server>, String> {
+        self.allowed(world::SERVERS)?;
+        let all = discord_data::read(|w| w.servers())?;
+        Ok(all
+            .into_iter()
+            .map(|s| data::Server {
+                id: s.id.to_string(),
+                name: s.name,
+                owner_id: s.owner.map(|o| o.to_string()),
+                members: s.members,
+                online: s.online,
+                boosts: s.boosts,
+                complete: s.complete,
+            })
+            .collect())
+    }
+
+    fn channels(&mut self, server_id: String) -> Result<Vec<data::Channel>, String> {
+        let all = self.server(world::SERVERS, &server_id, |w, i| w.channels(i))?;
+        Ok(all
+            .into_iter()
+            .map(|c| data::Channel {
+                id: c.id.to_string(),
+                name: c.name,
+                kind: world::kind_name(c.kind).into(),
+                parent_id: c.parent.map(|p| p.to_string()),
+                position: c.position,
+            })
+            .collect())
+    }
+
+    fn roles(&mut self, server_id: String) -> Result<Vec<data::Role>, String> {
+        let all = self.server(world::SERVERS, &server_id, |w, i| w.roles(i))?;
+        Ok(all
+            .into_iter()
+            .map(|r| data::Role {
+                id: r.id.to_string(),
+                name: r.name,
+                color: (r.color != 0).then(|| format!("#{:06x}", r.color)),
+                position: r.position,
+            })
+            .collect())
+    }
+
+    fn members(&mut self, server_id: String, skip: u32) -> Result<Vec<data::Member>, String> {
+        let all = self.server(world::SERVERS, &server_id, |w, i| {
+            w.members(i, skip as usize, MEMBERS_AT_ONCE)
+        })?;
+        Ok(all
+            .into_iter()
+            .map(|m| data::Member {
+                person: person(m.person),
+                nickname: m.nick,
+                roles: m.roles.iter().map(u64::to_string).collect(),
+                status: m.status.map(status),
+            })
+            .collect())
+    }
+
+    fn voice_members(&mut self, server_id: String) -> Result<Vec<data::VoiceMember>, String> {
+        let all = self.server(world::VOICE_MEMBERS, &server_id, |w, i| w.voice_members(i))?;
+        Ok(all
+            .into_iter()
+            .map(|m| data::VoiceMember {
+                person: person(m.person),
+                channel_id: m.channel.to_string(),
+                muted: m.muted,
+                deafened: m.deafened,
+                streaming: m.streaming,
+                camera: m.camera,
+            })
+            .collect())
+    }
+
+    fn friends(&mut self) -> Result<Vec<data::Friend>, String> {
+        self.allowed(world::FRIENDS)?;
+        let all = discord_data::read(|w| w.friends())?;
+        Ok(all
+            .into_iter()
+            .map(|(p, s)| data::Friend {
+                person: person(p),
+                status: s.map(status),
+            })
+            .collect())
     }
 }
 
