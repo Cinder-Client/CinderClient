@@ -30,6 +30,8 @@ pub struct Settings {
     pub message_log_hide_in_chat: bool,
     /// composer toggle paused anonymising (plugin stays on)
     pub anonymise_paused: bool,
+    /// spotify player folded to its seek bar
+    pub spotify_folded: bool,
     /// custom sounds: slot id -> "builtin:<id>" or "file:<name>"
     pub sounds: BTreeMap<String, String>,
 }
@@ -47,6 +49,7 @@ impl Default for Settings {
             message_log_on_disk: false,
             message_log_hide_in_chat: false,
             anonymise_paused: false,
+            spotify_folded: false,
             sounds: BTreeMap::new(),
         }
     }

@@ -532,6 +532,8 @@ pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
     }
     if let Some(now) = HOLDERS.set(by, on) {
         if now {
+            let folded = crate::settings::Settings::load().spotify_folded;
+            FOLDED.store(folded, Ordering::Relaxed);
             let _ = sender()?.try_send(Msg::Wake);
         }
         log::info!("spotify: {}", if now { "on" } else { "off" });
@@ -547,6 +549,23 @@ pub(crate) fn set_compact(on: bool) {
 
 pub(crate) fn compact() -> bool {
     COMPACT.load(Ordering::Relaxed)
+}
+
+static FOLDED: AtomicBool = AtomicBool::new(false);
+
+/// just the seek bar
+pub(crate) fn folded() -> bool {
+    FOLDED.load(Ordering::Relaxed)
+}
+
+/// saved
+pub(crate) fn set_folded(on: bool) {
+    FOLDED.store(on, Ordering::Relaxed);
+    let mut s = crate::settings::Settings::load();
+    s.spotify_folded = on;
+    if let Err(e) = s.save() {
+        log::warn!("spotify: couldn't save the arrow: {e}");
+    }
 }
 
 pub(crate) fn release(by: &str) {

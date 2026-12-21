@@ -134,6 +134,7 @@ impl SettingsApp {
         // keep what got toggled elsewhere (composer toggle) as it is on disk
         let disk = Settings::load();
         self.settings.anonymise_paused = disk.anonymise_paused;
+        self.settings.spotify_folded = disk.spotify_folded;
         match self.settings.save() {
             Ok(()) => self.message = None,
             Err(e) => {

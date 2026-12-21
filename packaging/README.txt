@@ -113,8 +113,9 @@ INCLUDED PLUGINS (all start switched off)
 * Spotify Controls - a Spotify player above your user panel: cover, song,
   seek bar, shuffle, previous, play/pause, next and repeat. Click the
   cover or the song to open Spotify. It shows while the Spotify desktop
-  app is open (not the website) and needs no login. "Only show the
-  controls on hover" on the plugin's page makes it smaller.
+  app is open (not the website) and needs no login. The arrow at its
+  top right folds it down to the seek bar and back. "Only show the
+  controls on hover" is on the plugin's page.
 
 
 * Call Timer - how long you've been in a voice channel or call, at the

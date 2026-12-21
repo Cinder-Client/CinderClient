@@ -500,6 +500,7 @@ static INSTALLED: OnceLock<Result<(), String>> = OnceLock::new();
 static OTHERS: AtomicBool = AtomicBool::new(false);
 /// discord's ui thread is the only one laying out
 static LAST_RET: AtomicU64 = AtomicU64::new(0);
+static LAST_SP: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn set_others(on: bool) {
     OTHERS.store(on, Ordering::SeqCst);
@@ -574,6 +575,7 @@ unsafe extern "win64" fn shim() {
         "cmp byte ptr [rip + {others}], 0",
         "je 4f",
         "mov qword ptr [rip + {last}], rax",
+        "mov qword ptr [rip + {sp}], rsp",
         "jmp {other}",
         "4:",
         "jmp qword ptr [rip + {orig}]",
@@ -595,6 +597,7 @@ unsafe extern "win64" fn shim() {
         t3 = sym tracked3,
         others = sym OTHERS,
         last = sym LAST_RET,
+        sp = sym LAST_SP,
         other = sym other,
     )
 }
@@ -607,14 +610,15 @@ unsafe extern "win64" fn other(
 ) -> *mut [f32; 4] {
     let original: BoundsFn = std::mem::transmute(ORIGINAL.load(Ordering::Relaxed));
     let ret = LAST_RET.load(Ordering::Relaxed);
+    let sp = LAST_SP.load(Ordering::Relaxed);
     let r = original(out, window, id, a4);
     if !out.is_null() {
         let b = *out;
-        let _ = std::panic::catch_unwind(|| {
+        let shorter = std::panic::catch_unwind(|| {
             crate::anchors::note(ret, b, window);
-            crate::dock::note(b, window);
+            crate::dock::note(b, window, sp)
         });
-        if let Some(h) = crate::dock::shorter(&b) {
+        if let Ok(Some(h)) = shorter {
             (*out)[3] = h;
         }
     }
@@ -686,6 +690,7 @@ pub(crate) fn drawing() {
     DRAWING.store(true, Ordering::Relaxed);
     if OTHERS.load(Ordering::Relaxed) {
         crate::anchors::frame_drawn();
+        crate::dock::frame_drawn();
     }
 }
 
@@ -874,9 +879,14 @@ pub(crate) mod tests {
             "still known"
         );
 
-        drawing();
-        unsafe { prepaint(&mut out, window.as_ptr(), 4) };
-        assert_eq!(current().views[PAGE_AREA], Some([1.0, 2.0, 3.0, 4.0]));
+        for others in [false, true] {
+            set_others(others);
+            drawing();
+            unsafe { bounds(&mut out, window.as_ptr(), 3) };
+            unsafe { prepaint(&mut out, window.as_ptr(), 4) };
+            assert_eq!(current().views[PAGE_AREA], Some([1.0, 2.0, 3.0, 4.0]));
+        }
+        set_others(false);
     }
 
     pub(crate) fn mapped(file: &[u8]) -> Vec<u8> {

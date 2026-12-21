@@ -7,12 +7,17 @@ use crate::ui::style;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
-/// logical heights, just the song and with the seek bar and buttons under it
+/// logical heights: folded to the seek bar, just the song, and all of it
+pub(super) const TINY: f32 = 28.0;
 pub(super) const LOW: f32 = 68.0;
 pub(super) const HIGH: f32 = 124.0;
 
+/// the panel's round corners. it goes this far down around them, so it's one card with it
+pub(super) const FOOT: f32 = 8.0;
+
 const PAD: f32 = 10.0;
 const ART: f32 = 48.0;
+const ARROW: f32 = 20.0;
 const SPOTIFY: Rgba = hex(0x1db954);
 /// spotify takes a moment to say it's somewhere else in the song
 const SEEK_SETTLES: Duration = Duration::from_millis(900);
@@ -25,10 +30,14 @@ const PAUSE: &str = "\u{E769}";
 const NEXT: &str = "\u{E893}";
 const REPEAT_ALL: &str = "\u{E8EE}";
 const REPEAT_ONE: &str = "\u{E8ED}";
+const FOLD: &str = "\u{E70D}";
+const UNFOLD: &str = "\u{E70E}";
 const NOTE: &str = "\u{E8D6}";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Zone {
+    /// the arrow
+    Fold,
     Song,
     Seek,
     Shuffle,
@@ -99,9 +108,15 @@ fn rect(x: f32, y: f32, w: f32, h: f32, s: f32) -> [i32; 4] {
 /// none = not there at this height
 fn zone_rect(z: Zone, w: i32, h: i32, s: f32) -> Option<[i32; 4]> {
     let wide = w as f32 / s;
-    let open = h as f32 / s > LOW + 1.0;
+    let high = h as f32 / s - FOOT;
+    let (tiny, open) = (high < TINY + 1.0, high > LOW + 1.0);
     match z {
-        Zone::Song => Some(rect(PAD, PAD, wide - 2.0 * PAD, ART, s)),
+        Zone::Fold if tiny => Some(rect(wide - 28.0, 4.0, ARROW, ARROW, s)),
+        Zone::Fold => Some(rect(wide - 28.0, 8.0, ARROW, ARROW, s)),
+        // the arrow is next to it
+        Zone::Seek if tiny => Some(rect(PAD + 38.0, 6.0, wide - 2.0 * PAD - 98.0, 16.0, s)),
+        Zone::Song if tiny => None,
+        Zone::Song => Some(rect(PAD, PAD, wide - 2.0 * PAD - ARROW - 2.0, ART, s)),
         _ if !open => None,
         // taller than the bar so it's easy to hit
         Zone::Seek => Some(rect(PAD + 38.0, 64.0, wide - 2.0 * PAD - 76.0, 16.0, s)),
@@ -117,7 +132,7 @@ fn zone_rect(z: Zone, w: i32, h: i32, s: f32) -> Option<[i32; 4]> {
 
 fn works(z: Zone, t: &Track) -> bool {
     match z {
-        Zone::Song | Zone::Play => true,
+        Zone::Fold | Zone::Song | Zone::Play => true,
         Zone::Seek => t.can_seek && !t.length.is_zero(),
         Zone::Shuffle => t.shuffle.is_some(),
         Zone::Previous => t.can_previous,
@@ -127,7 +142,7 @@ fn works(z: Zone, t: &Track) -> bool {
 }
 
 fn zone_at(p: [i32; 2], w: i32, h: i32, s: f32, t: &Track) -> Option<Zone> {
-    [Zone::Song, Zone::Seek]
+    [Zone::Fold, Zone::Song, Zone::Seek]
         .into_iter()
         .chain(BUTTONS)
         .find(|&z| {
@@ -192,13 +207,18 @@ pub(super) fn released(p: [i32; 2]) {
     let Some(z) = was.filter(|_| was == hovered()) else {
         return;
     };
+    if z == Zone::Fold {
+        crate::spotify::set_folded(!crate::spotify::folded());
+        HOVER.with(|c| c.set(None));
+        return;
+    }
     let command = drawn(|_, _, _, t| match z {
         Zone::Play => Some(Command::PlayPause),
         Zone::Next => Some(Command::Next),
         Zone::Previous => Some(Command::Previous),
         Zone::Shuffle => t.shuffle.map(|on| Command::Shuffle(!on)),
         Zone::Repeat => t.repeat.map(|r| Command::Repeat(r.next())),
-        Zone::Song | Zone::Seek => None,
+        Zone::Fold | Zone::Song | Zone::Seek => None,
     });
     match command.flatten() {
         Some(c) => crate::spotify::send(c),
@@ -219,6 +239,8 @@ pub(super) fn tip() -> Option<(&'static str, [i32; 4])> {
     let z = hovered()?;
     drawn(|w, h, s, t| {
         let text = match z {
+            Zone::Fold if zone_rect(Zone::Song, w, h, s).is_some() => "Make it smaller",
+            Zone::Fold => "Show the whole player",
             Zone::Song => "Open Spotify",
             Zone::Seek => return None,
             Zone::Shuffle if t.shuffle == Some(true) => "Shuffle: on",
@@ -357,22 +379,14 @@ fn draw_cover(c: &mut Canvas, cover: &Cover, r: [f32; 4], radius: f32) {
     }
 }
 
-pub(super) fn draw(l: &super::Look, cover: Option<&Cover>) -> Canvas {
-    let mut c = Canvas::new(l.w, l.h);
-    let Some(p) = &l.player else { return c };
-    let s = f32::from_bits(l.scale_bits);
+/// cover, title, artist and album
+fn draw_song(c: &mut Canvas, p: &Look, cover: Option<&Cover>, s: f32) {
     let px = |v: f32| (v * s).round() as i32;
-    let (w, h) = (l.w as f32, l.h as f32);
-    let Colours { back, text, muted } = p.colours;
-    c.round_rect([0.0, 0.0, w, h], 8.0 * s, faded(text, 24));
     let line = s.round().max(1.0);
-    let inner = [line, line, w - 2.0 * line, h - 2.0 * line];
-    c.cut_round_rect(inner, 8.0 * s - line);
-    c.round_rect(inner, 8.0 * s - line, back);
-
+    let Colours { text, muted, .. } = p.colours;
     let art = rect(PAD, PAD, ART, ART, s).map(|v| v as f32);
     match cover {
-        Some(v) => draw_cover(&mut c, v, art, 6.0 * s),
+        Some(v) => draw_cover(c, v, art, 6.0 * s),
         None => {
             c.round_rect(art, 6.0 * s, faded(text, 20));
             let r = art.map(|v| v as i32);
@@ -381,7 +395,7 @@ pub(super) fn draw(l: &super::Look, cover: Option<&Cover>) -> Canvas {
     }
 
     let x = PAD + ART + 10.0;
-    let wide = w / s - x - PAD;
+    let wide = c.w as f32 / s - x - PAD - ARROW;
     let mut rows = vec![(p.title.clone(), 14.0, 600, text)];
     for (word, v) in [("by", &p.artist), ("on", &p.album)] {
         // a single is its own album
@@ -401,6 +415,37 @@ pub(super) fn draw(l: &super::Look, cover: Option<&Cover>) -> Canvas {
             c.round_rect(under, 0.0, ink);
         }
         y += line_h(size);
+    }
+}
+
+pub(super) fn draw(l: &super::Look, cover: Option<&Cover>) -> Canvas {
+    let mut c = Canvas::new(l.w, l.h);
+    let Some(p) = &l.player else { return c };
+    let s = f32::from_bits(l.scale_bits);
+    let px = |v: f32| (v * s).round() as i32;
+    let (w, h) = (l.w as f32, l.h as f32);
+    let Colours { back, text, muted } = p.colours;
+    let round = FOOT * s;
+    // no bottom edge, the panel is there
+    c.round_rect([0.0, 0.0, w, h + 2.0 * round], round, faded(text, 24));
+    let line = s.round().max(1.0);
+    let inner = [line, line, w - 2.0 * line, h + 2.0 * round];
+    c.cut_round_rect(inner, round - line);
+    c.round_rect(inner, round - line, back);
+    c.cut_round_rect([0.0, h - round, w, 4.0 * round], round);
+
+    let whole = zone_rect(Zone::Song, l.w, l.h, s).is_some();
+    if let Some(r) = zone_rect(Zone::Fold, l.w, l.h, s) {
+        let over = p.hover == Some(Zone::Fold);
+        if over {
+            c.round_rect(r.map(|v| v as f32), 4.0 * s, faded(text, 24));
+        }
+        let icon = if whole { FOLD } else { UNFOLD };
+        let ink = if over { text } else { muted };
+        c.text_in(icon, super::icon_font(), px(10.0), 400, r, CENTRED, ink);
+    }
+    if whole {
+        draw_song(&mut c, p, cover, s);
     }
 
     let Some(seek) = zone_rect(Zone::Seek, l.w, l.h, s) else {
@@ -429,7 +474,12 @@ pub(super) fn draw(l: &super::Look, cover: Option<&Cover>) -> Canvas {
     let (pad, times) = (px(PAD), px(44.0));
     let left = [pad, seek[1], times, seek[3]];
     c.text_in(&p.at, UI_FONT, small, 400, left, LINE, muted);
-    let end = [l.w - pad - times, seek[1], times, seek[3]];
+    let end = [
+        seek[0] + seek[2] + px(38.0) - times,
+        seek[1],
+        times,
+        seek[3],
+    ];
     c.text_in(&p.length, UI_FONT, small, 400, end, RIGHT, muted);
 
     for z in BUTTONS {
@@ -475,14 +525,14 @@ mod tests {
     #[test]
     fn zones_dont_overlap_and_fit_a_narrow_sidebar() {
         for (w, s) in [(200, 1.0_f32), (360, 1.0), (540, 1.5)] {
-            let h = (HIGH * s) as i32;
-            let all: Vec<[i32; 4]> = [Zone::Song, Zone::Seek]
+            let h = ((HIGH + FOOT) * s) as i32;
+            let all: Vec<[i32; 4]> = [Zone::Fold, Zone::Song, Zone::Seek]
                 .into_iter()
                 .chain(BUTTONS)
                 .map(|z| zone_rect(z, w, h, s).unwrap())
                 .collect();
             for (i, a) in all.iter().enumerate() {
-                assert!(a[0] >= 0 && a[2] > 20 && a[0] + a[2] <= w && a[1] + a[3] <= h);
+                assert!(a[0] >= 0 && a[2] >= 20 && a[0] + a[2] <= w && a[1] + a[3] <= h);
                 for b in &all[i + 1..] {
                     let apart = a[0] + a[2] <= b[0]
                         || b[0] + b[2] <= a[0]
@@ -492,12 +542,18 @@ mod tests {
                 }
             }
         }
-        assert!(zone_rect(Zone::Play, 360, LOW as i32, 1.0).is_none());
+        assert!(zone_rect(Zone::Play, 360, (LOW + FOOT) as i32, 1.0).is_none());
+        // folded: the seek bar and the arrow
+        let h = (TINY + FOOT) as i32;
+        assert!(zone_rect(Zone::Song, 200, h, 1.0).is_none());
+        let bar = zone_rect(Zone::Seek, 200, h, 1.0).unwrap();
+        let arrow = zone_rect(Zone::Fold, 200, h, 1.0).unwrap();
+        assert!(bar[2] > 40 && bar[0] + bar[2] + 30 < arrow[0]);
     }
 
     #[test]
     fn only_what_works_takes_the_mouse() {
-        let h = HIGH as i32;
+        let h = (HIGH + FOOT) as i32;
         let centre = |z| {
             let r = zone_rect(z, 360, h, 1.0).unwrap();
             [r[0] + r[2] / 2, r[1] + r[3] / 2]
@@ -517,7 +573,7 @@ mod tests {
     #[test]
     fn dragging_the_seek_bar_shows_where_it_goes() {
         let t = t();
-        let h = HIGH as i32;
+        let h = (HIGH + FOOT) as i32;
         look(&t, 360, h, 1.0);
         let r = zone_rect(Zone::Seek, 360, h, 1.0).unwrap();
         let y = r[1] + 4;
@@ -586,24 +642,33 @@ mod tests {
                 Some(Zone::Next),
             ),
             (song(&|_| {}), 360.0, LOW, Some(Zone::Song)),
+            (song(&|_| {}), 360.0, TINY, None),
+            (song(&|_| {}), 360.0, TINY, Some(Zone::Fold)),
         ];
         let mut columns = Vec::new();
         for s in [1.0_f32, 1.5] {
-            let mut col = Canvas::new((380.0 * s) as i32, (520.0 * s) as i32);
+            let mut col = Canvas::new((380.0 * s) as i32, (860.0 * s) as i32);
             let all = [0.0, 0.0, col.w as f32, col.h as f32];
             col.round_rect(all, 0.0, rgba(style::sidebar()));
             let mut y = (8.0 * s) as i32;
-            let mut put = |img: Canvas, x0: i32, col: &mut Canvas| {
+            // with the user panel under it
+            let mut put = |img: Canvas, panel: bool, col: &mut Canvas| {
+                let x0 = (8.0 * s) as i32;
+                if panel {
+                    let top = y as f32 + img.h as f32 - FOOT * s;
+                    let r = [x0 as f32, top, img.w as f32, 44.0 * s];
+                    col.round_rect(r, FOOT * s, hex(0x5a1430));
+                }
                 for (i, p) in img.px.iter().enumerate() {
                     let (x, yy) = (i as i32 % img.w + x0, i as i32 / img.w + y);
                     let d = &mut col.px[(yy * col.w + x) as usize];
                     let a = p[3] as f32 / 255.0;
                     (0..3).for_each(|k| d[k] = (p[k] as f32 + d[k] as f32 * (1.0 - a)) as u8);
                 }
-                y += img.h + (8.0 * s) as i32;
+                y += img.h + if panel { (44.0 * s) as i32 } else { 0 };
             };
             for (t, w, h, hover) in &cases {
-                let (w, h) = ((w * s) as i32, (h * s) as i32);
+                let (w, h) = ((w * s) as i32, ((h + FOOT) * s) as i32);
                 let mut l = look(t, w, h, s);
                 l.hover = *hover;
                 let l = super::super::Look {
@@ -614,7 +679,7 @@ mod tests {
                     ..Default::default()
                 };
                 let cover: Option<Arc<Cover>> = t.cover.clone();
-                put(draw(&l, cover.as_deref()), (8.0 * s) as i32, &mut col);
+                put(draw(&l, cover.as_deref()), true, &mut col);
             }
             let bell = [0, 0, (24.0 * s) as i32, (24.0 * s) as i32];
             let r = super::super::timer_place(bell, false, "12:34", s);
@@ -625,7 +690,7 @@ mod tests {
                 text: "12:34".into(),
                 ..Default::default()
             };
-            put(super::super::draw_timer(&l), (8.0 * s) as i32, &mut col);
+            put(super::super::draw_timer(&l), false, &mut col);
             columns.push(col);
         }
         super::super::tests::write_bmp(&columns, 2, out);

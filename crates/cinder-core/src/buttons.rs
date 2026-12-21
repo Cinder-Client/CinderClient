@@ -25,12 +25,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    IsIconic, IsWindow, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
-    RegisterClassExW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT,
-    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_NCHITTEST, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TRANSPARENT, WS_POPUP,
+    GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, LoadCursorW,
+    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW, SetCursor, ShowWindow,
+    TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG,
+    PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
+    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02a3;
@@ -860,20 +860,24 @@ fn tick_player(origin: POINT, client: &RECT) {
         let p = dock::place()?;
         let compact = crate::spotify::compact();
         let open = !compact || flag(&HOVERED, PLAYER) || flag(&PRESSED, PLAYER);
-        let low = if compact { player::LOW } else { player::HIGH };
-        let high = if open { player::HIGH } else { low };
-        let top = p.card[1] - dock::GAP - high;
+        let (low, high) = match (crate::spotify::folded(), compact, open) {
+            (true, ..) => (player::TINY, player::TINY),
+            (_, false, _) => (player::HIGH, player::HIGH),
+            (_, true, true) => (player::LOW, player::HIGH),
+            (_, true, false) => (player::LOW, player::LOW),
+        };
+        let top = p.card[1] - high;
         // some of the lists has to stay
         (top >= 240.0).then_some((t, p, top, low, high))
     });
     let Some((t, p, top, low, high)) = shown else {
-        dock::set_player(None, 0.0, 0.0);
+        dock::set_player(None, 0.0);
         hide(PLAYER);
         return;
     };
     let b = [p.card[0], top, p.card[2], high];
-    dock::set_player(Some(b), low + dock::GAP, p.height);
-    let r = anchors::px(b, p.scale);
+    dock::set_player(Some(b), low);
+    let r = anchors::px([b[0], b[1], b[2], high + player::FOOT], p.scale);
     if p.covered || r[0] + r[2] > client.right || r[1] + r[3] > client.bottom {
         hide(PLAYER);
         return;
@@ -890,15 +894,25 @@ fn tick_player(origin: POINT, client: &RECT) {
     });
 }
 
-/// a click or esc may have closed what was over the player
-fn watch_clicks() {
-    thread_local!(static DOWN: Cell<bool> = const { Cell::new(false) });
-    let down = [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE]
-        .iter()
-        .any(|&k| unsafe { GetAsyncKeyState(k as i32) } as u16 & 0x8000 != 0);
-    // both ways, menus close on the release
-    if DOWN.with(|d| d.replace(down)) != down {
-        dock::clicked();
+/// a click or esc may close what's over the player
+fn watch_clicks(discord: HWND, origin: POINT) {
+    thread_local!(static DOWN: Cell<[bool; 3]> = const { Cell::new([false; 3]) });
+    let keys = [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE];
+    // the low bit: pressed since the last look, so a quick one counts too
+    let state = keys.map(|k| unsafe { GetAsyncKeyState(k as i32) } as u16);
+    let down = state.map(|s| s & 0x8000 != 0);
+    let before = DOWN.with(|d| d.replace(down));
+    if unsafe { GetForegroundWindow() } != discord {
+        return;
+    }
+    let pressed = |i: usize| !before[i] && (down[i] || state[i] & 1 != 0);
+    if pressed(2) {
+        dock::clicked(None);
+    }
+    if pressed(0) || pressed(1) {
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut p) };
+        dock::clicked(Some([p.x - origin.x, p.y - origin.y]));
     }
 }
 
@@ -916,7 +930,7 @@ fn tick() {
     let any = read_all_on || toggle_on || player_on || crate::voice::showing();
     anchors::set_active(any);
     if !player_on {
-        dock::set_player(None, 0.0, 0.0);
+        dock::set_player(None, 0.0);
     }
     if !usable || !any {
         (0..WINDOW_COUNT).for_each(hide);
@@ -1027,7 +1041,7 @@ fn tick() {
     }
 
     if player_on {
-        watch_clicks();
+        watch_clicks(discord, origin);
         tick_player(origin, &client);
     } else {
         hide(PLAYER);
@@ -1122,7 +1136,7 @@ fn run() {
         }
         if crate::breaker::guard("buttons.tick", tick).is_err() {
             (0..WINDOW_COUNT).for_each(hide);
-            dock::set_player(None, 0.0, 0.0);
+            dock::set_player(None, 0.0);
             std::thread::sleep(Duration::from_secs(1));
         }
         unsafe {
