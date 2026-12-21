@@ -12,7 +12,7 @@
 //! opens the window, so no window work runs on discord's ui thread
 
 mod app;
-mod style;
+pub(crate) mod style;
 mod theme_builder;
 mod widgets;
 

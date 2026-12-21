@@ -294,6 +294,8 @@ fn undo_changes(id: &str) {
     crate::read_all::release(id);
     crate::relations::release(id);
     crate::sounds::release(id);
+    crate::spotify::release(id);
+    crate::voice::release(id);
 }
 
 /// hands a running plugin its new values, one event per changed setting

@@ -689,6 +689,7 @@ pub enum Icon {
     Warning,
     Play,
     Music,
+    Clock,
 }
 
 pub fn plugin_icon(id: &str) -> Icon {
@@ -698,7 +699,8 @@ pub fn plugin_icon(id: &str) -> Icon {
         "message-logger" => Icon::Chat,
         "read-all-notifications" => Icon::Bell,
         "relations-manager" => Icon::UserMinus,
-        "custom-sounds" => Icon::Music,
+        "custom-sounds" | "spotify-controls" => Icon::Music,
+        "call-timer" => Icon::Clock,
         "show-hidden-channels" => Icon::Lock,
         _ => Icon::Puzzle,
     }
@@ -883,6 +885,10 @@ pub fn draw_icon(p: &egui::Painter, r: Rect, icon: Icon, c: Color32) {
             p.circle_filled(at(11.8, 10.8), 2.1 * s, c);
             line(&[(6.8, 12.3), (6.8, 3.6), (13.8, 2.1), (13.8, 10.8)]);
             line(&[(6.8, 6.2), (13.8, 4.7)]);
+        }
+        Icon::Clock => {
+            p.circle_stroke(at(8.0, 8.0), 6.2 * s, st);
+            line(&[(8.0, 4.6), (8.0, 8.2), (10.6, 9.8)]);
         }
     }
 }

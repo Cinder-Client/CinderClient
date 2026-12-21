@@ -35,6 +35,10 @@ pub(crate) enum Kind {
     Relationship,
     /// not an event: a request on /users/@me/relationships/{id}
     LocalRelation,
+    /// VOICE_STATE_UPDATE (_BATCH), for the call timer
+    Voice,
+    /// VOICE_SERVER_UPDATE. has a voice token, only voice::on_server looks at it
+    VoiceServer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,7 +289,12 @@ impl Store {
             Kind::Guild => self.on_guild(&v),
             Kind::Channel => self.on_channel(&v),
             Kind::Threads => self.on_threads(&v),
-            Kind::Tick | Kind::LocalDelete | Kind::Relationship | Kind::LocalRelation => {}
+            Kind::Tick
+            | Kind::LocalDelete
+            | Kind::Relationship
+            | Kind::LocalRelation
+            | Kind::Voice
+            | Kind::VoiceServer => {}
         }
         if matches!(
             kind,

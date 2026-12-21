@@ -110,6 +110,18 @@ INCLUDED PLUGINS (all start switched off)
   Discord still plays its old sound, restart Discord.
 
 
+* Spotify Controls - a Spotify player above your user panel: cover, song,
+  seek bar, shuffle, previous, play/pause, next and repeat. Click the
+  cover or the song to open Spotify. It shows while the Spotify desktop
+  app is open (not the website) and needs no login. "Only show the
+  controls on hover" on the plugin's page makes it smaller.
+
+
+* Call Timer - how long you've been in a voice channel or call, at the
+  top left while you're in one. If you switch it on during a call, it
+  starts with the next one you join.
+
+
 TROUBLESHOOTING
 ---------------
 * "Discord ... is still running": the launcher couldn't close Discord.

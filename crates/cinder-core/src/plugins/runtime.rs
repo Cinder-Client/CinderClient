@@ -414,6 +414,16 @@ impl cinder::plugin::discord::Host for State {
     fn custom_sounds(&mut self, on: bool) -> Result<(), String> {
         crate::sounds::set_on(&self.id, on)
     }
+
+    fn spotify_player(&mut self, show: bool, compact: bool) -> Result<(), String> {
+        crate::spotify::set_on(&self.id, show)?;
+        crate::spotify::set_compact(compact);
+        Ok(())
+    }
+
+    fn call_timer(&mut self, show: bool) -> Result<(), String> {
+        crate::voice::set_on(&self.id, show)
+    }
 }
 
 impl WasiView for State {

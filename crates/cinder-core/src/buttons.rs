@@ -1,11 +1,12 @@
-//! cinder's buttons in discord's window: read all in the top bar and the file-name toggle
-//! next to the composer buttons
+//! what cinder draws in discord's window: read all and the call timer in the top bar, the
+//! file-name toggle next to the composer buttons, the spotify player above the user panel
 //!
 //! each is a small layered window owned by discord's (stays right above it, minimises
 //! with it, not in the taskbar) and never activated so discord keeps the keyboard.
-//! anchors says where they go, this thread moves them every few ms
+//! anchors and dock say where they go, this thread moves them every few ms
 
-use crate::anchors;
+use crate::spotify::{Command, Repeat, Track};
+use crate::{anchors, dock};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -14,19 +15,21 @@ use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
     DrawTextW, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, SelectObject, SetBkMode,
     SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, TRANSPARENT,
+    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, HDC, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetAsyncKeyState, GetCapture, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE,
+    TRACKMOUSEEVENT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
     IsIconic, IsWindow, IsWindowVisible, LoadCursorW, MsgWaitForMultipleObjects, PeekMessageW,
     RegisterClassExW, SetCursor, ShowWindow, TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT,
-    IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
-    ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
-    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE,
+    ULW_ALPHA, WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_NCHITTEST, WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TRANSPARENT, WS_POPUP,
 };
 
@@ -270,6 +273,8 @@ fn bbox(c: &Canvas, r: [f32; 4], grow: f32) -> (i32, i32, i32, i32) {
 }
 
 const CENTRED: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
+/// one line, ... if it doesn't fit
+const LINE: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
@@ -487,11 +492,15 @@ fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
 
 const READ_ALL: usize = 0;
 const TOGGLE: usize = 1;
-const TIP: usize = 2;
-const WINDOW_COUNT: usize = 3;
+const PLAYER: usize = 2;
+const TIMER: usize = 3;
+const TIP: usize = 4;
+const WINDOW_COUNT: usize = 5;
+/// the first ones take the mouse, the others let it through to discord
+const CLICKABLE: usize = 3;
 
 /// redrawn only when this changes
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Default)]
 struct Look {
     w: i32,
     h: i32,
@@ -500,6 +509,7 @@ struct Look {
     pressed: bool,
     state: u8,
     text: String,
+    player: Option<player::Look>,
 }
 
 type Shown = Option<(Look, [i32; 2])>;
@@ -507,40 +517,47 @@ type Shown = Option<(Look, [i32; 2])>;
 thread_local! {
     static WINDOWS: Cell<[HWND; WINDOW_COUNT]> =
         const { Cell::new([std::ptr::null_mut(); WINDOW_COUNT]) };
-    static HOVERED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
-    static PRESSED: Cell<[bool; 2]> = const { Cell::new([false; 2]) };
+    static HOVERED: Cell<[bool; CLICKABLE]> =
+        const { Cell::new([false; CLICKABLE]) };
+    static PRESSED: Cell<[bool; CLICKABLE]> =
+        const { Cell::new([false; CLICKABLE]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
-    static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([None, None, None]) };
+    static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([const { None }; WINDOW_COUNT]) };
 }
 
 fn which(hwnd: HWND) -> Option<usize> {
     WINDOWS.with(|w| w.get().iter().position(|&h| h == hwnd))
 }
 
-fn set_flag(cell: &'static std::thread::LocalKey<Cell<[bool; 2]>>, k: usize, v: bool) {
+fn set_flag(cell: &'static std::thread::LocalKey<Cell<[bool; CLICKABLE]>>, k: usize, v: bool) {
     cell.with(|c| {
         let mut a = c.get();
-        if k < 2 {
+        if k < CLICKABLE {
             a[k] = v;
         }
         c.set(a);
     });
 }
 
-fn flag(cell: &'static std::thread::LocalKey<Cell<[bool; 2]>>, k: usize) -> bool {
-    k < 2 && cell.with(|c| c.get()[k])
+fn flag(cell: &'static std::thread::LocalKey<Cell<[bool; CLICKABLE]>>, k: usize) -> bool {
+    k < CLICKABLE && cell.with(|c| c.get()[k])
 }
 
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let k = which(hwnd);
     match (msg, k) {
         (WM_MOUSEACTIVATE, _) => MA_NOACTIVATE as LRESULT,
-        (WM_NCHITTEST, Some(TIP)) => HTTRANSPARENT as LRESULT,
-        (WM_SETCURSOR, Some(k)) if k < 2 => {
-            SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND));
+        (WM_NCHITTEST, Some(k)) if k >= CLICKABLE => HTTRANSPARENT as LRESULT,
+        (WM_SETCURSOR, Some(k)) if k < CLICKABLE => {
+            let hand = k != PLAYER || player::hovered().is_some();
+            let cursor = if hand { IDC_HAND } else { IDC_ARROW };
+            SetCursor(LoadCursorW(std::ptr::null_mut(), cursor));
             1
         }
-        (WM_MOUSEMOVE, Some(k)) if k < 2 => {
+        (WM_MOUSEMOVE, Some(k)) if k < CLICKABLE => {
+            if k == PLAYER && player::moved(point(lp)) {
+                HOVER_SINCE.with(|h| h.set(Some(Instant::now())));
+            }
             if !flag(&HOVERED, k) {
                 set_flag(&HOVERED, k, true);
                 HOVER_SINCE.with(|h| h.set(Some(Instant::now())));
@@ -554,18 +571,37 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
             }
             0
         }
-        (WM_MOUSELEAVE, Some(k)) if k < 2 => {
+        // dragging the seek bar out of it
+        (WM_MOUSELEAVE, Some(PLAYER)) if GetCapture() == hwnd => {
+            set_flag(&HOVERED, PLAYER, false);
+            0
+        }
+        (WM_CAPTURECHANGED, Some(PLAYER)) => {
+            player::let_go();
+            set_flag(&PRESSED, PLAYER, false);
+            0
+        }
+        (WM_MOUSELEAVE, Some(k)) if k < CLICKABLE => {
             set_flag(&HOVERED, k, false);
             set_flag(&PRESSED, k, false);
             HOVER_SINCE.with(|h| h.set(None));
             0
         }
-        (WM_LBUTTONDOWN, Some(k)) if k < 2 => {
+        (WM_LBUTTONDOWN, Some(k)) if k < CLICKABLE => {
+            if k == PLAYER {
+                player::pressed(point(lp));
+            }
             set_flag(&PRESSED, k, true);
             SetCapture(hwnd);
             0
         }
-        (WM_LBUTTONUP, Some(k)) if k < 2 => {
+        (WM_LBUTTONUP, Some(PLAYER)) => {
+            let _ = std::panic::catch_unwind(|| player::released(point(lp)));
+            set_flag(&PRESSED, PLAYER, false);
+            ReleaseCapture();
+            0
+        }
+        (WM_LBUTTONUP, Some(k)) if k < CLICKABLE => {
             let was = flag(&PRESSED, k);
             set_flag(&PRESSED, k, false);
             ReleaseCapture();
@@ -576,10 +612,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
                 bottom: 0,
             };
             GetClientRect(hwnd, &mut r);
-            let (x, y) = (
-                (lp & 0xffff) as i16 as i32,
-                ((lp >> 16) & 0xffff) as i16 as i32,
-            );
+            let [x, y] = point(lp);
             if was && x >= 0 && y >= 0 && x < r.right && y < r.bottom {
                 let _ = std::panic::catch_unwind(|| clicked(k));
             }
@@ -587,6 +620,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
+}
+
+fn point(lp: LPARAM) -> [i32; 2] {
+    [
+        (lp & 0xffff) as i16 as i32,
+        ((lp >> 16) & 0xffff) as i16 as i32,
+    ]
 }
 
 fn clicked(k: usize) {
@@ -615,7 +655,7 @@ fn create(owner: HWND) -> [HWND; WINDOW_COUNT] {
     let class = wide(CLASS);
     let make = |k: usize| unsafe {
         let mut ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-        if k == TIP {
+        if k >= CLICKABLE {
             ex |= WS_EX_TRANSPARENT;
         }
         CreateWindowExW(
@@ -633,7 +673,8 @@ fn create(owner: HWND) -> [HWND; WINDOW_COUNT] {
             std::ptr::null(),
         )
     };
-    [make(READ_ALL), make(TOGGLE), make(TIP)]
+    // the last ends up on top
+    std::array::from_fn(make)
 }
 
 fn hide(k: usize) {
@@ -642,7 +683,7 @@ fn hide(k: usize) {
     if was.is_some() && !hwnd.is_null() {
         unsafe { ShowWindow(hwnd, SW_HIDE) };
     }
-    if k < 2 {
+    if k < CLICKABLE {
         set_flag(&HOVERED, k, false);
         set_flag(&PRESSED, k, false);
     }
@@ -774,6 +815,93 @@ fn draw_tip(l: &Look) -> Canvas {
     c
 }
 
+/// time in the call, green like discord's "Voice Connected"
+fn draw_timer(l: &Look) -> Canvas {
+    let mut c = Canvas::new(l.w, l.h);
+    let s = f32::from_bits(l.scale_bits);
+    let (w, h) = (l.w as f32, l.h as f32);
+    let Rgba(r, g, b, _) = GREEN;
+    c.round_rect([0.0, 0.0, w, h], h / 2.0, Rgba(r, g, b, 38));
+    let d = 6.0 * s;
+    c.round_rect([8.0 * s, (h - d) / 2.0, d, d], d / 2.0, GREEN);
+    let left = (18.0 * s).round() as i32;
+    let size = (12.0 * s).round() as i32;
+    let ink = hex(0x3ec46d);
+    c.text_in(
+        &l.text,
+        UI_FONT,
+        size,
+        600,
+        [left, 0, l.w - left, l.h],
+        LINE,
+        ink,
+    );
+    c
+}
+
+/// right of read all, or in its place while that's off
+fn timer_place(read_all: [i32; 4], read_all_on: bool, text: &str, s: f32) -> [i32; 4] {
+    let size = (12.0 * s).round() as i32;
+    // every digit is as wide as a 0, the 1px is for rounding
+    let w = text_width(text, UI_FONT, size, 600) + (27.0 * s).round() as i32 + 1;
+    let h = (20.0 * s).round() as i32;
+    let x = read_all[0]
+        + if read_all_on {
+            read_all[2] + (8.0 * s).round() as i32
+        } else {
+            0
+        };
+    [x, read_all[1] + (read_all[3] - h) / 2, w, h]
+}
+
+/// the player and the room for it. nothing of either without a song
+fn tick_player(origin: POINT, client: &RECT) {
+    let shown = crate::spotify::now().and_then(|t| {
+        let p = dock::place()?;
+        let compact = crate::spotify::compact();
+        let open = !compact || flag(&HOVERED, PLAYER) || flag(&PRESSED, PLAYER);
+        let low = if compact { player::LOW } else { player::HIGH };
+        let high = if open { player::HIGH } else { low };
+        let top = p.card[1] - dock::GAP - high;
+        // some of the lists has to stay
+        (top >= 240.0).then_some((t, p, top, low, high))
+    });
+    let Some((t, p, top, low, high)) = shown else {
+        dock::set_player(None, 0.0, 0.0);
+        hide(PLAYER);
+        return;
+    };
+    let b = [p.card[0], top, p.card[2], high];
+    dock::set_player(Some(b), low + dock::GAP, p.height);
+    let r = anchors::px(b, p.scale);
+    if p.covered || r[0] + r[2] > client.right || r[1] + r[3] > client.bottom {
+        hide(PLAYER);
+        return;
+    }
+    let look = Look {
+        w: r[2],
+        h: r[3],
+        scale_bits: p.scale.to_bits(),
+        player: Some(player::look(&t, r[2], r[3], p.scale)),
+        ..Look::default()
+    };
+    show(PLAYER, look, [origin.x + r[0], origin.y + r[1]], |l| {
+        player::draw(l, t.cover.as_deref())
+    });
+}
+
+/// a click or esc may have closed what was over the player
+fn watch_clicks() {
+    thread_local!(static DOWN: Cell<bool> = const { Cell::new(false) });
+    let down = [VK_LBUTTON, VK_RBUTTON, VK_ESCAPE]
+        .iter()
+        .any(|&k| unsafe { GetAsyncKeyState(k as i32) } as u16 & 0x8000 != 0);
+    // both ways, menus close on the release
+    if DOWN.with(|d| d.replace(down)) != down {
+        dock::clicked();
+    }
+}
+
 fn tick() {
     let discord = crate::overlay::main_hwnd();
     let owner = WINDOWS.with(|w| w.get());
@@ -783,8 +911,14 @@ fn tick() {
         };
     let read_all_on = crate::read_all::showing();
     let toggle_on = crate::uploads::active();
-    anchors::set_active(read_all_on || toggle_on);
-    if !usable || !(read_all_on || toggle_on) {
+    let player_on = crate::spotify::showing();
+    let call = crate::voice::elapsed().map(crate::voice::clock);
+    let any = read_all_on || toggle_on || player_on || crate::voice::showing();
+    anchors::set_active(any);
+    if !player_on {
+        dock::set_player(None, 0.0, 0.0);
+    }
+    if !usable || !any {
         (0..WINDOW_COUNT).for_each(hide);
         return;
     }
@@ -841,7 +975,7 @@ fn tick() {
                 hover: flag(&HOVERED, READ_ALL),
                 pressed: flag(&PRESSED, READ_ALL),
                 state,
-                text: String::new(),
+                ..Look::default()
             };
             show(
                 READ_ALL,
@@ -862,7 +996,7 @@ fn tick() {
                 hover: flag(&HOVERED, TOGGLE),
                 pressed: flag(&PRESSED, TOGGLE),
                 state: (!crate::uploads::paused()) as u8,
-                text: String::new(),
+                ..Look::default()
             };
             show(
                 TOGGLE,
@@ -874,11 +1008,42 @@ fn tick() {
         None => hide(TOGGLE),
     }
 
-    let hovered = (0..2).find(|&k| flag(&HOVERED, k) && SHOWN.with(|s| s.borrow()[k].is_some()));
+    let timer = call.zip(places.read_all).and_then(|(text, r)| {
+        let at = timer_place(r, read_all_on, &text, places.scale.max(1.0));
+        fits(&at).then_some((text, at))
+    });
+    match timer {
+        Some((text, r)) => {
+            let look = Look {
+                w: r[2],
+                h: r[3],
+                scale_bits,
+                text,
+                ..Look::default()
+            };
+            show(TIMER, look, [origin.x + r[0], origin.y + r[1]], draw_timer);
+        }
+        None => hide(TIMER),
+    }
+
+    if player_on {
+        watch_clicks();
+        tick_player(origin, &client);
+    } else {
+        hide(PLAYER);
+    }
+
+    let hovered =
+        (0..CLICKABLE).find(|&k| flag(&HOVERED, k) && SHOWN.with(|s| s.borrow()[k].is_some()));
     let since = HOVER_SINCE.with(|h| h.get());
     match (hovered, since) {
-        (Some(k), Some(t)) if t.elapsed() >= TIP_AFTER => {
+        (Some(k), Some(t))
+            if t.elapsed() >= TIP_AFTER
+                && (k != PLAYER || (player::tip().is_some() && !flag(&PRESSED, k))) =>
+        {
+            let zone = player::tip().filter(|_| k == PLAYER);
             let text = match k {
+                PLAYER => zone.map_or("", |z| z.0),
                 READ_ALL => match crate::read_all::progress() {
                     (crate::read_all::Progress::Failed, ago) if ago < 2_500 => {
                         "Couldn't mark them read (see Cinder's log)"
@@ -896,7 +1061,12 @@ fn tick() {
                 return;
             };
             let gap = (8.0 * s) as i32;
-            let at = if k == READ_ALL {
+            let at = if let Some((_, r)) = zone {
+                [
+                    (at[0] + r[0] + (r[2] - w) / 2).max(origin.x + gap),
+                    at[1] + r[1] - h - gap / 2,
+                ]
+            } else if k == READ_ALL {
                 // under it, kept inside the window
                 [
                     (at[0] + look_k.w / 2 - w / 2).max(origin.x + gap),
@@ -909,10 +1079,8 @@ fn tick() {
                 w,
                 h,
                 scale_bits,
-                hover: false,
-                pressed: false,
-                state: 0,
                 text: text.into(),
+                ..Look::default()
             };
             show(TIP, look, at, draw_tip);
         }
@@ -923,7 +1091,7 @@ fn tick() {
     if hovered.is_some() {
         let mut p = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut p) };
-        for k in 0..2 {
+        for k in 0..CLICKABLE {
             if let Some((l, at)) = SHOWN.with(|s| s.borrow()[k].clone()) {
                 let inside = p.x >= at[0] && p.y >= at[1] && p.x < at[0] + l.w && p.y < at[1] + l.h;
                 if !inside && !flag(&PRESSED, k) {
@@ -954,6 +1122,7 @@ fn run() {
         }
         if crate::breaker::guard("buttons.tick", tick).is_err() {
             (0..WINDOW_COUNT).for_each(hide);
+            dock::set_player(None, 0.0, 0.0);
             std::thread::sleep(Duration::from_secs(1));
         }
         unsafe {
@@ -962,9 +1131,22 @@ fn run() {
     }
 }
 
+mod player;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timer_sits_next_to_read_all() {
+        let bell = [76, 4, 24, 24];
+        let on = timer_place(bell, true, "12:34", 1.0);
+        assert_eq!((on[0], on[1], on[3]), (108, 6, 20));
+        let off = timer_place(bell, false, "12:34", 1.0);
+        assert_eq!(off[0], 76);
+        // doesn't wobble while it counts
+        assert_eq!(timer_place(bell, true, "11:11", 1.0), on);
+    }
 
     #[test]
     fn a_pill_is_opaque_inside_and_clear_at_its_corners() {
@@ -1034,9 +1216,8 @@ mod tests {
                         h,
                         scale_bits: scale.to_bits(),
                         hover,
-                        pressed: false,
                         state,
-                        text: String::new(),
+                        ..Look::default()
                     });
                     let (x0, y0) = (px(76.0), px(4.0));
                     for y in 0..h {
@@ -1057,8 +1238,11 @@ mod tests {
                 }
             }
         }
-        // 3x, side by side, 24-bit bmp (bottom row first)
-        let k = 3usize;
+        write_bmp(&columns, 3, out);
+    }
+
+    /// side by side, k times bigger, 24-bit (bottom row first)
+    pub(super) fn write_bmp(columns: &[Canvas], k: usize, out: std::ffi::OsString) {
         let cw: Vec<usize> = columns.iter().map(|c| c.w as usize + 8).collect();
         let (w, h) = (
             cw.iter().sum::<usize>() * k,

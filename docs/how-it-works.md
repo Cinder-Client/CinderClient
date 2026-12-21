@@ -293,6 +293,22 @@ switched off.
     `%LocalAppData%\Cinder\sounds`. Previews use `PlaySound`/MCI. After two
     unclean exits in a row with swaps live, the next start leaves Discord's
     sounds alone.
+  - `spotify-player`: a player above the user panel. What's playing, the
+    cover and the buttons go through Windows' media sessions (WinRT, called
+    through COM vtables), which the Spotify app fills in: no login, token or
+    web request. Only the Spotify app's session is used, and song names are
+    never logged. The user panel has no view name to find it by, so it's
+    recognised by its shape and place in Discord's layout, along with the
+    voice panel on top of it. To make room, the server and channel lists are
+    told they're shorter in their `layout_bounds` answer, so they still
+    scroll to their last row. The player hides while settings, a profile or a
+    menu is open over it.
+  - `call-timer`: time in the current voice channel, in the top bar. The
+    gateway hooks also pass on `VOICE_STATE_UPDATE`; mine is the one with the
+    session id from `READY`, or, when Discord resumed without a `READY`, the
+    join next to a `VOICE_SERVER_UPDATE` for the same server. That event
+    holds a voice token: only `guild_id` is read from it, in place, and it's
+    never copied. Ids stay in memory and aren't logged.
   - The buttons are small layered windows of Cinder's, owned by Discord's
     window and never activated. Their places come from Discord's own
     layout: `ComposerView` and the rail's views (`RailActionView`,
@@ -305,8 +321,9 @@ switched off.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
   `plugins/message-logger`, `plugins/anonymise-file-names`,
-  `plugins/read-all-notifications`, `plugins/relations-manager` and
-  `plugins/custom-sounds`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/read-all-notifications`, `plugins/relations-manager`,
+  `plugins/custom-sounds`, `plugins/spotify-controls` and
+  `plugins/call-timer`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

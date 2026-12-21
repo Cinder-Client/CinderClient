@@ -610,7 +610,13 @@ unsafe extern "win64" fn other(
     let r = original(out, window, id, a4);
     if !out.is_null() {
         let b = *out;
-        let _ = std::panic::catch_unwind(|| crate::anchors::note(ret, b, window));
+        let _ = std::panic::catch_unwind(|| {
+            crate::anchors::note(ret, b, window);
+            crate::dock::note(b, window);
+        });
+        if let Some(h) = crate::dock::shorter(&b) {
+            (*out)[3] = h;
+        }
     }
     r
 }

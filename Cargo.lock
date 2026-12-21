@@ -363,6 +363,7 @@ dependencies = [
  "cinder-locator",
  "eframe",
  "iced-x86",
+ "image",
  "log",
  "memchr",
  "miniz_oxide 0.8.9",
@@ -1476,6 +1477,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]

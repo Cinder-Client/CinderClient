@@ -5,6 +5,8 @@
 //! name and icon, same as discord does for its own
 
 use crate::com::{self, Com, Obj};
+pub(crate) use crate::winrt::init_thread;
+use crate::winrt::{check, combase, out, Combase, HString};
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -102,97 +104,6 @@ pub(crate) fn xml(t: &Toast) -> String {
     }
     x.push_str("</toast>");
     x
-}
-
-// combase, loaded at runtime
-
-type RoInitializeFn = unsafe extern "system" fn(u32) -> HRESULT;
-type RoActivateInstanceFn = unsafe extern "system" fn(*mut c_void, *mut Obj) -> HRESULT;
-type RoGetActivationFactoryFn =
-    unsafe extern "system" fn(*mut c_void, *const GUID, *mut Obj) -> HRESULT;
-type WindowsCreateStringFn =
-    unsafe extern "system" fn(*const u16, u32, *mut *mut c_void) -> HRESULT;
-type WindowsDeleteStringFn = unsafe extern "system" fn(*mut c_void) -> HRESULT;
-
-struct Combase {
-    init: RoInitializeFn,
-    activate: RoActivateInstanceFn,
-    factory: RoGetActivationFactoryFn,
-    create_string: WindowsCreateStringFn,
-    delete_string: WindowsDeleteStringFn,
-}
-
-fn combase() -> Result<&'static Combase, String> {
-    static C: OnceLock<Result<Combase, String>> = OnceLock::new();
-    C.get_or_init(|| {
-        let f = |name: &[u8]| com::proc_address("combase.dll", name);
-        unsafe {
-            Ok(Combase {
-                init: std::mem::transmute::<usize, RoInitializeFn>(f(b"RoInitialize\0")?),
-                activate: std::mem::transmute::<usize, RoActivateInstanceFn>(f(
-                    b"RoActivateInstance\0",
-                )?),
-                factory: std::mem::transmute::<usize, RoGetActivationFactoryFn>(f(
-                    b"RoGetActivationFactory\0",
-                )?),
-                create_string: std::mem::transmute::<usize, WindowsCreateStringFn>(f(
-                    b"WindowsCreateString\0",
-                )?),
-                delete_string: std::mem::transmute::<usize, WindowsDeleteStringFn>(f(
-                    b"WindowsDeleteString\0",
-                )?),
-            })
-        }
-    })
-    .as_ref()
-    .map_err(|e| e.clone())
-}
-
-struct HString<'a>(*mut c_void, &'a Combase);
-
-impl<'a> HString<'a> {
-    fn new(c: &'a Combase, s: &str) -> Result<Self, String> {
-        let w: Vec<u16> = s.encode_utf16().collect();
-        let mut h = std::ptr::null_mut();
-        let hr = unsafe { (c.create_string)(w.as_ptr(), w.len() as u32, &mut h) };
-        check(hr, "WindowsCreateString")?;
-        Ok(HString(h, c))
-    }
-}
-
-impl Drop for HString<'_> {
-    fn drop(&mut self) {
-        unsafe { (self.1.delete_string)(self.0) };
-    }
-}
-
-fn check(hr: HRESULT, what: &str) -> Result<(), String> {
-    if hr >= 0 {
-        Ok(())
-    } else {
-        Err(format!("{what} failed ({:#010x})", hr as u32))
-    }
-}
-
-fn out(o: Obj, what: &str) -> Result<Com, String> {
-    if o.is_null() {
-        Err(format!("{what} returned nothing"))
-    } else {
-        Ok(Com(o))
-    }
-}
-
-/// once per thread that shows toasts. already initialised either way is fine
-pub(crate) fn init_thread() -> Result<(), String> {
-    let c = combase()?;
-    // RO_INIT_MULTITHREADED
-    let hr = unsafe { (c.init)(1) };
-    // RPC_E_CHANGED_MODE: thread already set up single threaded, still usable
-    if hr >= 0 || hr as u32 == 0x8001_0106 {
-        Ok(())
-    } else {
-        check(hr, "RoInitialize")
-    }
 }
 
 /// a toast object from the xml, not shown. split out so tests can build one quietly

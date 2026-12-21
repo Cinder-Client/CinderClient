@@ -161,8 +161,14 @@ fn a_plugin_reads_its_settings_and_hears_changes() {
     let rt = Runtime::new().unwrap();
     let (sink, lines) = collector();
     let load = |sink| {
-        rt.load_bytes("opts", &encode(SETTINGS_PLUGIN), BTreeSet::new(), Storage::open(None), sink)
-            .unwrap()
+        rt.load_bytes(
+            "opts",
+            &encode(SETTINGS_PLUGIN),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap()
     };
     let mut bare = load(sink.clone());
     bare.start().unwrap();
@@ -171,9 +177,13 @@ fn a_plugin_reads_its_settings_and_hears_changes() {
     let values = |n: i64| [("size".to_string(), json!(n))].into_iter().collect();
     assert_eq!(p.set_settings(values(4)), ["size"]);
     p.start().unwrap();
-    assert!(p.set_settings(values(4)).is_empty(), "same value, no change");
+    assert!(
+        p.set_settings(values(4)).is_empty(),
+        "same value, no change"
+    );
     assert_eq!(p.set_settings(values(6)), ["size"]);
-    p.event(CHANGED_EVENT, &changed_event("size", &json!(6))).unwrap();
+    p.event(CHANGED_EVENT, &changed_event("size", &json!(6)))
+        .unwrap();
     assert_eq!(
         lines.lock().unwrap().as_slice(),
         [
@@ -381,6 +391,62 @@ fn the_anonymise_file_names_plugin_runs() {
     let e = p.start().unwrap_err();
     assert!(
         e.starts_with("it didn't start: can't anonymise file names in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// real spotify controls, no discord here so it fails cleanly
+#[test]
+#[ignore = "needs plugins/spotify-controls built for wasm32-wasip2"]
+fn the_spotify_controls_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/spotify-controls/target/wasm32-wasip2/release/spotify_controls.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/spotify-controls first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "spotify-controls",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't show Spotify in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// real call timer, no discord here so it fails cleanly
+#[test]
+#[ignore = "needs plugins/call-timer built for wasm32-wasip2"]
+fn the_call_timer_plugin_runs() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../plugins/call-timer/target/wasm32-wasip2/release/call_timer.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build plugins/call-timer first");
+    let rt = Runtime::new().unwrap();
+    let (sink, lines) = collector();
+    let mut p = rt
+        .load_bytes(
+            "call-timer",
+            &bytes,
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    let e = p.start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't time calls in this version of Discord"),
         "{e}"
     );
     assert!(lines.lock().unwrap().is_empty());

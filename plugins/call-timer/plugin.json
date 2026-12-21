@@ -1,0 +1,7 @@
+{
+  "name": "Call Timer",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Shows how long you've been in a voice channel or call, in the top bar.",
+  "api": "0.1"
+}

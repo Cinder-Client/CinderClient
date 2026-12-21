@@ -1,0 +1,16 @@
+{
+  "name": "Spotify Controls",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "A Spotify player above your user panel: cover, song, seek bar, play, skip, shuffle and repeat. Works with the Spotify desktop app, no login needed.",
+  "api": "0.1",
+  "settings": [
+    {
+      "id": "compact",
+      "type": "toggle",
+      "label": "Only show the controls on hover",
+      "help": "Just the cover and song until the pointer is over the player.",
+      "default": false
+    }
+  ]
+}

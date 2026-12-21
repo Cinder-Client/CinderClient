@@ -11,6 +11,7 @@ mod clipboard;
 mod com;
 mod crash_marker;
 mod dcomp_layer;
+mod dock;
 mod egui_d3d;
 mod hidden_channels;
 mod image;
@@ -35,6 +36,7 @@ mod sidebar_icons;
 mod sidebar_rows;
 mod sidebar_table;
 mod sounds;
+mod spotify;
 mod switch;
 #[cfg(test)]
 mod testutil;
@@ -43,6 +45,8 @@ mod threads;
 mod typing;
 mod ui;
 mod uploads;
+mod voice;
+mod winrt;
 
 use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{BOOL, FALSE, HINSTANCE, TRUE};

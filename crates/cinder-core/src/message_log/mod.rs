@@ -51,6 +51,10 @@ const EVENTS: &[(&str, Kind, bool)] = &[
     ("RELATIONSHIP_ADD", Kind::Relationship, false),
     ("RELATIONSHIP_REMOVE", Kind::Relationship, false),
     ("RELATIONSHIP_UPDATE", Kind::Relationship, false),
+    // for the call timer
+    ("VOICE_STATE_UPDATE", Kind::Voice, false),
+    ("VOICE_STATE_UPDATE_BATCH", Kind::Voice, false),
+    ("VOICE_SERVER_UPDATE", Kind::VoiceServer, false),
 ];
 const ANCHOR: &str = "MESSAGE_CREATE";
 /// name ptr, name len, handler
@@ -178,19 +182,22 @@ pub(crate) fn locate(pe: &Pe, ptr_base: u64) -> Result<Located, String> {
             None => {}
         }
     }
-    // a friend event sharing a handler with something else isn't worth breaking the logger
-    let others: BTreeSet<u32> = events
-        .iter()
-        .filter(|f| kind_of(&f.name) != Some(Kind::Relationship))
-        .map(|f| f.handler)
-        .collect();
-    events.retain(|f| {
-        let shared = kind_of(&f.name) == Some(Kind::Relationship) && others.contains(&f.handler);
-        if shared {
-            log::warn!("message log: {} shares a handler, not watched", f.name);
-        }
-        !shared
-    });
+    // a friend or voice event sharing a handler with something else isn't worth breaking
+    // the logger
+    for kind in [Kind::Relationship, Kind::Voice, Kind::VoiceServer] {
+        let others: BTreeSet<u32> = events
+            .iter()
+            .filter(|f| kind_of(&f.name) != Some(kind))
+            .map(|f| f.handler)
+            .collect();
+        events.retain(|f| {
+            let shared = kind_of(&f.name) == Some(kind) && others.contains(&f.handler);
+            if shared {
+                log::warn!("message log: {} shares a handler, not watched", f.name);
+            }
+            !shared
+        });
+    }
     hooks_for(&events)?;
     let channels = create_handler(&events).and_then(|h| match channels::locate(pe, h) {
         Ok(c) => Some(c),
@@ -312,7 +319,7 @@ fn verify(pe: &Pe, ptr_base: u64, l: &Located) -> bool {
 }
 
 /// bump on format changes so old files get redone
-const CACHE_VERSION: &str = "v6";
+const CACHE_VERSION: &str = "v7";
 
 fn format(l: &Located) -> String {
     let mut out = format!("{CACHE_VERSION}\n");
@@ -457,8 +464,10 @@ struct KeepSlots {
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// friend list events are hooked
 static RELATIONSHIPS: AtomicBool = AtomicBool::new(false);
+/// voice events are hooked
+static VOICE: AtomicBool = AtomicBool::new(false);
 
-const KINDS: [Kind; 11] = [
+const KINDS: [Kind; 13] = [
     Kind::Create,
     Kind::Update,
     Kind::Delete,
@@ -470,6 +479,8 @@ const KINDS: [Kind; 11] = [
     Kind::LocalDelete,
     Kind::Relationship,
     Kind::LocalRelation,
+    Kind::Voice,
+    Kind::VoiceServer,
 ];
 
 fn kind_code(k: Kind) -> u8 {
@@ -790,6 +801,14 @@ extern "win64" fn observe(
         if kind == Kind::Tick {
             return false;
         }
+        if matches!(kind, Kind::Voice | Kind::VoiceServer) {
+            match unsafe { payload_json(payload) } {
+                Ok(json) if kind == Kind::Voice => crate::voice::on_state(json),
+                Ok(json) => crate::voice::on_server(json),
+                Err(why) => switch_off(slot, why),
+            }
+            return false;
+        }
         if kind == Kind::Relationship {
             match unsafe { payload_json(payload).map(|j| (payload_name(payload), j)) } {
                 Ok((Some(name), json)) => crate::relations::on_change(name, json),
@@ -1028,6 +1047,9 @@ fn worker(rx: Receiver<Event>) {
     loop {
         match rx.recv_timeout(SAVE_EVERY) {
             Ok((kind, json, channel)) => {
+                if kind == Kind::Ready {
+                    crate::voice::on_ready(&json);
+                }
                 with(|s| {
                     if s.store
                         .ingest(kind, &json, now_ms(), channel.as_deref())
@@ -1074,6 +1096,10 @@ fn install() -> Result<(), String> {
             }
             RELATIONSHIPS.store(
                 hooks.iter().any(|&(_, k)| k == Kind::Relationship),
+                Ordering::SeqCst,
+            );
+            VOICE.store(
+                hooks.iter().any(|&(_, k)| k == Kind::Voice),
                 Ordering::SeqCst,
             );
             let (tx, rx) = sync_channel(QUEUE);
@@ -1143,6 +1169,10 @@ pub(crate) fn relationships_hooked() -> bool {
     RELATIONSHIPS.load(Ordering::SeqCst)
 }
 
+pub(crate) fn voice_hooked() -> bool {
+    VOICE.load(Ordering::SeqCst)
+}
+
 /// logger was on when discord last closed (plugins don't get stopped then)
 fn marker() -> Option<PathBuf> {
     crate::paths::root().map(|r| r.join("message-log.on"))
@@ -1151,7 +1181,10 @@ fn marker() -> Option<PathBuf> {
 /// at startup before discord connects, if the logger was on last time, so READY's
 /// names get seen. only names until a plugin turns it on
 pub(crate) fn arm_at_startup() {
-    if !marker().is_some_and(|m| m.exists()) && !crate::relations::armed_at_startup() {
+    let wanted = marker().is_some_and(|m| m.exists())
+        || crate::relations::armed_at_startup()
+        || crate::voice::armed_at_startup();
+    if !wanted {
         return;
     }
     match install() {
@@ -1559,6 +1592,13 @@ mod tests {
             "friend events"
         );
         assert!(hooks.len() >= 13, "{} hooks", hooks.len());
+        for k in [Kind::Voice, Kind::VoiceServer] {
+            assert!(hooks.iter().any(|h| h.1 == k), "{k:?}");
+        }
+        assert!(
+            hooks.len() + l.local_relations.len() < SLOTS,
+            "room for all"
+        );
         assert!(!l.local_relations.is_empty(), "my own friend changes");
         println!("relationship requests {:x?}", l.local_relations);
         assert!(l.channels.is_some(), "channel names");

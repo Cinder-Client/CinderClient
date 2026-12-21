@@ -617,6 +617,22 @@ come back.
 
 Most changes are heard right away. Some may only apply after a Discord restart.
 
+### `spotify-player(show: bool, compact: bool) -> result<_, string>`
+
+`true`: a Spotify player above the user panel, with the cover, song, artist and album,
+a seek bar, and shuffle, previous, play/pause, next and repeat. With `compact`, only
+the song shows until the pointer is over the player. Call it again to change `compact`.
+
+It controls the Spotify desktop app on the same PC through Windows' media controls, so
+there's no login. It's hidden while Spotify is closed. The plugin itself never learns
+what's playing.
+
+### `call-timer(show: bool) -> result<_, string>`
+
+`true`: how long the user has been in the current voice channel or call, in Discord's
+top bar. Hidden outside a call. If it's switched on during a call, it starts with the
+next one.
+
 ---
 
 ## 8. Events
@@ -1189,6 +1205,15 @@ interface discord {
     /// true = discord plays the sounds picked on the custom sounds page (built in ones or
     /// imported mp3/wav) instead of its own. false puts discord's back
     custom-sounds: func(on: bool) -> result<_, string>;
+
+    /// true = a spotify player above the user panel: cover, song, seek bar and buttons, for
+    /// the spotify app on this pc (through windows' media controls, no login). shown while
+    /// spotify is open. compact = just the song until the pointer is over it
+    spotify-player: func(show: bool, compact: bool) -> result<_, string>;
+
+    /// true = how long the user has been in the voice channel, in the top bar while in one
+    /// fails if discord's voice events can't be found
+    call-timer: func(show: bool) -> result<_, string>;
 }
 
 world plugin {

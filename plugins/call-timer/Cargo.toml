@@ -1,0 +1,20 @@
+[package]
+name = "call-timer"
+version = "1.0.0"
+edition = "2021"
+description = "A Cinder plugin: how long a voice call has been going, in the top bar."
+publish = false
+
+# Built on its own, for WebAssembly: `cargo build --release --target wasm32-wasip2`.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

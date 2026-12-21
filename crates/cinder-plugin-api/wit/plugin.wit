@@ -72,6 +72,15 @@ interface discord {
     /// true = discord plays the sounds picked on the custom sounds page (built in ones or
     /// imported mp3/wav) instead of its own. false puts discord's back
     custom-sounds: func(on: bool) -> result<_, string>;
+
+    /// true = a spotify player above the user panel: cover, song, seek bar and buttons, for
+    /// the spotify app on this pc (through windows' media controls, no login). shown while
+    /// spotify is open. compact = just the song until the pointer is over it
+    spotify-player: func(show: bool, compact: bool) -> result<_, string>;
+
+    /// true = how long the user has been in the voice channel, in the top bar while in one
+    /// fails if discord's voice events can't be found
+    call-timer: func(show: bool) -> result<_, string>;
 }
 
 world plugin {

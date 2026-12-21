@@ -676,7 +676,7 @@ pub(crate) struct Places {
     pub scale: f32,
 }
 
-fn px(b: Bounds, scale: f32) -> [i32; 4] {
+pub(crate) fn px(b: Bounds, scale: f32) -> [i32; 4] {
     let x = (b[0] * scale).round() as i32;
     let y = (b[1] * scale).round() as i32;
     let r = ((b[0] + b[2]) * scale).round() as i32;
@@ -731,7 +731,12 @@ pub(crate) fn places() -> Places {
 /// (which lay out everything) get seen
 pub(crate) fn arm_at_startup() {
     let s = crate::settings::Settings::load();
-    let wanted = ["read-all-notifications", "anonymise-file-names"];
+    let wanted = [
+        "read-all-notifications",
+        "anonymise-file-names",
+        "spotify-controls",
+        "call-timer",
+    ];
     if !wanted.iter().any(|id| s.enabled_plugins.contains(*id)) {
         return;
     }
