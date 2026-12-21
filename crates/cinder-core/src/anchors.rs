@@ -737,7 +737,9 @@ pub(crate) fn arm_at_startup() {
         "spotify-controls",
         "call-timer",
     ];
-    if !wanted.iter().any(|id| s.enabled_plugins.contains(*id)) {
+    if !wanted.iter().any(|id| s.enabled_plugins.contains(*id))
+        && !crate::plugins::any_uses_top_bar()
+    {
         return;
     }
     if let Err(e) = install() {

@@ -13,7 +13,7 @@
 //! only counts get logged
 
 pub(crate) mod model;
-mod toast;
+pub(crate) mod toast;
 
 use crate::switch::Switch;
 use model::{Friend, Removal, Snapshot, Watch};

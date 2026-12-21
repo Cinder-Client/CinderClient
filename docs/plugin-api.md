@@ -15,6 +15,8 @@ Plugin API version: **0.1** (WIT package `cinder:plugin@0.1.0`)
 5. [Exports: what your plugin provides](#5-exports-what-your-plugin-provides)
 6. [The `host` interface](#6-the-host-interface)
 7. [The `discord` interface](#7-the-discord-interface)
+   - [The `top-bar` interface](#the-top-bar-interface)
+   - [The `web` interface](#the-web-interface)
 8. [Events](#8-events)
 9. [Permissions](#9-permissions)
 10. [Sandbox and limits](#10-sandbox-and-limits)
@@ -39,11 +41,15 @@ built for.
 Cinder runs every plugin inside a sandbox (wasmtime). A plugin:
 
 - **can** write to Cinder's log, keep up to 1 MiB of its own data across restarts, set
-  timers, receive events from Cinder, and switch on the Discord changes Cinder offers
+  timers, receive events from Cinder, show Windows notifications, put text and buttons
+  in Discord's top bar, and switch on the Discord changes Cinder offers
   (invisible typing, hidden channels, the message logger and the rest; see
   [section 7](#7-the-discord-interface));
-- **can't** touch files, the network, environment variables, other plugins, Discord's
-  memory, or anything else on the computer. It only gets what the interface offers.
+- **can**, if the user allows it, send https requests to the sites it names and put text
+  on the clipboard (see [section 9](#9-permissions));
+- **can't** touch files, the rest of the network, environment variables, other plugins,
+  Discord's memory, or anything else on the computer. It only gets what the interface
+  offers.
 
 A plugin never runs inside Discord's own threads. Everything it asks for goes
 through Cinder, and Cinder does the actual work in Discord. If a plugin crashes, hangs
@@ -74,6 +80,15 @@ This builds a plugin that turns on invisible typing and logs a line.
 `wasm32-wasip2` builds a component directly. No extra tools (like `wasm-tools` or
 `cargo-component`) are needed.
 
+### The short way: the template
+
+Copy the [`plugin-template`](../plugin-template) folder. It's a small working plugin with
+`plugin.wit` already in it, and its `build.bat` builds it and puts it into Cinder. Change
+the name in `Cargo.toml` and `plugin.json`, write your code in `src/lib.rs`, and run
+`build.bat`. Its `HOW-TO.txt` has the steps.
+
+The rest of this section does the same by hand.
+
 ### 1. Make the crate
 
 ```
@@ -83,7 +98,9 @@ mkdir wit
 ```
 
 Copy [`plugin.wit`](../crates/cinder-plugin-api/wit/plugin.wit) into `wit/plugin.wit`.
-That file is the whole contract between your plugin and Cinder.
+That file is the whole contract between your plugin and Cinder. Don't change it: it says
+what Cinder offers, and is the same for every plugin. Cinder's own plugins in `plugins/`
+have the same copy.
 
 ### 2. `Cargo.toml`
 
@@ -538,6 +555,32 @@ let greeting: String = host::setting_get("greeting")
 
 Added after Cinder 0.0.3: a plugin that calls it won't load in older versions.
 
+### `notify(title: string, text: string) -> result<_, string>`
+
+Shows a Windows notification. Your plugin's name is always under it, so people know
+where it came from. Clicking it just closes it.
+
+```rust
+host::notify("Time for a break", "You've been in this call for an hour.")?;
+```
+
+- The title can't be empty. Titles over 80 characters and texts over 300 are cut, and
+  line breaks become spaces.
+- Up to 5 a minute per plugin; after that it returns an error until the minute is over.
+- `Ok` means it was handed to Windows. The user can still have notifications off or
+  "Do not disturb" on.
+- The text is never written to Cinder's log.
+
+Added after Cinder 0.0.8: a plugin that calls it won't load in older versions.
+
+### `copy-text(text: string) -> result<_, string>`
+
+Puts text on the clipboard, up to 64 KiB. Needs the permission `clipboard`. It replaces
+what the user had there, so do it when they asked for it, for example on a click. There's
+no way to read the clipboard.
+
+Added after Cinder 0.0.8.
+
 ---
 
 ## 7. The `discord` interface
@@ -633,6 +676,129 @@ what's playing.
 top bar. Hidden outside a call. If it's switched on during a call, it starts with the
 next one.
 
+This is older than the `top-bar` interface and the voice events. The Call Timer plugin
+now does the same with those, without this function, and is a good example to start
+from: [`plugins/call-timer`](../plugins/call-timer/src/lib.rs).
+
+### The `top-bar` interface
+
+`cinder:plugin/top-bar@0.1.0`. Puts your own text and buttons in Discord's top bar,
+right of its back and forward buttons. In Rust: `use cinder::plugin::top_bar;`. No
+permission needed.
+
+Added after Cinder 0.0.8: a plugin that uses it won't load in older versions.
+
+```rust
+use cinder::plugin::top_bar::{self, Item};
+
+top_bar::set_item(1, &Item {
+    text: "Take a break".into(),
+    tooltip: Some("Click when you're back".into()),
+    color: Some("#5865f2".into()),
+    button: true,
+})?;
+```
+
+You say what an item says; Cinder draws and places it.
+
+| Field | Meaning |
+|---|---|
+| `text` | Up to 40 characters on one line. Longer text is cut. Can't be empty. |
+| `tooltip` | Shown while the pointer is on the item, up to 100 characters. |
+| `color` | `"#rrggbb"`: a pill in that colour with a dot. `None`: plain grey text, like Discord's own. |
+| `button` | `true`: it can be clicked, and lights up under the pointer. |
+
+#### `check() -> result<_, string>`
+
+Fails with a message for the user if the top bar can't be found in this Discord build.
+`set-item` fails the same way, so this is only for finding out in `start`, before you
+have something to show:
+
+```rust
+fn start() -> Result<(), String> {
+    top_bar::check()?;
+    Ok(())
+}
+```
+
+#### `set-item(id: u32, item: item) -> result<_, string>`
+
+Adds an item, or changes the one that has this `id`. The ids are yours; other plugins'
+items don't clash with them. Setting the same item again costs nothing, so a clock can
+call it from a timer every second.
+
+- Up to 3 items per plugin.
+- Items stand in a row, sorted by plugin and then by `id`. They stop before Discord's
+  title in the middle, so in a small window, or with many plugins, the last ones aren't
+  shown until there's room.
+- They go away on their own when the plugin stops.
+
+#### `remove-item(id: u32)`
+
+Removes it. Nothing happens if there's no such item.
+
+#### Clicks
+
+A click on an item with `button: true` arrives in `on-event` as
+[`cinder.top-bar-click`](#cindertop-bar-click), only in the plugin that owns it.
+
+### The `web` interface
+
+`cinder:plugin/web@0.1.0`. Web requests, and opening pages in the user's browser. In
+Rust: `use cinder::plugin::web;`.
+
+Every site has to be listed in `plugin.json` and allowed by the user on the plugin's
+page. See [section 9](#9-permissions).
+
+```json
+"permissions": ["web:api.example.com"]
+```
+
+Added after Cinder 0.0.8: a plugin that uses it won't load in older versions.
+
+#### `send(id: u32, request: request) -> result<_, string>`
+
+Sends a request and returns right away. The answer comes later as the event
+[`cinder.web-response`](#cinderweb-response) with the same `id`. The ids are yours.
+
+```rust
+use cinder::plugin::web::{self, Request};
+
+web::send(1, &Request {
+    method: "POST".into(),
+    url: "https://api.example.com/v1/items".into(),
+    headers: vec![("Content-Type".into(), "application/json".into())],
+    body: Some(r#"{"name":"test"}"#.into()),
+})?;
+```
+
+`Err` means it was never sent: the address or a header isn't allowed, the permission is
+missing, or there were too many. Everything that goes wrong later is in the event.
+
+| Rule | |
+|---|---|
+| Address | `https://` only, on the normal port. Anything unusual has to be %-encoded. |
+| Methods | `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`. |
+| Headers | 8 KiB together. `Host`, `Cookie`, `User-Agent`, `Content-Length`, `Proxy-*`, `Sec-*` and a few more can't be set. |
+| Body | Text, up to 256 KiB. None with `GET` and `HEAD`. |
+| Answer | Text, up to 1 MiB. Bytes that aren't UTF-8 are replaced. |
+| How many | 4 at once, 60 a minute. |
+| Time | 60 seconds. |
+| Redirects | Not followed. You get the 3xx status and `location`, and can send another request if that site is allowed too. |
+| Cookies | Never kept or sent. |
+
+The user's Windows proxy settings are used. Cinder doesn't log the address, the headers
+or the body; don't log them yourself if there's a key in them.
+
+If your plugin needs an API key, ask for it as an [option](#plugin-options-settings).
+Options are part of the user's [share code](#17-sharing-your-plugin), so tell them not to
+share one while the key is in it. **Never** ask for a Discord token.
+
+#### `open-link(url: string) -> result<_, string>`
+
+Opens a page in the user's browser. It needs the same permission as a request to that
+site, because an address can carry data too. Up to 3 a minute.
+
 ---
 
 ## 8. Events
@@ -644,7 +810,7 @@ Events are how Cinder tells plugins that something happened.
 List the event names in `plugin.json`:
 
 ```json
-"events": ["cinder.theme-changed"]
+"events": ["cinder.theme-changed", "cinder.voice-joined"]
 ```
 
 `"*"` subscribes to every event, including ones added in later Cinder versions. Only
@@ -706,6 +872,85 @@ changed option:
 
 `value` is what `setting-get` returns from now on.
 
+#### `cinder.voice-joined`
+
+The user joined a voice channel or a call.
+
+```json
+{ "since": 1797829200000, "muted": false, "deafened": false }
+```
+
+`since` is when it started, in milliseconds since 1970-01-01 UTC, so
+`host::now_ms() - since` is how long it's been. The event doesn't say which channel,
+server or person it is, and there are no events for other people.
+
+- If the user is already in a call when your plugin starts, the event comes right after
+  `start`. The exception is the first time a plugin with voice events is switched on
+  while a call is already going on: Cinder hasn't seen that call begin, so the first
+  event is for the next one.
+- Moving to another channel is a `cinder.voice-left` followed by a
+  `cinder.voice-joined`.
+- If Cinder can't find Discord's voice events in this Discord build, a plugin that lists
+  one of the voice events isn't started, and its page says why. With `"*"` it
+  starts, and just doesn't get them.
+
+Added after Cinder 0.0.8.
+
+#### `cinder.voice-changed`
+
+The user was muted or deafened, or that ended, while in a call. By themselves or by a
+moderator, the event doesn't say which.
+
+```json
+{ "muted": true, "deafened": false }
+```
+
+Added after Cinder 0.0.8.
+
+#### `cinder.voice-left`
+
+The user left the call that the last `cinder.voice-joined` was about.
+
+```json
+{ "seconds": 1834 }
+```
+
+After a lost connection, Cinder waits about 30 seconds for Discord to rejoin the same
+channel before it sends this. It isn't sent when Discord closes.
+
+Added after Cinder 0.0.8.
+
+#### `cinder.top-bar-click`
+
+The user clicked one of the plugin's [top bar buttons](#the-top-bar-interface). Sent
+only to the plugin that owns it, whether or not it's listed under `"events"`.
+
+```json
+{ "id": 1 }
+```
+
+Added after Cinder 0.0.8.
+
+#### `cinder.web-response`
+
+The answer to a [`web.send`](#the-web-interface). Sent only to the plugin that asked,
+whether or not it's listed under `"events"`. If the plugin was restarted in between, it
+doesn't come.
+
+```json
+{ "id": 1, "status": 200, "type": "application/json", "location": null, "body": "{\"ok\":true}" }
+```
+
+`body` is the text as it came, so JSON has to be parsed once more. A 404 or 500 is an
+answer too: check `status`. `type` and `location` are `null` if the site didn't send
+them. If there was no answer at all, there's only an `error`:
+
+```json
+{ "id": 1, "error": "the site couldn't be found (no internet?)" }
+```
+
+Added after Cinder 0.0.8.
+
 More events will be added in later versions. Existing ones keep their names and
 fields, though new fields may be added.
 
@@ -730,11 +975,34 @@ A permission counts only when it's **both** listed in `plugin.json` and granted 
 the user. Granting or revoking one restarts the plugin, so `start` always sees the
 current state.
 
-**API 0.1 defines no permissions yet.** Every function in this document works without
-one. The mechanism is in place for features that will need consent (such as reading
-messages or sending them, if those are ever added). Asking for a permission that
-doesn't exist does nothing harmful: the user can grant it, and `has-permission`
-reports it, but it unlocks nothing.
+### The permissions there are
+
+| Permission | Switch on the page | Unlocks |
+|---|---|---|
+| `web:<site>`, for example `web:api.example.com` | "Connect to api.example.com" | [`web.send`](#the-web-interface) and `web.open-link` for that site |
+| `clipboard` | "Copy text" | [`copy-text`](#copy-texttext-string---result_-string) |
+
+Everything else in this document works without one.
+
+- Each site is a permission of its own, for that exact name: `web:example.com` doesn't
+  cover `www.example.com` or `api.example.com`. There are no wildcards. If an update of
+  your plugin needs another site, the user is asked for that one.
+- These can't be listed: IP addresses, names on the local network (`localhost`,
+  `*.local`, `*.lan`, …) and Discord's own addresses (`discord.com`, `discordapp.com`,
+  `discord.gg`, …). A `plugin.json` with one of them is shown with the problem and
+  isn't started.
+- A permission Cinder doesn't know does nothing harmful: the user can grant it, and
+  `has-permission` reports it, but it unlocks nothing.
+- Ask for as little as you can, and say in the description what you do with it.
+
+If your plugin can't do anything without its permission, say so in `start`. Granting it
+starts the plugin again:
+
+```rust
+if !host::has_permission("web:api.example.com") {
+    return Err("switch on \"Connect to api.example.com\" under Permissions".into());
+}
+```
 
 ---
 
@@ -747,6 +1015,11 @@ reports it, but it unlocks nothing.
 | `on-event`, `on-timer` | 250 ms per call |
 | `stop` | 1 s |
 | Timers | 32 per plugin, minimum delay 50 ms |
+| Notifications | 5 a minute, title 80 characters, text 300 characters |
+| Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
+| Web requests | 4 at once, 60 a minute, 60 s each, 256 KiB sent, 1 MiB received |
+| Links | 3 a minute |
+| Copied text | 64 KiB |
 | Storage | key 256 B, value 64 KiB, total 1 MiB |
 | Log | 120 lines/minute, 2000 bytes/line |
 | stdout/stderr | 64 KiB buffered per call, written to the log line by line |
@@ -1001,6 +1274,13 @@ cargo build --release --target wasm32-wasip2
 Then copy `plugin.json`, and `target/wasm32-wasip2/release/ghost_hour.wasm` as
 `plugin.wasm`, into `%LocalAppData%\Cinder\plugins\ghost-hour\`, and switch it on.
 
+### A second example: Discord Status
+
+[`docs/examples/discord-status`](examples/discord-status) shows in the top bar whether
+Discord has an outage. It's short, and uses the newer parts together: a permission, a web
+request on a timer, a top bar button that opens a page, a notification, an option and
+storage.
+
 ---
 
 ## 13. Other languages
@@ -1057,7 +1337,7 @@ have component toolchains. Any of them that can build a `wasip2` component for
 
 - `"api": "0.1"` in `plugin.json` means WIT package `cinder:plugin@0.1.0`. A plugin
   that says another version isn't started, and its page says why.
-- Within 0.1, Cinder only **adds** things: new functions in the `discord` interface,
+- Within 0.1, Cinder only **adds** things: new functions, new interfaces such as `top-bar`,
   new events. Nothing that exists is removed or changed. Plugins built against an
   older copy of the 0.1 WIT keep working.
 - A plugin built against a **newer** 0.1 WIT that uses a function this Cinder doesn't
@@ -1090,6 +1370,12 @@ What the Plugins page or the log says, and what to do.
 | `failed in timer <id>: …` | `on_timer` trapped or was too slow. | Check the log line before it for a panic message. |
 | `can't … in this version of Discord: …` | A `discord` function can't find its code in this Discord build. | Not your bug. Cinder needs an update for that Discord version. |
 | `a plugin can have up to 32 timers` | 33rd timer id. | Reuse ids or clear old timers. |
+| `a plugin can show up to 5 notifications a minute` | Too many `notify` calls. | Put several things in one notification, or wait. |
+| `this needs the permission "…"` | Not in `plugin.json`, or not allowed yet. | List it, then switch it on on the plugin's page. |
+| `permission "web:…" in plugin.json: …` | Not a public site by its full name, or one of Discord's. | See [section 9](#9-permissions). |
+| `a plugin can have up to 4 requests going at once` | Too many at the same time. | Send the next one when an answer comes. |
+| `a plugin can have up to 3 top bar items` | 4th top bar id. | Reuse ids or remove one. |
+| `"…" isn't a #rrggbb colour` | Bad `color` in a top bar item. | Use `#` and six hex digits. |
 | `keys can be up to 256 bytes` / `values can be up to 64 KiB` / `a plugin can store up to 1 MiB` | Storage limit. | Store less. |
 
 ---
@@ -1100,12 +1386,15 @@ API 0.1 is deliberately small. These aren't possible today:
 
 - **Reading or sending messages, or slash commands.** Plugins never see message
   contents, and can't send messages or add commands to the message box.
-- **Their own UI.** No buttons or windows of their own. A plugin's page shows its
+- **Their own UI**, apart from short text and buttons in the [top
+  bar](#the-top-bar-interface) and Windows notifications. A plugin's page shows its
   `plugin.json` details, its permissions, its [options](#plugin-options-settings), and
   the built-in controls of the Discord changes it has on.
-- **Network access.** No HTTP, no sockets.
+- **Open network access.** Only https requests to sites the user allowed. No sockets, no
+  WebSockets, nothing on the local network.
 - **Files.** Storage is the only way to keep data.
-- **Calling Discord's API** or reading Discord's data (servers, channels, users).
+- **Calling Discord's API** or reading Discord's data (servers, channels, users). The
+  voice events only say when the user joins, leaves, or is muted.
 - **Talking to other plugins.**
 
 Some of these are planned. Anything that touches messages or personal data will need
@@ -1171,6 +1460,63 @@ interface host {
     /// an id plugin.json doesn't list. a change arrives as the event
     /// "cinder.settings-changed" with {"id": ..., "value": ...}, listed in "events" or not
     setting-get: func(id: string) -> option<string>;
+
+    /// a windows notification with the plugin's name under it. a click just closes it
+    /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
+    notify: func(title: string, text: string) -> result<_, string>;
+
+    /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
+    /// there's no way to read what's on it
+    copy-text: func(text: string) -> result<_, string>;
+}
+
+/// https requests and links, to the sites listed under "permissions" in plugin.json as
+/// "web:api.example.com". each one gets allowed on its own in settings, and covers that
+/// exact name only. no discord addresses, no ip addresses, nothing on the local network
+interface web {
+    record request {
+        /// GET, HEAD, POST, PUT, PATCH or DELETE
+        method: string,
+        /// https://...
+        url: string,
+        /// up to 8 KiB. host, cookie, user-agent and the like can't be set
+        headers: list<tuple<string, string>>,
+        /// up to 256 KiB
+        body: option<string>,
+    }
+
+    /// returns right away, the answer is the event "cinder.web-response" (listed in
+    /// "events" or not) with the same id: {"id", "status", "type", "location", "body"}, or
+    /// {"id", "error"} if there was none. up to 1 MiB. redirects aren't followed.
+    /// 4 at once, 60 a minute
+    send: func(id: u32, request: request) -> result<_, string>;
+
+    /// opens the user's browser, 3 a minute
+    open-link: func(url: string) -> result<_, string>;
+}
+
+/// text and buttons in discord's top bar, right of its back/forward buttons. cinder draws
+/// them. they go away when the plugin stops, and ones that don't fit aren't shown
+interface top-bar {
+    record item {
+        /// up to 40 characters
+        text: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// "#rrggbb" = a pill in that colour, none = plain grey text
+        color: option<string>,
+        /// true = can be clicked: the event "cinder.top-bar-click" with {"id": ...}, listed
+        /// in "events" or not
+        button: bool,
+    }
+
+    /// fails if this discord build's top bar can't be found. set-item checks too, this one
+    /// is for finding out in start
+    check: func() -> result<_, string>;
+
+    /// adds an item, or changes the one with this id. up to 3 per plugin
+    set-item: func(id: u32, item: item) -> result<_, string>;
+    remove-item: func(id: u32);
 }
 
 /// changing what discord does. each change ends when the plugin stops (switched off,
@@ -1213,17 +1559,26 @@ interface discord {
 
     /// true = how long the user has been in the voice channel, in the top bar while in one
     /// fails if discord's voice events can't be found
+    /// (older than top-bar and the voice events, plugins/call-timer shows how to make it
+    /// with those)
     call-timer: func(show: bool) -> result<_, string>;
 }
 
 world plugin {
     import host;
     import discord;
+    import top-bar;
+    import web;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
 
     /// something listed under "events" in plugin.json happened, `data` is json
+    /// - cinder.theme-changed {"theme": ...}
+    /// - cinder.voice-joined {"since": ms since the unix epoch, "muted", "deafened"}, also
+    ///   right after start if the user is in a voice channel already
+    /// - cinder.voice-changed {"muted", "deafened"}
+    /// - cinder.voice-left {"seconds": how long it was}
     export on-event: func(name: string, data: string);
 
     export on-timer: func(id: u32);

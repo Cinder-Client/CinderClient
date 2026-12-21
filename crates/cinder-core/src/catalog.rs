@@ -326,6 +326,29 @@ pub fn delete_theme(dir: &Path, stem: &str) -> io::Result<()> {
 /// plugin api version (cinder:plugin@0.1.0)
 pub const PLUGIN_API: &str = "0.1";
 
+/// permission to put text on the clipboard
+pub const CLIPBOARD: &str = "clipboard";
+
+/// what a permission's switch says
+pub fn permission_text(p: &str) -> (String, &'static str) {
+    if let Some(host) = p.strip_prefix(crate::web::PERMISSION) {
+        return (
+            format!("Connect to {host}"),
+            "Send things to this site, get things from it, and open its pages in your browser.",
+        );
+    }
+    if p == CLIPBOARD {
+        return (
+            "Copy text".into(),
+            "Put text on your clipboard. It can't read what's on it.",
+        );
+    }
+    (
+        p.into(),
+        "This version of Cinder doesn't know this one, so it does nothing.",
+    )
+}
+
 #[derive(Debug, Clone)]
 pub struct PluginEntry {
     pub id: String,
@@ -424,6 +447,16 @@ pub fn read_plugin(id: &str, folder: &Path) -> PluginEntry {
     entry.description = m.description;
     entry.permissions = m.permissions;
     entry.events = m.events;
+    for p in &entry.permissions {
+        let Some(host) = p.strip_prefix(crate::web::PERMISSION) else {
+            continue;
+        };
+        if let Err(e) = crate::web::check_host(host) {
+            entry
+                .problems
+                .push(format!("permission \"{p}\" in plugin.json: {e}"));
+        }
+    }
     if let Some(v) = &m.settings {
         match crate::plugin_settings::parse(v) {
             Ok(specs) => entry.settings = specs,
@@ -475,6 +508,24 @@ fn files_with_ext(dir: &Path, ext: &str) -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+
+    #[test]
+    fn web_permissions_have_to_name_a_public_site() {
+        let d = TempDir::new("web-permissions");
+        std::fs::write(d.path().join("plugin.wasm"), b"x").unwrap();
+        let problems = |p: &str| {
+            let json = format!(r#"{{"api":"0.1","permissions":["{p}"]}}"#);
+            std::fs::write(d.path().join("plugin.json"), json).unwrap();
+            read_plugin("x", d.path()).problems
+        };
+        for ok in ["web:api.example.com", "clipboard", "example:thing"] {
+            assert!(problems(ok).is_empty(), "{ok}");
+        }
+        for bad in ["web:", "web:*.example.com", "web:192.168.0.1", "web:discord.com"] {
+            assert_eq!(problems(bad).len(), 1, "{bad}");
+        }
+        assert_eq!(permission_text("web:a.com").0, "Connect to a.com");
+    }
 
     #[test]
     fn colors_accept_phoenix_formats_only() {

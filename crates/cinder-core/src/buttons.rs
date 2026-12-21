@@ -1,4 +1,4 @@
-//! what cinder draws in discord's window: read all and the call timer in the top bar, the
+//! what cinder draws in discord's window: read all and plugins' items in the top bar, the
 //! file-name toggle next to the composer buttons, the spotify player above the user panel
 //!
 //! each is a small layered window owned by discord's (stays right above it, minimises
@@ -6,6 +6,7 @@
 //! anchors and dock say where they go, this thread moves them every few ms
 
 use crate::spotify::{Command, Repeat, Track};
+use crate::top_bar::{self, Item};
 use crate::{anchors, dock};
 use std::cell::{Cell, RefCell};
 use std::sync::OnceLock;
@@ -25,12 +26,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetForegroundWindow, IsIconic, IsWindow, IsWindowVisible, LoadCursorW,
-    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW, SetCursor, ShowWindow,
-    TranslateMessage, UpdateLayeredWindow, HTTRANSPARENT, IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG,
-    PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_CAPTURECHANGED,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_SETCURSOR,
-    WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    GetForegroundWindow, GetWindowLongPtrW, IsIconic, IsWindow, IsWindowVisible, LoadCursorW,
+    MsgWaitForMultipleObjects, PeekMessageW, RegisterClassExW, SetCursor, SetWindowLongPtrW,
+    ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_EXSTYLE, HTTRANSPARENT, IDC_ARROW,
+    IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, QS_ALLINPUT, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
+    WM_CAPTURECHANGED, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST,
+    WM_SETCURSOR, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 const WM_MOUSELEAVE: u32 = 0x02a3;
@@ -493,11 +495,13 @@ fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
 const READ_ALL: usize = 0;
 const TOGGLE: usize = 1;
 const PLAYER: usize = 2;
-const TIMER: usize = 3;
-const TIP: usize = 4;
-const WINDOW_COUNT: usize = 5;
-/// the first ones take the mouse, the others let it through to discord
-const CLICKABLE: usize = 3;
+/// the first of the top bar items
+const ITEM: usize = 3;
+const ITEMS: usize = 8;
+const TIP: usize = ITEM + ITEMS;
+const WINDOW_COUNT: usize = TIP + 1;
+/// the first ones can take the mouse, the tip lets it through to discord
+const CLICKABLE: usize = TIP;
 
 /// redrawn only when this changes
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -509,6 +513,8 @@ struct Look {
     pressed: bool,
     state: u8,
     text: String,
+    /// a top bar item's colour
+    tint: Option<Rgba>,
     player: Option<player::Look>,
 }
 
@@ -522,6 +528,9 @@ thread_local! {
     static PRESSED: Cell<[bool; CLICKABLE]> =
         const { Cell::new([false; CLICKABLE]) };
     static HOVER_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// what the item windows show, none = not in use
+    static SLOTS: RefCell<[Option<(top_bar::Key, Item)>; ITEMS]> =
+        const { RefCell::new([const { None }; ITEMS]) };
     static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([const { None }; WINDOW_COUNT]) };
 }
 
@@ -549,7 +558,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         (WM_MOUSEACTIVATE, _) => MA_NOACTIVATE as LRESULT,
         (WM_NCHITTEST, Some(k)) if k >= CLICKABLE => HTTRANSPARENT as LRESULT,
         (WM_SETCURSOR, Some(k)) if k < CLICKABLE => {
-            let hand = k != PLAYER || player::hovered().is_some();
+            let hand = match k {
+                PLAYER => player::hovered().is_some(),
+                READ_ALL | TOGGLE => true,
+                _ => slot(k).is_some_and(|(_, i)| i.button),
+            };
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
             SetCursor(LoadCursorW(std::ptr::null_mut(), cursor));
             1
@@ -633,8 +646,19 @@ fn clicked(k: usize) {
     match k {
         READ_ALL => crate::read_all::request(),
         TOGGLE => crate::uploads::set_paused(!crate::uploads::paused()),
-        _ => {}
+        PLAYER => {}
+        _ => {
+            if let Some((key, _)) = slot(k) {
+                top_bar::clicked(&key);
+            }
+        }
     }
+}
+
+/// the item window `k` shows
+fn slot(k: usize) -> Option<(top_bar::Key, Item)> {
+    let i = k.checked_sub(ITEM).filter(|i| *i < ITEMS)?;
+    SLOTS.with(|s| s.borrow()[i].clone())
 }
 
 const CLASS: &str = "CinderButton";
@@ -815,43 +839,180 @@ fn draw_tip(l: &Look) -> Canvas {
     c
 }
 
-/// time in the call, green like discord's "Voice Connected"
-fn draw_timer(l: &Look) -> Canvas {
+/// lighter so it reads on the dark bar, dark colours more so
+fn ink(c: Rgba) -> Rgba {
+    let mix = |v: u8, by: f32| (v as f32 + (255.0 - v as f32) * by).round() as u8;
+    let mut by = 0.14;
+    loop {
+        let l = Rgba(mix(c.0, by), mix(c.1, by), mix(c.2, by), 255);
+        let bright = 0.299 * l.0 as f32 + 0.587 * l.1 as f32 + 0.114 * l.2 as f32;
+        if bright >= 125.0 || by >= 1.0 {
+            return l;
+        }
+        by += 0.05;
+    }
+}
+
+/// a plugin's text: a pill with a dot in its colour, or grey like discord's own
+fn draw_item(l: &Look) -> Canvas {
     let mut c = Canvas::new(l.w, l.h);
     let s = f32::from_bits(l.scale_bits);
     let (w, h) = (l.w as f32, l.h as f32);
-    let Rgba(r, g, b, _) = GREEN;
-    c.round_rect([0.0, 0.0, w, h], h / 2.0, Rgba(r, g, b, 38));
-    let d = 6.0 * s;
-    c.round_rect([8.0 * s, (h - d) / 2.0, d, d], d / 2.0, GREEN);
-    let left = (18.0 * s).round() as i32;
-    let size = (12.0 * s).round() as i32;
-    let ink = hex(0x3ec46d);
+    let button = l.state == 1;
+    let (hover, pressed) = (button && l.hover, button && l.pressed);
+    let (left, colour) = match l.tint {
+        Some(t) => {
+            let a = match (hover, pressed) {
+                (_, true) => 90,
+                (true, _) => 64,
+                _ => 38,
+            };
+            c.round_rect([0.0, 0.0, w, h], h / 2.0, Rgba(t.0, t.1, t.2, a));
+            let d = 6.0 * s;
+            c.round_rect([8.0 * s, (h - d) / 2.0, d, d], d / 2.0, t);
+            (PILL_LEFT, ink(t))
+        }
+        None => {
+            let back = match (hover, pressed) {
+                (_, true) => Rgba(255, 255, 255, 36),
+                (true, _) => HOVER,
+                _ => CLEAR,
+            };
+            c.round_rect([0.0, 0.0, w, h], 4.0 * s, back);
+            (PLAIN_SIDE, if hover { TEXT } else { ICON })
+        }
+    };
+    let left = (left * s).round() as i32;
+    let right = (if l.tint.is_some() {
+        PILL_RIGHT
+    } else {
+        PLAIN_SIDE
+    } * s)
+        .round() as i32;
     c.text_in(
         &l.text,
         UI_FONT,
-        size,
+        (12.0 * s).round() as i32,
         600,
-        [left, 0, l.w - left, l.h],
+        [left, 0, l.w - left - right, l.h],
         LINE,
-        ink,
+        colour,
     );
     c
 }
 
-/// right of read all, or in its place while that's off
-fn timer_place(read_all: [i32; 4], read_all_on: bool, text: &str, s: f32) -> [i32; 4] {
-    let size = (12.0 * s).round() as i32;
-    // every digit is as wide as a 0, the 1px is for rounding
-    let w = text_width(text, UI_FONT, size, 600) + (27.0 * s).round() as i32 + 1;
+const PILL_LEFT: f32 = 18.0;
+const PILL_RIGHT: f32 = 9.0;
+const PLAIN_SIDE: f32 = 8.0;
+const ITEM_WIDEST: f32 = 220.0;
+
+/// every digit is as wide as a 0 so a clock doesn't wobble. 2px for rounding
+fn item_width(item: &Item, s: f32) -> i32 {
+    let sides = if item.color.is_some() {
+        PILL_LEFT + PILL_RIGHT
+    } else {
+        2.0 * PLAIN_SIDE
+    };
+    let text = text_width(&item.text, UI_FONT, (12.0 * s).round() as i32, 600);
+    (text + (sides * s).round() as i32 + 2).min((ITEM_WIDEST * s).round() as i32)
+}
+
+/// a row right of read all, or starting in its place while that's off. stops at the first
+/// one that would end past `limit`
+fn item_places(
+    read_all: [i32; 4],
+    read_all_on: bool,
+    widths: &[i32],
+    s: f32,
+    limit: i32,
+) -> Vec<[i32; 4]> {
+    let gap = (8.0 * s).round() as i32;
     let h = (20.0 * s).round() as i32;
-    let x = read_all[0]
-        + if read_all_on {
-            read_all[2] + (8.0 * s).round() as i32
-        } else {
-            0
+    let y = read_all[1] + (read_all[3] - h) / 2;
+    let mut x = read_all[0] + if read_all_on { read_all[2] + gap } else { 0 };
+    let mut out = Vec::new();
+    for &w in widths {
+        if x + w > limit {
+            break;
+        }
+        out.push([x, y, w, h]);
+        x += w + gap;
+    }
+    out
+}
+
+/// discord's title is in the middle of the bar, the items stay left of it
+fn item_limit(window: i32, s: f32) -> i32 {
+    window / 2 - (120.0 * s).round() as i32
+}
+
+/// lets the mouse through to discord, or not
+fn let_through(hwnd: HWND, through: bool) {
+    unsafe {
+        let was = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let bit = WS_EX_TRANSPARENT as isize;
+        let now = if through { was | bit } else { was & !bit };
+        if now != was {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, now);
+        }
+    }
+}
+
+/// the old call-timer() switch, drawn like a plugin's item
+fn call_timer() -> Option<(top_bar::Key, Item)> {
+    let text = crate::voice::clock(crate::voice::elapsed()?);
+    let item = Item {
+        text,
+        color: Some([GREEN.0, GREEN.1, GREEN.2]),
+        ..Item::default()
+    };
+    Some(((String::new(), 0), item))
+}
+
+fn tick_items(origin: POINT, client: &RECT, places: &anchors::Places, read_all_on: bool) {
+    let s = places.scale.max(1.0);
+    let items: Vec<(top_bar::Key, Item)> =
+        call_timer().into_iter().chain(top_bar::items()).collect();
+    let at = match places.read_all {
+        Some(r) if r[1] >= 0 && r[1] + r[3] <= client.bottom => {
+            let widths: Vec<i32> = items.iter().map(|(_, i)| item_width(i, s)).collect();
+            item_places(r, read_all_on, &widths, s, item_limit(client.right, s))
+        }
+        _ => Vec::new(),
+    };
+    let mut row = items.into_iter().zip(at);
+    for i in 0..ITEMS {
+        let k = ITEM + i;
+        let Some(((key, item), r)) = row.next() else {
+            SLOTS.with(|s| s.borrow_mut()[i] = None);
+            hide(k);
+            continue;
         };
-    [x, read_all[1] + (read_all[3] - h) / 2, w, h]
+        let takes_mouse = item.button || item.tooltip.is_some();
+        // another item moved in here: a press on the old one isn't a click on this one
+        let same = slot(k).is_some_and(|(was, _)| was == key);
+        if !same || !takes_mouse {
+            set_flag(&HOVERED, k, false);
+            set_flag(&PRESSED, k, false);
+        }
+        let hwnd = WINDOWS.with(|w| w.get()[k]);
+        if !hwnd.is_null() {
+            let_through(hwnd, !takes_mouse);
+        }
+        let look = Look {
+            w: r[2],
+            h: r[3],
+            scale_bits: s.to_bits(),
+            hover: flag(&HOVERED, k),
+            pressed: flag(&PRESSED, k),
+            state: item.button as u8,
+            text: item.text.clone(),
+            tint: item.color.map(|[r, g, b]| Rgba(r, g, b, 255)),
+            ..Look::default()
+        };
+        SLOTS.with(|s| s.borrow_mut()[i] = Some((key, item)));
+        show(k, look, [origin.x + r[0], origin.y + r[1]], draw_item);
+    }
 }
 
 /// the player and the room for it. nothing of either without a song
@@ -926,8 +1087,8 @@ fn tick() {
     let read_all_on = crate::read_all::showing();
     let toggle_on = crate::uploads::active();
     let player_on = crate::spotify::showing();
-    let call = crate::voice::elapsed().map(crate::voice::clock);
-    let any = read_all_on || toggle_on || player_on || crate::voice::showing();
+    let items_on = top_bar::in_use() || crate::voice::showing();
+    let any = read_all_on || toggle_on || player_on || items_on;
     anchors::set_active(any);
     if !player_on {
         dock::set_player(None, 0.0);
@@ -1022,23 +1183,7 @@ fn tick() {
         None => hide(TOGGLE),
     }
 
-    let timer = call.zip(places.read_all).and_then(|(text, r)| {
-        let at = timer_place(r, read_all_on, &text, places.scale.max(1.0));
-        fits(&at).then_some((text, at))
-    });
-    match timer {
-        Some((text, r)) => {
-            let look = Look {
-                w: r[2],
-                h: r[3],
-                scale_bits,
-                text,
-                ..Look::default()
-            };
-            show(TIMER, look, [origin.x + r[0], origin.y + r[1]], draw_timer);
-        }
-        None => hide(TIMER),
-    }
+    tick_items(origin, &client, &places, read_all_on);
 
     if player_on {
         watch_clicks(discord, origin);
@@ -1053,10 +1198,13 @@ fn tick() {
     match (hovered, since) {
         (Some(k), Some(t))
             if t.elapsed() >= TIP_AFTER
-                && (k != PLAYER || (player::tip().is_some() && !flag(&PRESSED, k))) =>
+                && (k != PLAYER || (player::tip().is_some() && !flag(&PRESSED, k)))
+                && (k < ITEM || slot(k).is_some_and(|(_, i)| i.tooltip.is_some())) =>
         {
             let zone = player::tip().filter(|_| k == PLAYER);
+            let item = slot(k).and_then(|(_, i)| i.tooltip).unwrap_or_default();
             let text = match k {
+                ITEM.. => item.as_str(),
                 PLAYER => zone.map_or("", |z| z.0),
                 READ_ALL => match crate::read_all::progress() {
                     (crate::read_all::Progress::Failed, ago) if ago < 2_500 => {
@@ -1080,7 +1228,7 @@ fn tick() {
                     (at[0] + r[0] + (r[2] - w) / 2).max(origin.x + gap),
                     at[1] + r[1] - h - gap / 2,
                 ]
-            } else if k == READ_ALL {
+            } else if k == READ_ALL || k >= ITEM {
                 // under it, kept inside the window
                 [
                     (at[0] + look_k.w / 2 - w / 2).max(origin.x + gap),
@@ -1151,15 +1299,84 @@ mod player;
 mod tests {
     use super::*;
 
+    fn item(text: &str, color: Option<[u8; 3]>, button: bool) -> Item {
+        Item {
+            text: text.into(),
+            tooltip: None,
+            color,
+            button,
+        }
+    }
+
     #[test]
-    fn the_timer_sits_next_to_read_all() {
+    fn items_go_in_a_row_next_to_read_all() {
         let bell = [76, 4, 24, 24];
-        let on = timer_place(bell, true, "12:34", 1.0);
-        assert_eq!((on[0], on[1], on[3]), (108, 6, 20));
-        let off = timer_place(bell, false, "12:34", 1.0);
-        assert_eq!(off[0], 76);
-        // doesn't wobble while it counts
-        assert_eq!(timer_place(bell, true, "11:11", 1.0), on);
+        let on = item_places(bell, true, &[60, 40, 300], 1.0, 400);
+        assert_eq!(
+            on,
+            [[108, 6, 60, 20], [176, 6, 40, 20]],
+            "no room for the 3rd"
+        );
+        let off = item_places(bell, false, &[60], 1.0, 400);
+        assert_eq!(off[0][0], 76);
+        // small windows leave room for discord's title
+        assert!(item_limit(940, 1.0) <= 350);
+        assert!(item_places(bell, true, &[60], 1.0, 100).is_empty());
+    }
+
+    #[test]
+    fn a_clock_keeps_its_width_and_long_text_has_a_limit() {
+        let green = Some([0x23, 0xa5, 0x5a]);
+        let w = |t: &str| item_width(&item(t, green, false), 1.0);
+        assert_eq!(w("12:34"), w("11:11"));
+        assert_eq!(w(&"W".repeat(40)), ITEM_WIDEST as i32);
+    }
+
+    #[test]
+    fn dark_colours_still_read() {
+        for c in [0x000000, 0x0000ff, 0x23a55a, 0xffffff] {
+            let Rgba(r, g, b, _) = ink(hex(c));
+            assert!(r as u32 + g as u32 * 2 + b as u32 >= 440, "{c:06x}");
+        }
+    }
+
+    /// writes top bar items at 100% and 150% to CINDER_ITEMS_PREVIEW (bmp)
+    #[test]
+    #[ignore = "writes a picture; set CINDER_ITEMS_PREVIEW"]
+    fn items_preview() {
+        let Some(out) = std::env::var_os("CINDER_ITEMS_PREVIEW") else {
+            return;
+        };
+        let mut columns = Vec::new();
+        for s in [1.0_f32, 1.5] {
+            for (i, hover) in [
+                (item("1:02:33", Some([0x23, 0xa5, 0x5a]), false), false),
+                (item("Water break", Some([0x58, 0x65, 0xf2]), true), false),
+                (item("Water break", Some([0x58, 0x65, 0xf2]), true), true),
+                (item("Notes", None, true), false),
+                (item("Notes", None, true), true),
+                (
+                    item(&"Very long text ".repeat(3), Some([0x40, 0, 0]), false),
+                    false,
+                ),
+            ] {
+                let look = Look {
+                    w: item_width(&i, s),
+                    h: (20.0 * s).round() as i32,
+                    scale_bits: s.to_bits(),
+                    hover,
+                    state: i.button as u8,
+                    text: i.text,
+                    tint: i.color.map(|[r, g, b]| Rgba(r, g, b, 255)),
+                    ..Look::default()
+                };
+                let mut bar = Canvas::new(look.w, look.h);
+                bar.round_rect([0.0, 0.0, look.w as f32, look.h as f32], 0.0, hex(0x1e1f22));
+                bar.over(&draw_item(&look), 0, 1.0, 0..look.h);
+                columns.push(bar);
+            }
+        }
+        write_bmp(&columns, 2, out);
     }
 
     #[test]

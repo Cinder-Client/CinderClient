@@ -1,4 +1,4 @@
-//! call timer: how long i've been in the voice channel, for the top bar
+//! when i join and leave voice channels, for plugins, and the call timer in the top bar
 //!
 //! VOICE_STATE_UPDATE comes for everyone in a server, mine is the one with this
 //! client's session id (another device of mine has its own). the id is in READY, but
@@ -31,6 +31,9 @@ struct State {
     session: String,
     guild: Option<String>,
     channel: Option<String>,
+    /// by me or by the server
+    muted: bool,
+    deafened: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +41,36 @@ struct In {
     guild: Option<String>,
     channel: String,
     since: Instant,
+    /// the same in ms since the unix epoch, also tells calls apart
+    since_ms: u64,
+    muted: bool,
+    deafened: bool,
+}
+
+/// for plugins. no ids of channels, servers or people
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum News {
+    Joined {
+        since_ms: u64,
+        muted: bool,
+        deafened: bool,
+    },
+    Changed {
+        since_ms: u64,
+        muted: bool,
+        deafened: bool,
+    },
+    Left {
+        since_ms: u64,
+        seconds: u64,
+    },
+}
+
+fn epoch_ms(at: Instant) -> u64 {
+    std::time::SystemTime::now()
+        .checked_sub(at.elapsed())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 #[derive(Debug)]
@@ -50,6 +83,8 @@ struct Call {
     recent: Vec<(State, Instant)>,
     /// a server update that came before its voice state
     server: Option<(Option<String>, Instant)>,
+    /// the call plugins know about
+    told: Option<In>,
 }
 
 impl Call {
@@ -60,6 +95,31 @@ impl Call {
             rejoin_by: None,
             recent: Vec::new(),
             server: None,
+            told: None,
+        }
+    }
+
+    /// what changed since the last time. moving to another channel is a leave and a join
+    fn news(&mut self, at: Instant) -> Vec<News> {
+        self.since(at);
+        let before = std::mem::replace(&mut self.told, self.now.clone());
+        match (before, &self.now) {
+            (Some(b), Some(n)) if b.since == n.since && b.channel == n.channel => {
+                let same = (b.muted, b.deafened) == (n.muted, n.deafened);
+                let changed = News::Changed {
+                    since_ms: n.since_ms,
+                    muted: n.muted,
+                    deafened: n.deafened,
+                };
+                (!same).then_some(changed).into_iter().collect()
+            }
+            (before, now) => {
+                let left = before.map(|b| News::Left {
+                    since_ms: b.since_ms,
+                    seconds: at.saturating_duration_since(b.since).as_secs(),
+                });
+                left.into_iter().chain(now.as_ref().map(joined)).collect()
+            }
         }
     }
 
@@ -104,13 +164,17 @@ impl Call {
             return;
         };
         // mute, deafen, camera: the same channel again
-        if self.now.as_ref().is_some_and(|n| n.channel == channel) {
+        if let Some(n) = self.now.as_mut().filter(|n| n.channel == channel) {
+            (n.muted, n.deafened) = (s.muted, s.deafened);
             return;
         }
         self.now = Some(In {
             guild: s.guild,
             channel,
             since: at,
+            since_ms: epoch_ms(at),
+            muted: s.muted,
+            deafened: s.deafened,
         });
     }
 
@@ -148,11 +212,22 @@ fn id(v: &Value, key: &str) -> Option<String> {
     v.get(key)?.as_str().map(str::to_string)
 }
 
+fn joined(n: &In) -> News {
+    News::Joined {
+        since_ms: n.since_ms,
+        muted: n.muted,
+        deafened: n.deafened,
+    }
+}
+
 fn state_of(v: &Value, guild: Option<&String>) -> Option<State> {
+    let either = |a: &str, b: &str| [a, b].iter().any(|k| v.get(*k) == Some(&Value::Bool(true)));
     Some(State {
         session: id(v, "session_id")?,
         guild: id(v, "guild_id").or_else(|| guild.cloned()),
         channel: id(v, "channel_id"),
+        muted: either("self_mute", "mute"),
+        deafened: either("self_deaf", "deaf"),
     })
 }
 
@@ -201,6 +276,7 @@ pub(crate) fn on_state(json: &[u8]) {
         c.state(s, now);
     }
     tell(before, c.now.is_some());
+    send_news(&mut c);
 }
 
 /// discord's thread. nothing but guild_id leaves the event
@@ -214,6 +290,36 @@ pub(crate) fn on_server(json: &[u8]) {
         let before = c.now.is_some();
         c.server(s.guild_id, Instant::now());
         tell(before, c.now.is_some());
+        send_news(&mut c);
+    }
+}
+
+/// called with the lock held so they go out in order
+fn send_news(c: &mut Call) {
+    for n in c.news(Instant::now()) {
+        crate::plugins::emit_voice(n);
+    }
+}
+
+/// every few seconds: a reconnect that never rejoined ends the call too
+pub(crate) fn check() {
+    send_news(&mut call());
+}
+
+/// the call i'm in now, if it's known
+pub(crate) fn current() -> Option<News> {
+    call().now.as_ref().map(joined)
+}
+
+/// makes sure voice events get here
+pub(crate) fn listen() -> Result<(), String> {
+    let cant =
+        |e: String| format!("can't tell when you join calls in this version of Discord: {e}");
+    crate::message_log::install_hooks().map_err(cant)?;
+    if crate::message_log::voice_hooked() {
+        Ok(())
+    } else {
+        Err(cant("its voice events weren't found".into()))
     }
 }
 
@@ -249,11 +355,12 @@ pub(crate) fn showing() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// hooks go in before discord connects if the timer is on, so READY gets seen
+/// hooks go in before discord connects if a plugin needs them, so READY gets seen
 pub(crate) fn armed_at_startup() -> bool {
     crate::settings::Settings::load()
         .enabled_plugins
         .contains(PLUGIN)
+        || crate::plugins::any_wants_voice()
 }
 
 pub(crate) fn set_on(by: &str, on: bool) -> Result<(), String> {
@@ -284,6 +391,8 @@ mod tests {
             session: session.into(),
             guild: guild.map(Into::into),
             channel: channel.map(Into::into),
+            muted: false,
+            deafened: false,
         }
     }
 
@@ -361,9 +470,60 @@ mod tests {
     }
 
     #[test]
+    fn plugins_hear_joins_moves_and_leaves() {
+        let t = Instant::now();
+        let mut c = Call::new();
+        c.ready("me".into(), t);
+        assert!(c.news(t).is_empty());
+        c.state(st("me", Some("g"), Some("a")), t);
+        let joined = c.news(t);
+        let &[News::Joined {
+            since_ms: first,
+            muted: false,
+            deafened: false,
+        }] = joined.as_slice()
+        else {
+            panic!("{joined:?}");
+        };
+        assert!(first > 1_700_000_000_000);
+        // the camera isn't news, muting is
+        c.state(st("me", Some("g"), Some("a")), t + sec(4));
+        assert!(c.news(t + sec(4)).is_empty());
+        let mut muted = st("me", Some("g"), Some("a"));
+        muted.muted = true;
+        c.state(muted, t + sec(5));
+        assert_eq!(
+            c.news(t + sec(5)),
+            [News::Changed {
+                since_ms: first,
+                muted: true,
+                deafened: false
+            }]
+        );
+        c.state(st("me", Some("g"), Some("b")), t + sec(9));
+        let moved = c.news(t + sec(9));
+        assert_eq!(
+            moved[0],
+            News::Left {
+                since_ms: first,
+                seconds: 9
+            }
+        );
+        assert!(matches!(moved[1], News::Joined { .. }));
+        // a reconnect that never comes back
+        c.ready("two".into(), t + sec(20));
+        assert!(c.news(t + sec(30)).is_empty());
+        assert!(matches!(c.news(t + sec(51))[..], [News::Left { .. }]));
+    }
+
+    #[test]
     fn events_are_read() {
         let one = br#"{"user_id":"1","session_id":"s","guild_id":"g","channel_id":"c","self_mute":false}"#;
         assert_eq!(states(one), [st("s", Some("g"), Some("c"))]);
+        let deaf =
+            br#"{"session_id":"s","channel_id":"c","self_mute":true,"self_deaf":false,"deaf":true}"#;
+        let got = states(deaf);
+        assert!(got[0].muted && got[0].deafened);
         let left = br#"{"session_id":"s","guild_id":"g","channel_id":null}"#;
         assert_eq!(states(left), [st("s", Some("g"), None)]);
         let batch =

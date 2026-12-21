@@ -681,16 +681,6 @@ mod tests {
                 let cover: Option<Arc<Cover>> = t.cover.clone();
                 put(draw(&l, cover.as_deref()), true, &mut col);
             }
-            let bell = [0, 0, (24.0 * s) as i32, (24.0 * s) as i32];
-            let r = super::super::timer_place(bell, false, "12:34", s);
-            let l = super::super::Look {
-                w: r[2],
-                h: r[3],
-                scale_bits: s.to_bits(),
-                text: "12:34".into(),
-                ..Default::default()
-            };
-            put(super::super::draw_timer(&l), false, &mut col);
             columns.push(col);
         }
         super::super::tests::write_bmp(&columns, 2, out);

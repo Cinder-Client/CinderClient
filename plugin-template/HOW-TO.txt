@@ -1,0 +1,52 @@
+CINDER PLUGIN TEMPLATE
+======================
+
+A small working plugin to start from: a button in Discord's top bar that
+counts clicks. Needs Cinder 0.0.9 or newer.
+
+
+SET UP (ONCE)
+-------------
+1. Install Rust from https://rustup.rs. On Windows it also asks for
+   Microsoft's C++ Build Tools.
+2. Open a terminal and run:
+       rustup target add wasm32-wasip2
+
+
+MAKE YOUR PLUGIN
+----------------
+1. Copy this folder and give the copy your plugin's name.
+2. In Cargo.toml, change  name = "my-plugin"
+3. In plugin.json, change the name, author and description. This is what
+   people see in Cinder.
+4. Write your plugin in src\lib.rs.
+5. Double-click build.bat. It builds the plugin and puts it into Cinder.
+6. In Discord, open Cinder's Plugins page and switch it on.
+
+After a change, run build.bat again. Cinder reloads the plugin within a few
+seconds; Discord can stay open.
+
+
+WHAT'S IN HERE
+--------------
+Cargo.toml        the project's name and settings
+plugin.json       what Cinder shows, and the permissions and options
+src\lib.rs        your code
+wit\plugin.wit    everything Cinder offers plugins. Read it, but don't
+                  change it.
+build.bat         builds and installs
+
+
+SHARE IT
+--------
+Zip the plugin's folder from %LocalAppData%\Cinder\plugins. It has just
+plugin.json and plugin.wasm in it. Other people unzip it into their own
+plugins folder.
+
+
+MORE
+----
+docs/plugin-api.md in the Cinder repository explains everything plugins can
+do, with examples.
+If a plugin doesn't work, its page in Cinder says why, and there's more in
+%LocalAppData%\Cinder\logs\cinder-core.log

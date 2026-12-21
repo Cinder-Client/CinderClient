@@ -424,32 +424,342 @@ fn the_spotify_controls_plugin_runs() {
     assert!(lines.lock().unwrap().is_empty());
 }
 
-/// real call timer, no discord here so it fails cleanly
-#[test]
-#[ignore = "needs plugins/call-timer built for wasm32-wasip2"]
-fn the_call_timer_plugin_runs() {
+fn call_timer(id: &str, sink: LogSink) -> super::runtime::Loaded {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../plugins/call-timer/target/wasm32-wasip2/release/call_timer.wasm"
     );
     let bytes = std::fs::read(path).expect("build plugins/call-timer first");
-    let rt = Runtime::new().unwrap();
+    Runtime::new()
+        .unwrap()
+        .load_bytes(id, &bytes, BTreeSet::new(), Storage::open(None), sink)
+        .unwrap()
+}
+
+/// real call timer, no discord here so it fails cleanly
+#[test]
+#[ignore = "needs plugins/call-timer built for wasm32-wasip2"]
+fn the_call_timer_plugin_needs_the_top_bar() {
     let (sink, lines) = collector();
-    let mut p = rt
+    let e = call_timer("call-timer", sink).start().unwrap_err();
+    assert!(
+        e.starts_with("it didn't start: can't use the top bar in this version of Discord"),
+        "{e}"
+    );
+    assert!(lines.lock().unwrap().is_empty());
+}
+
+/// a whole call, as if the top bar was found
+#[test]
+#[ignore = "needs plugins/call-timer built for wasm32-wasip2"]
+fn the_call_timer_plugin_counts_a_call() {
+    use crate::top_bar::tests::{of, pretend};
+    pretend();
+    let id = "call-timer-counts";
+    let (sink, lines) = collector();
+    let mut p = call_timer(id, sink);
+    p.start().unwrap();
+    assert!(of(id).is_empty(), "nothing outside a call");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    // 1:02:33 and a bit ago
+    let since = now - 3_753_200;
+    p.event("cinder.voice-joined", &format!("{{\"since\":{since}}}"))
+        .unwrap();
+    let items = of(id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].1.text, "1:02:33");
+    assert_eq!(items[0].1.color, Some([0x23, 0xa5, 0x5a]));
+    assert!(!items[0].1.button);
+
+    let due = p.next_timer().unwrap();
+    assert!(due <= Instant::now() + Duration::from_millis(1005));
+    std::thread::sleep(due.saturating_duration_since(Instant::now()));
+    assert_eq!(p.take_due(Instant::now()), [1]);
+    p.timer(1).unwrap();
+    assert_eq!(of(id)[0].1.text, "1:02:34");
+    assert!(p.next_timer().is_some(), "keeps going");
+
+    p.event("cinder.voice-left", r#"{"seconds":3754}"#).unwrap();
+    assert!(of(id).is_empty());
+    assert!(p.next_timer().is_none());
+    assert_eq!(lines.lock().unwrap().len(), 1, "only the \"on\" line");
+}
+
+/// start: a notification (its result code goes to the log as "ok" / "no"), events do it again
+const NOTIFY_PLUGIN: &str = r#"
+(module
+  (import "cinder:plugin/host@0.1.0" "log" (func $log (param i32 i32 i32)))
+  (import "cinder:plugin/host@0.1.0" "notify" (func $notify (param i32 i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 256) "Drink water")
+  (data (i32.const 272) "ok")
+  (data (i32.const 276) "no")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                           (i32.sub (i32.const 0) (local.get 2))))
+    (global.set $heap (i32.add (local.get $p) (local.get 3)))
+    (local.get $p))
+  (func $go
+    (call $notify (i32.const 256) (i32.const 5) (i32.const 262) (i32.const 5) (i32.const 64))
+    (if (i32.load8_u (i32.const 64))
+      (then (call $log (i32.const 1) (i32.const 276) (i32.const 2)))
+      (else (call $log (i32.const 1) (i32.const 272) (i32.const 2)))))
+  (func (export "start") (result i32) (call $go) (i32.const 32))
+  (func (export "on-event") (param i32 i32 i32 i32) (call $go))
+  (func (export "on-timer") (param i32))
+  (func (export "stop"))
+)
+"#;
+
+#[test]
+fn a_plugin_shows_a_few_notifications_a_minute() {
+    let (sink, lines) = collector();
+    let mut p = Runtime::new()
+        .unwrap()
         .load_bytes(
-            "call-timer",
-            &bytes,
+            "water",
+            &encode(NOTIFY_PLUGIN),
             BTreeSet::new(),
             Storage::open(None),
             sink,
         )
         .unwrap();
-    let e = p.start().unwrap_err();
-    assert!(
-        e.starts_with("it didn't start: can't time calls in this version of Discord"),
-        "{e}"
+    p.start().unwrap();
+    for _ in 0..5 {
+        p.event("again", "{}").unwrap();
+    }
+    let kept = crate::notify::tests::kept();
+    assert_eq!(kept.len(), 5, "the 6th is refused");
+    assert_eq!((kept[0].title.as_str(), kept[0].body.as_str()), ("Drink", "water"));
+    assert_eq!(lines.lock().unwrap().last().unwrap(), "water Level::Info no");
+}
+
+#[test]
+fn a_plugin_hears_about_each_call_once() {
+    use super::voice_event;
+    use crate::voice::News;
+    let joined = News::Joined {
+        since_ms: 5,
+        muted: false,
+        deafened: false,
+    };
+    let changed = News::Changed {
+        since_ms: 5,
+        muted: true,
+        deafened: false,
+    };
+    let left = News::Left {
+        since_ms: 5,
+        seconds: 60,
+    };
+    let mut told = None;
+    assert_eq!(voice_event(&mut told, &left), None, "never heard of it");
+    assert_eq!(
+        voice_event(&mut told, &joined),
+        Some(("cinder.voice-joined", r#"{"deafened":false,"muted":false,"since":5}"#.into()))
     );
-    assert!(lines.lock().unwrap().is_empty());
+    assert_eq!(voice_event(&mut told, &joined), None, "told already");
+    assert_eq!(
+        voice_event(&mut told, &changed),
+        Some((
+            "cinder.voice-changed",
+            r#"{"deafened":false,"muted":true}"#.into()
+        ))
+    );
+    assert_eq!(
+        voice_event(&mut told, &left),
+        Some(("cinder.voice-left", r#"{"seconds":60}"#.into()))
+    );
+    assert_eq!(voice_event(&mut told, &left), None);
+}
+
+static ANSWERS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// web answers, there's no plugin thread in tests
+pub(super) fn answered(id: &str, data: &str) {
+    ANSWERS.lock().unwrap().push((id.into(), data.into()));
+}
+
+fn discord_status(id: &str, granted: bool, sink: LogSink) -> super::runtime::Loaded {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/examples/discord-status/target/wasm32-wasip2/release/discord_status.wasm"
+    );
+    let bytes = std::fs::read(path).expect("build docs/examples/discord-status first");
+    let permissions = granted.then(|| "web:discordstatus.com".to_string());
+    Runtime::new()
+        .unwrap()
+        .load_bytes(
+            id,
+            &bytes,
+            permissions.into_iter().collect(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap()
+}
+
+/// the docs' second example with made up answers
+#[test]
+#[ignore = "needs docs/examples/discord-status built for wasm32-wasip2"]
+fn the_discord_status_example_shows_answers() {
+    use crate::top_bar::tests::{of, pretend};
+    pretend();
+    let (sink, _) = collector();
+    let e = discord_status("status-no", false, sink.clone())
+        .start()
+        .unwrap_err();
+    assert!(e.contains("Connect to discordstatus.com"), "{e}");
+
+    let id = "status-made-up";
+    let mut p = discord_status(id, true, sink);
+    p.set_settings(
+        [("notify".to_string(), serde_json::json!(true))]
+            .into_iter()
+            .collect(),
+    );
+    // start isn't called here, it would go online
+    let answer = |indicator: &str, text: &str| {
+        let body = format!(r#"{{"status":{{"indicator":"{indicator}","description":"{text}"}}}}"#);
+        serde_json::json!({ "id": 1, "status": 200, "body": body }).to_string()
+    };
+    let mut hear = |data: &str| p.event(crate::web::RESPONSE, data).unwrap();
+    hear(&answer("none", "All Systems Operational"));
+    let items = of(id);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].1.text, "Discord OK");
+    assert_eq!(
+        items[0].1.tooltip.as_deref(),
+        Some("All Systems Operational")
+    );
+    assert!(items[0].1.button);
+    let before = crate::notify::tests::kept().len();
+    hear(&answer("major", "Partial outage"));
+    hear(&answer("major", "Partial outage"));
+    assert_eq!(of(id)[0].1.text, "Discord issues");
+    let kept = crate::notify::tests::kept();
+    assert_eq!(kept.len(), before + 1, "once per change");
+    assert_eq!(kept.last().unwrap().body, "Partial outage");
+    hear(r#"{"id":1,"error":"couldn't connect to the site"}"#);
+    assert_eq!(of(id)[0].1.text, "Discord ?");
+}
+
+/// every plugin has its own copy, they change along with the real one
+#[test]
+fn every_copy_of_the_wit_is_current() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut plugins = vec![root.join("plugin-template")];
+    for d in ["plugins", "docs/examples"] {
+        let all = std::fs::read_dir(root.join(d)).unwrap().flatten();
+        plugins.extend(
+            all.map(|e| e.path())
+                .filter(|p| p.join("Cargo.toml").exists()),
+        );
+    }
+    assert!(plugins.len() >= 12, "{}", plugins.len());
+    let same = |s: &str| s.replace("\r\n", "\n");
+    let old: Vec<_> = plugins
+        .iter()
+        .filter(|p| {
+            !std::fs::read_to_string(p.join("wit/plugin.wit")).is_ok_and(|w| same(&w) == same(WIT))
+        })
+        .collect();
+    assert!(
+        old.is_empty(),
+        "copy crates/cinder-plugin-api/wit/plugin.wit into the wit folder of {old:?}"
+    );
+}
+
+#[test]
+#[ignore = "needs plugin-template built for wasm32-wasip2"]
+fn the_template_counts_clicks() {
+    use crate::top_bar::tests::{of, pretend};
+    pretend();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin-template");
+    let bytes = std::fs::read(root.join("target/wasm32-wasip2/release/my_plugin.wasm"))
+        .expect("build plugin-template first");
+    let id = "template";
+    let (sink, lines) = collector();
+    let mut p = Runtime::new()
+        .unwrap()
+        .load_bytes(id, &bytes, BTreeSet::new(), Storage::open(None), sink)
+        .unwrap();
+    p.start().unwrap();
+    assert_eq!(of(id)[0].1.text, "Clicked 0");
+    p.event(crate::top_bar::CLICKED, r#"{"id":1}"#).unwrap();
+    p.event(crate::top_bar::CLICKED, r#"{"id":1}"#).unwrap();
+    assert_eq!(of(id)[0].1.text, "Clicked 2");
+    assert_eq!(p.storage_get("clicks").as_deref(), Some("2"));
+    p.stop().unwrap();
+    assert_eq!(*lines.lock().unwrap(), ["template Level::Info hello"]);
+    // the json is fine apart from the wasm, that's built
+    let problems = crate::catalog::read_plugin(id, &root).problems;
+    assert_eq!(problems, ["missing plugin.wasm"]);
+}
+
+#[test]
+fn the_examples_plugin_json_are_fine() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/examples");
+    for id in ["ghost-hour", "discord-status"] {
+        let p = crate::catalog::read_plugin(id, &std::path::Path::new(dir).join(id));
+        // only the wasm is missing, that's built
+        let problems: Vec<_> = p
+            .problems
+            .iter()
+            .filter(|p| *p != "missing plugin.wasm")
+            .collect();
+        assert!(problems.is_empty(), "{id}: {problems:?}");
+    }
+}
+
+#[test]
+#[ignore = "needs docs/examples/discord-status built for wasm32-wasip2"]
+fn a_plugin_opens_a_few_links_a_minute() {
+    let (sink, lines) = collector();
+    let mut p = discord_status("status-links", true, sink);
+    for _ in 0..4 {
+        p.event(crate::top_bar::CLICKED, r#"{"id":1}"#).unwrap();
+    }
+    assert_eq!(
+        *lines.lock().unwrap(),
+        ["status-links Level::Warn a plugin can open up to 3 links a minute"]
+    );
+}
+
+/// the same, asking the real site
+#[test]
+#[ignore = "uses the internet, needs docs/examples/discord-status built"]
+fn live_discord_status_example() {
+    use crate::top_bar::tests::{of, pretend};
+    pretend();
+    let id = "status-live";
+    let (sink, _) = collector();
+    let mut p = discord_status(id, true, sink);
+    p.start().unwrap();
+    let by = Instant::now() + Duration::from_secs(40);
+    let data = loop {
+        let found = ANSWERS
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(i, _)| i == id)
+            .map(|(_, d)| d.clone());
+        match found {
+            Some(d) => break d,
+            None => assert!(Instant::now() < by, "no answer"),
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(data.contains("\"status\":200"), "{data}");
+    p.event(crate::web::RESPONSE, &data).unwrap();
+    assert!(of(id)[0].1.text.starts_with("Discord "));
+    assert_ne!(of(id)[0].1.text, "Discord ?");
 }
 
 /// the docs' example plugin, no discord here so starting it fails after it set up its hour

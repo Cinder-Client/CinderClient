@@ -63,6 +63,18 @@ $sums = Get-ChildItem $upload -File | ForEach-Object {
     "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
 }
 $sums | Set-Content -Encoding ascii (Join-Path $upload "SHA256SUMS.txt")
+
+# the starter folder for people making plugins
+$template = Join-Path $dist "plugin-template.zip"
+$copy = Join-Path $targetDir "plugin-template"
+if (Test-Path $copy) { Remove-Item -Recurse -Force $copy }
+New-Item -ItemType Directory -Force (Join-Path $copy "src"), (Join-Path $copy "wit") | Out-Null
+foreach ($f in @(".gitignore", "Cargo.toml", "plugin.json", "build.bat", "HOW-TO.txt", "src\lib.rs", "wit\plugin.wit")) {
+    Copy-Item (Join-Path $root "plugin-template\$f") (Join-Path $copy $f)
+}
+Compress-Archive -Force -Path $copy -DestinationPath $template
+
 Write-Host "Done: $zip"
+Write-Host "Plugin template: $template"
 Write-Host "Upload: $upload"
 $sums | ForEach-Object { Write-Host "  $_" }

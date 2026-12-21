@@ -35,6 +35,11 @@ static TX: OnceLock<Sender<Msg>> = OnceLock::new();
 enum Msg {
     Sync,
     Event(String, String),
+    /// for one plugin only, listed in its events or not
+    To(String, String, String),
+    /// the same, dropped if the plugin was restarted since it asked
+    Answer(String, u64, &'static str, String),
+    Voice(crate::voice::News),
     Restart(String),
 }
 
@@ -75,6 +80,66 @@ pub fn emit(name: &str, data: &str) {
     }
 }
 
+pub(crate) fn emit_to(id: &str, name: &str, data: &str) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Msg::To(id.to_string(), name.to_string(), data.to_string()));
+    }
+}
+
+/// `run` = which start of the plugin asked
+fn emit_answer(id: &str, run: u64, name: &'static str, data: String) {
+    #[cfg(test)]
+    tests::answered(id, &data);
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Msg::Answer(id.to_string(), run, name, data));
+    }
+}
+
+pub(crate) fn emit_voice(news: crate::voice::News) {
+    if let Some(tx) = TX.get() {
+        let _ = tx.send(Msg::Voice(news));
+    }
+}
+
+const VOICE_JOINED: &str = "cinder.voice-joined";
+const VOICE_CHANGED: &str = "cinder.voice-changed";
+const VOICE_LEFT: &str = "cinder.voice-left";
+const VOICE: [&str; 3] = [VOICE_JOINED, VOICE_CHANGED, VOICE_LEFT];
+
+fn listens(events: &[String], name: &str) -> bool {
+    events.iter().any(|e| e == "*" || e == name)
+}
+
+fn wants_voice(events: &[String]) -> bool {
+    VOICE.iter().any(|v| listens(events, v))
+}
+
+/// the ones switched on and in working order, for what has to be ready before they start
+fn switched_on() -> Vec<PluginEntry> {
+    let on = Settings::load().enabled_plugins;
+    if on.is_empty() {
+        return Vec::new();
+    }
+    crate::paths::plugins_dir()
+        .map(|d| catalog::scan_plugins(&d))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| on.contains(&e.id) && e.problems.is_empty())
+        .collect()
+}
+
+pub(crate) fn any_wants_voice() -> bool {
+    switched_on().iter().any(|e| wants_voice(&e.events))
+}
+
+/// what a plugin imports is in its wasm as plain text
+pub(crate) fn any_uses_top_bar() -> bool {
+    switched_on().iter().any(|e| {
+        std::fs::read(&e.main)
+            .is_ok_and(|b| memchr::memmem::find(&b, b"cinder:plugin/top-bar@").is_some())
+    })
+}
+
 pub fn start() {
     let (tx, rx) = std::sync::mpsc::channel();
     if TX.set(tx).is_err() {
@@ -99,6 +164,8 @@ struct Running {
     plugin: Loaded,
     stamp: Stamp,
     events: Vec<String>,
+    /// start of the call it was told about
+    voice: Option<u64>,
 }
 
 /// if any of this changes the plugin restarts
@@ -152,6 +219,18 @@ fn run(rx: Receiver<Msg>) {
         match rx.recv_timeout(wake.saturating_duration_since(Instant::now())) {
             Ok(Msg::Sync) => last_sync = None,
             Ok(Msg::Event(name, data)) => dispatch(&mut running, &name, &data),
+            Ok(Msg::To(id, name, data)) => send(&mut running, &id, &name, &data),
+            Ok(Msg::Answer(id, run, name, data)) => {
+                if running.get(&id).is_some_and(|r| r.plugin.run() == run) {
+                    send(&mut running, &id, name, &data);
+                }
+            }
+            Ok(Msg::Voice(news)) => {
+                let ids: Vec<String> = running.keys().cloned().collect();
+                for id in ids {
+                    tell_voice(&mut running, &id, &news);
+                }
+            }
             Ok(Msg::Restart(id)) => {
                 if let Some(mut r) = running.remove(&id) {
                     if let Err(e) = r.plugin.stop() {
@@ -170,6 +249,7 @@ fn run(rx: Receiver<Msg>) {
         if last_sync.is_none_or(|t| t.elapsed() >= SYNC_EVERY) {
             last_sync = Some(Instant::now());
             sync_with_settings(&rt, &mut running, &mut failed);
+            crate::voice::check();
         }
         fire_timers(&mut running);
     }
@@ -256,6 +336,14 @@ fn sync_with_settings(
             )
             .and_then(|mut p| {
                 p.set_settings(values);
+                if wants_voice(&entry.events) {
+                    let named = entry.events.iter().any(|e| VOICE.contains(&e.as_str()));
+                    match crate::voice::listen() {
+                        // for "*" it's just one of many
+                        Err(e) if !named => log::warn!("plugins: {id} gets no voice events: {e}"),
+                        r => r?,
+                    }
+                }
                 p.start().map(|()| p)
             });
         match started {
@@ -267,13 +355,17 @@ fn sync_with_settings(
                 );
                 set_status(&id, Status::Running);
                 running.insert(
-                    id,
+                    id.clone(),
                     Running {
                         plugin,
                         stamp: st,
                         events: entry.events,
+                        voice: None,
                     },
                 );
+                if let Some(news) = crate::voice::current() {
+                    tell_voice(running, &id, &news);
+                }
             }
             Err(e) => {
                 log::warn!("plugins: {id} failed to start: {e}");
@@ -296,6 +388,7 @@ fn undo_changes(id: &str) {
     crate::sounds::release(id);
     crate::spotify::release(id);
     crate::voice::release(id);
+    crate::top_bar::release(id);
 }
 
 /// hands a running plugin its new values, one event per changed setting
@@ -333,16 +426,67 @@ fn fail(running: &mut BTreeMap<String, Running>, id: &str, what: &str, e: String
 fn dispatch(running: &mut BTreeMap<String, Running>, name: &str, data: &str) {
     let ids: Vec<String> = running
         .iter()
-        .filter(|(_, r)| r.events.iter().any(|e| e == "*" || e == name))
+        .filter(|(_, r)| listens(&r.events, name))
         .map(|(id, _)| id.clone())
         .collect();
     for id in ids {
-        let Some(r) = running.get_mut(&id) else {
-            continue;
-        };
-        if let Err(e) = r.plugin.event(name, data) {
-            fail(running, &id, &format!("event {name}"), e);
+        send(running, &id, name, data);
+    }
+}
+
+fn send(running: &mut BTreeMap<String, Running>, id: &str, name: &str, data: &str) {
+    let Some(r) = running.get_mut(id) else {
+        return;
+    };
+    if let Err(e) = r.plugin.event(name, data) {
+        fail(running, id, &format!("event {name}"), e);
+    }
+}
+
+/// always a join, then its leave. one that started in the middle of a call may get told
+/// twice, the second one is dropped
+fn tell_voice(running: &mut BTreeMap<String, Running>, id: &str, news: &crate::voice::News) {
+    let Some(r) = running.get_mut(id) else {
+        return;
+    };
+    let Some((name, data)) = voice_event(&mut r.voice, news) else {
+        return;
+    };
+    if listens(&r.events, name) {
+        send(running, id, name, &data);
+    }
+}
+
+fn voice_event(
+    told: &mut Option<u64>,
+    news: &crate::voice::News,
+) -> Option<(&'static str, String)> {
+    use crate::voice::News;
+    match *news {
+        News::Joined {
+            since_ms,
+            muted,
+            deafened,
+        } if *told != Some(since_ms) => {
+            *told = Some(since_ms);
+            let data = serde_json::json!({
+                "since": since_ms, "muted": muted, "deafened": deafened
+            });
+            Some((VOICE_JOINED, data.to_string()))
         }
+        News::Changed {
+            since_ms,
+            muted,
+            deafened,
+        } if *told == Some(since_ms) => {
+            let data = serde_json::json!({ "muted": muted, "deafened": deafened });
+            Some((VOICE_CHANGED, data.to_string()))
+        }
+        News::Left { since_ms, seconds } if *told == Some(since_ms) => {
+            *told = None;
+            Some((VOICE_LEFT, format!("{{\"seconds\":{seconds}}}")))
+        }
+        _ => None,
     }
 }
 

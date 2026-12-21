@@ -8,8 +8,9 @@
 //! plugin can reach discord's threads
 
 use super::storage::Storage;
-use crate::catalog::PluginEntry;
-use std::collections::{BTreeMap, BTreeSet};
+use crate::catalog::{PluginEntry, CLIPBOARD};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
@@ -35,6 +36,10 @@ const MAX_TIMERS: usize = 32;
 /// over this per minute gets counted, not written
 const LOG_LINES_PER_MINUTE: u32 = 120;
 const MAX_LOG_LINE: usize = 2000;
+const NOTIFICATIONS_PER_MINUTE: usize = 5;
+const REQUESTS_PER_MINUTE: usize = 60;
+const LINKS_PER_MINUTE: usize = 3;
+const MAX_COPIED: usize = 64 * 1024;
 const OUTPUT_CAPACITY: usize = 64 * 1024;
 
 pub type LogSink = Arc<dyn Fn(&str, Level, &str) + Send + Sync>;
@@ -79,7 +84,9 @@ impl Runtime {
     ) -> Result<Loaded, String> {
         let bytes = std::fs::read(&entry.main)
             .map_err(|e| format!("can't read {}: {e}", entry.main.display()))?;
-        self.load_bytes(&entry.id, &bytes, granted, storage, sink)
+        let mut p = self.load_bytes(&entry.id, &bytes, granted, storage, sink)?;
+        p.store.data_mut().name = entry.name.clone();
+        Ok(p)
     }
 
     pub fn load_bytes(
@@ -103,6 +110,12 @@ impl Runtime {
             .build();
         let state = State {
             id: id.to_string(),
+            name: id.to_string(),
+            run: RUNS.fetch_add(1, Ordering::Relaxed),
+            notified: Recent::default(),
+            requested: Recent::default(),
+            opened: Recent::default(),
+            busy: Default::default(),
             wasi,
             table: ResourceTable::new(),
             limits: StoreLimitsBuilder::new()
@@ -224,6 +237,10 @@ impl Loaded {
         changed
     }
 
+    pub fn run(&self) -> u64 {
+        self.store.data().run
+    }
+
     pub fn setting(&self, id: &str) -> Option<serde_json::Value> {
         self.store.data().settings.get(id).cloned()
     }
@@ -262,8 +279,42 @@ struct Timer {
     every: Option<Duration>,
 }
 
+static RUNS: AtomicU64 = AtomicU64::new(1);
+
+/// when something happened lately, for "so many a minute"
+#[derive(Default)]
+struct Recent(VecDeque<Instant>);
+
+impl Recent {
+    fn check(&mut self, max: usize, what: &str) -> Result<(), String> {
+        while self
+            .0
+            .front()
+            .is_some_and(|t| t.elapsed() >= Duration::from_secs(60))
+        {
+            self.0.pop_front();
+        }
+        if self.0.len() >= max {
+            return Err(format!("a plugin can {what} a minute"));
+        }
+        Ok(())
+    }
+
+    fn note(&mut self) {
+        self.0.push_back(Instant::now());
+    }
+}
+
 pub struct State {
     id: String,
+    /// from plugin.json, for notifications
+    name: String,
+    /// this start of it, late web answers for an earlier one get dropped
+    run: u64,
+    notified: Recent,
+    requested: Recent,
+    opened: Recent,
+    busy: crate::web::Busy,
     wasi: WasiCtx,
     table: ResourceTable,
     limits: StoreLimits,
@@ -426,6 +477,53 @@ impl cinder::plugin::discord::Host for State {
     }
 }
 
+impl cinder::plugin::top_bar::Host for State {
+    fn check(&mut self) -> Result<(), String> {
+        crate::top_bar::open(&self.id)
+    }
+
+    fn set_item(&mut self, id: u32, item: cinder::plugin::top_bar::Item) -> Result<(), String> {
+        crate::top_bar::set(
+            &self.id,
+            id,
+            &item.text,
+            item.tooltip.as_deref(),
+            item.color.as_deref(),
+            item.button,
+        )
+    }
+
+    fn remove_item(&mut self, id: u32) {
+        crate::top_bar::remove(&self.id, id);
+    }
+}
+
+impl cinder::plugin::web::Host for State {
+    fn send(&mut self, id: u32, r: cinder::plugin::web::Request) -> Result<(), String> {
+        let granted = &self.granted;
+        let r = crate::web::request(&r.method, &r.url, &r.headers, r.body, &|p| {
+            granted.contains(p)
+        })?;
+        self.requested
+            .check(REQUESTS_PER_MINUTE, "send up to 60 requests")?;
+        let (plugin, run) = (self.id.clone(), self.run);
+        crate::web::send(r, id, &self.busy, move |data| {
+            super::emit_answer(&plugin, run, crate::web::RESPONSE, data)
+        })?;
+        self.requested.note();
+        Ok(())
+    }
+
+    fn open_link(&mut self, url: String) -> Result<(), String> {
+        self.opened
+            .check(LINKS_PER_MINUTE, "open up to 3 links")?;
+        let granted = &self.granted;
+        crate::web::open_link(&url, &|p| granted.contains(p))?;
+        self.opened.note();
+        Ok(())
+    }
+}
+
 impl WasiView for State {
     fn ctx(&mut self) -> WasiCtxView<'_> {
         WasiCtxView {
@@ -489,5 +587,28 @@ impl cinder::plugin::host::Host for State {
 
     fn setting_get(&mut self, id: String) -> Option<String> {
         self.settings.get(&id).map(|v| v.to_string())
+    }
+
+    fn notify(&mut self, title: String, text: String) -> Result<(), String> {
+        self.notified
+            .check(NOTIFICATIONS_PER_MINUTE, "show up to 5 notifications")?;
+        crate::notify::from_plugin(&self.name, &title, &text)?;
+        self.notified.note();
+        Ok(())
+    }
+
+    fn copy_text(&mut self, text: String) -> Result<(), String> {
+        if !self.granted.contains(CLIPBOARD) {
+            return Err(crate::web::needs(CLIPBOARD));
+        }
+        if text.len() > MAX_COPIED {
+            return Err("the text can be up to 64 KiB".into());
+        }
+        // tests leave the real one alone
+        if cfg!(test) || crate::clipboard::set(&text) {
+            Ok(())
+        } else {
+            Err("the clipboard is busy".into())
+        }
     }
 }

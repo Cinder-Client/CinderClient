@@ -49,11 +49,12 @@ pub(crate) fn get() -> Option<String> {
     text
 }
 
-pub(crate) fn set(text: &str) {
+pub(crate) fn set(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     if !open() {
-        return;
+        return false;
     }
+    let mut done = false;
     unsafe {
         EmptyClipboard();
         let h = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
@@ -65,11 +66,13 @@ pub(crate) fn set(text: &str) {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
                 GlobalUnlock(h);
                 // the clipboard owns it from here, unless that failed
-                if SetClipboardData(CF_UNICODETEXT, h).is_null() {
+                done = !SetClipboardData(CF_UNICODETEXT, h).is_null();
+                if !done {
                     GlobalFree(h);
                 }
             }
         }
         CloseClipboard();
     }
+    done
 }

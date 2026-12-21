@@ -210,7 +210,15 @@ switched off.
 
 - The interface is `crates/cinder-plugin-api/wit/plugin.wit`: plugins export
   `start`, `on-event`, `on-timer` and `stop`, and can log, keep their own
-  storage (`plugin-data\<id>.json`), set timers and read the time.
+  storage (`plugin-data\<id>.json`), set timers, read the time and show Windows
+  notifications (5 a minute, always with the plugin's name on them).
+- `top-bar`: a plugin's own text and buttons next to Read All. The plugin says
+  what's in them, Cinder draws them, and a click comes back as an event.
+- `web`: https requests (WinHTTP) and links, only to the sites a plugin names
+  in `plugin.json` (`web:api.example.com`), each allowed by the user on its
+  own. No Discord addresses, IP addresses or local names, no redirects,
+  cookies or Windows logins. Requests run on their own threads and never get
+  logged.
 - Plugins can also change Discord through the `discord` interface. Changes
   end when the plugin stops.
   - `hide-typing`: Discord stops sending "… is typing" for you. Cinder finds
@@ -303,8 +311,10 @@ switched off.
     told they're shorter in their `layout_bounds` answer, so they still
     scroll to their last row. The player hides while settings, a profile or a
     menu is open over it.
-  - `call-timer`: time in the current voice channel, in the top bar. The
-    gateway hooks also pass on `VOICE_STATE_UPDATE`; mine is the one with the
+  - `call-timer`: time in the current voice channel, in the top bar. The Call
+    Timer plugin itself no longer uses this: it's made from `top-bar` and the
+    `cinder.voice-joined` / `cinder.voice-left` events, which work the same
+    way. The gateway hooks also pass on `VOICE_STATE_UPDATE`; mine is the one with the
     session id from `READY`, or, when Discord resumed without a `READY`, the
     join next to a `VOICE_SERVER_UPDATE` for the same server. That event
     holds a voice token: only `guild_id` is read from it, in place, and it's
@@ -330,7 +340,13 @@ switched off.
   language runtimes but has no files, environment or network behind it. A
   plugin that traps or runs out of time is stopped, and the Plugins page says
   why; Discord and the other plugins carry on.
-- Events so far: `cinder.theme-changed` (`{"theme": id or null}`).
+- Events so far: `cinder.theme-changed` (`{"theme": id or null}`),
+  `cinder.voice-joined` (`{"since": ms, "muted", "deafened"}`),
+  `cinder.voice-changed` (`{"muted", "deafened"}`), `cinder.voice-left`
+  (`{"seconds": n}`), and, only for the plugin concerned,
+  `cinder.settings-changed`, `cinder.top-bar-click` and
+  `cinder.web-response`. The voice events are
+  about the user alone and name no channel, server or person.
 
 ### After a Discord update
 

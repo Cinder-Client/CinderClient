@@ -1,0 +1,7 @@
+{
+  "name": "My Plugin",
+  "version": "0.1.0",
+  "author": "Your name",
+  "description": "A button in the top bar that counts clicks.",
+  "api": "0.1"
+}

@@ -38,6 +38,63 @@ interface host {
     /// an id plugin.json doesn't list. a change arrives as the event
     /// "cinder.settings-changed" with {"id": ..., "value": ...}, listed in "events" or not
     setting-get: func(id: string) -> option<string>;
+
+    /// a windows notification with the plugin's name under it. a click just closes it
+    /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
+    notify: func(title: string, text: string) -> result<_, string>;
+
+    /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
+    /// there's no way to read what's on it
+    copy-text: func(text: string) -> result<_, string>;
+}
+
+/// https requests and links, to the sites listed under "permissions" in plugin.json as
+/// "web:api.example.com". each one gets allowed on its own in settings, and covers that
+/// exact name only. no discord addresses, no ip addresses, nothing on the local network
+interface web {
+    record request {
+        /// GET, HEAD, POST, PUT, PATCH or DELETE
+        method: string,
+        /// https://...
+        url: string,
+        /// up to 8 KiB. host, cookie, user-agent and the like can't be set
+        headers: list<tuple<string, string>>,
+        /// up to 256 KiB
+        body: option<string>,
+    }
+
+    /// returns right away, the answer is the event "cinder.web-response" (listed in
+    /// "events" or not) with the same id: {"id", "status", "type", "location", "body"}, or
+    /// {"id", "error"} if there was none. up to 1 MiB. redirects aren't followed.
+    /// 4 at once, 60 a minute
+    send: func(id: u32, request: request) -> result<_, string>;
+
+    /// opens the user's browser, 3 a minute
+    open-link: func(url: string) -> result<_, string>;
+}
+
+/// text and buttons in discord's top bar, right of its back/forward buttons. cinder draws
+/// them. they go away when the plugin stops, and ones that don't fit aren't shown
+interface top-bar {
+    record item {
+        /// up to 40 characters
+        text: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// "#rrggbb" = a pill in that colour, none = plain grey text
+        color: option<string>,
+        /// true = can be clicked: the event "cinder.top-bar-click" with {"id": ...}, listed
+        /// in "events" or not
+        button: bool,
+    }
+
+    /// fails if this discord build's top bar can't be found. set-item checks too, this one
+    /// is for finding out in start
+    check: func() -> result<_, string>;
+
+    /// adds an item, or changes the one with this id. up to 3 per plugin
+    set-item: func(id: u32, item: item) -> result<_, string>;
+    remove-item: func(id: u32);
 }
 
 /// changing what discord does. each change ends when the plugin stops (switched off,
@@ -80,17 +137,26 @@ interface discord {
 
     /// true = how long the user has been in the voice channel, in the top bar while in one
     /// fails if discord's voice events can't be found
+    /// (older than top-bar and the voice events, plugins/call-timer shows how to make it
+    /// with those)
     call-timer: func(show: bool) -> result<_, string>;
 }
 
 world plugin {
     import host;
     import discord;
+    import top-bar;
+    import web;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
 
     /// something listed under "events" in plugin.json happened, `data` is json
+    /// - cinder.theme-changed {"theme": ...}
+    /// - cinder.voice-joined {"since": ms since the unix epoch, "muted", "deafened"}, also
+    ///   right after start if the user is in a voice channel already
+    /// - cinder.voice-changed {"muted", "deafened"}
+    /// - cinder.voice-left {"seconds": how long it was}
     export on-event: func(name: string, data: string);
 
     export on-timer: func(id: u32);

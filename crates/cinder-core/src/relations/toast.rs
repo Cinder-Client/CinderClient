@@ -35,7 +35,7 @@ pub(crate) struct Toast {
     pub attribution: Option<String>,
     /// round picture on the left
     pub image: Option<PathBuf>,
-    /// opened on click
+    /// opened on click, empty = a click just closes it
     pub launch: String,
     /// (label, link)
     pub buttons: Vec<(String, String)>,
@@ -72,12 +72,18 @@ pub(crate) fn file_uri(p: &Path) -> String {
 }
 
 pub(crate) fn xml(t: &Toast) -> String {
-    let mut x = format!(
-        r#"<toast activationType="protocol" launch="{}"><visual><binding template="ToastGeneric"><text hint-maxLines="1">{}</text><text>{}</text>"#,
-        esc(&t.launch),
+    let mut x = String::from("<toast");
+    if !t.launch.is_empty() {
+        x.push_str(&format!(
+            r#" activationType="protocol" launch="{}""#,
+            esc(&t.launch)
+        ));
+    }
+    x.push_str(&format!(
+        r#"><visual><binding template="ToastGeneric"><text hint-maxLines="1">{}</text><text>{}</text>"#,
         esc(&t.title),
         esc(&t.body)
-    );
+    ));
     if let Some(a) = &t.attribution {
         x.push_str(&format!(
             r#"<text placement="attribution">{}</text>"#,

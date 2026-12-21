@@ -1,0 +1,16 @@
+{
+  "name": "Discord Status",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Shows in the top bar whether Discord has an outage, from discordstatus.com. Click it to open the page.",
+  "api": "0.1",
+  "permissions": ["web:discordstatus.com"],
+  "settings": [
+    {
+      "id": "notify",
+      "type": "toggle",
+      "name": "Notify me when it changes",
+      "default": true
+    }
+  ]
+}

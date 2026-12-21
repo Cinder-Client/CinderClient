@@ -1328,7 +1328,8 @@ impl SettingsApp {
                     ui.add_space(4.0);
                 }
                 let mut on = granted.is_some_and(|g| g.contains(perm));
-                if w::toggle_row(ui, perm, "Asked for in plugin.json.", &mut on, true).changed() {
+                let (title, about) = crate::catalog::permission_text(perm);
+                if w::toggle_row(ui, &title, about, &mut on, true).changed() {
                     grant = Some((perm.clone(), on));
                 }
             }

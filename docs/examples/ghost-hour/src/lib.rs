@@ -6,7 +6,7 @@
 
 wit_bindgen::generate!({
     world: "plugin",
-    path: "../../../crates/cinder-plugin-api/wit",
+    path: "wit",
 });
 
 use cinder::plugin::discord;
