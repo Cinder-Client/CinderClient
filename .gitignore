@@ -1,7 +1,6 @@
 # Rust build artifacts
 /target
 plugins/*/target/
-plugins/*/Cargo.lock
 
 # Cinder runtime data (never commit)
 /runtime-data/

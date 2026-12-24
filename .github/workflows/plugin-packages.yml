@@ -1,0 +1,73 @@
+# builds merged plugins from source and uploads them to cinderclient.xyz
+#
+# two jobs on purpose: building runs the plugin's own build code, so that job has no
+# secrets. the upload job has the token but never builds or runs anything from a plugin
+
+name: Plugin packages
+
+on:
+  push:
+    branches: [main]
+    paths: ["plugins/**"]
+  workflow_dispatch:
+    inputs:
+      plugins:
+        description: "Plugin ids, separated by spaces (empty = the ones the last commit changed)"
+        required: false
+        default: ""
+
+permissions: {}
+
+concurrency:
+  group: plugin-packages-${{ github.sha }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      ids: ${{ steps.build.outputs.ids }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          # the plugins' build code can't read the token afterwards
+          persist-credentials: false
+      - id: build
+        env:
+          WANTED: ${{ inputs.plugins }}
+          BEFORE: ${{ github.event.before }}
+        run: bash .github/scripts/build-plugins.sh
+      - if: steps.build.outputs.ids != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-packages
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
+
+  upload:
+    needs: build
+    if: needs.build.outputs.ids != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    environment: plugin-upload
+    steps:
+      # only for the upload script, nothing of the plugins is run here
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-packages
+          path: out/
+      - env:
+          PLUGIN_UPLOAD_TOKEN: ${{ secrets.PLUGIN_UPLOAD_TOKEN }}
+          SITE: https://cinderclient.xyz
+          COMMIT: ${{ github.sha }}
+        run: bash .github/scripts/upload-plugins.sh out

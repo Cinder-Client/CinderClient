@@ -1618,6 +1618,15 @@ The plugin's page says what it asks for. Users should only install plugins from 
 they trust. The sandbox limits what a plugin can do, but the Discord changes are
 real.
 
+### On the Cinder website
+
+Plugins listed on the website come from this repository: a pull request adds
+`plugins/<id>/` with `plugin.json`, `Cargo.toml`, **`Cargo.lock`**, `src/` and `wit/`. After
+it's merged, the repository's build job compiles it from that exact commit with the
+dependency versions in `Cargo.lock` (`cargo build --locked`) and uploads the result. A
+`plugin.wasm` in the pull request isn't what users get, so a build that only works on your
+machine shows up there. If `Cargo.lock` is missing, the build fails.
+
 ---
 
 ## 18. The full WIT file
