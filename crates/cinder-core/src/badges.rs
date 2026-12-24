@@ -1,12 +1,11 @@
-//! cinder badges on discord profiles. for now one: "Cinder Developer" for the devs
+//! cinder badges on discord profiles, configured by the Cinder website
 //!
 //! discord reads a profile's json with one typed parse fn (utf8 check, then
-//! serde_json over the borrowed bytes). hooked: for a dev's profile a badge goes into
-//! "badges" before discord reads it. it's a copy of a badge already there so every
-//! field discord wants is there with the right type, only id/description/link/icon
-//! change. its icon id is cinder's own, and the fn that builds badge icon urls
-//! ("{cdn}/badge-icons/{icon}.png") gets the site's logo as cdn for it, ending in '?'
-//! so discord's own path after it is only a query the site ignores
+//! serde_json over the borrowed bytes). for an assigned user's profile the hook
+//! adds badges before discord reads them. each is a copy of an existing badge
+//! so every field discord wants keeps the right type. the icon URL builder
+//! ("{cdn}/badge-icons/{icon}.png") gets that badge's website image as cdn,
+//! ending in '?' so discord's own path becomes a query the site ignores
 //!
 //! finding it:
 //! - the profile badge visitor uses the "struct ProfileBadge with 5 elements" message
@@ -23,22 +22,99 @@ use crate::switch;
 use cinder_locator::{scan::find_bytes, unwind::FunctionTable, Backing, Pe};
 use iced_x86::{Mnemonic, OpKind, Register};
 use retour::RawDetour;
+use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex, RwLock};
 
-/// discord user ids with the developer badge
-const DEVELOPERS: &[&str] = &["1154095936033796226", "338402431111266316"];
-const BADGE_ID: &str = "cinder_developer";
-const DESCRIPTION: &str = "Cinder Developer";
-const LINK: &str = "https://cinderclient.xyz";
-/// cinder's own icon id, never one of discord's
-const ICON: &str = "cinder-developer";
-/// the logo on the site (the github repo is private, raw urls 404)
-const ICON_URL: &str = "https://cinderclient.xyz/favicon.png";
-/// discord adds "/badge-icons/{icon}.png" after the cdn, here that's a query
-const ICON_BASE: &str = "https://cinderclient.xyz/favicon.png?";
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Badge {
+    id: String,
+    description: String,
+    link: String,
+    icon_url: String,
+    users: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Manifest {
+    version: u32,
+    badges: Vec<Badge>,
+}
+
+#[derive(Default)]
+struct Snapshot {
+    by_user: HashMap<String, Vec<Badge>>,
+    by_icon: HashMap<String, String>,
+}
+
+impl Snapshot {
+    fn from_badges(badges: Vec<Badge>) -> Self {
+        let mut snapshot = Self::default();
+        for badge in badges {
+            snapshot
+                .by_icon
+                .insert(format!("cinder-{}", badge.id), badge.icon_url.clone());
+            for user in &badge.users {
+                snapshot
+                    .by_user
+                    .entry(user.clone())
+                    .or_default()
+                    .push(badge.clone());
+            }
+        }
+        snapshot
+    }
+}
+
+static BADGES: LazyLock<RwLock<Snapshot>> = LazyLock::new(|| RwLock::new(Snapshot::default()));
+
+fn valid_badge(b: &Badge) -> bool {
+    let id = b.id.as_bytes();
+    !id.is_empty()
+        && id.len() <= 40
+        && id[0].is_ascii_lowercase()
+        && id
+            .iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+        && !b.description.is_empty()
+        && b.description.len() <= 80
+        && (b.link.is_empty() || b.link.starts_with("https://"))
+        && b.icon_url.starts_with("https://cinderclient.xyz/")
+        && b.icon_url.len() <= 512
+        && b.users.len() <= 200
+        && b.users
+            .iter()
+            .all(|u| u.len() >= 17 && u.len() <= 20 && u.bytes().all(|c| c.is_ascii_digit()))
+}
+
+fn read_manifest(bytes: &[u8]) -> Result<Vec<Badge>, String> {
+    let m: Manifest =
+        serde_json::from_slice(bytes).map_err(|e| format!("invalid manifest: {e}"))?;
+    if m.version != 1 || m.badges.len() > 100 {
+        return Err("unsupported badge manifest".into());
+    }
+    let mut ids = HashSet::new();
+    if !m
+        .badges
+        .iter()
+        .all(|b| valid_badge(b) && ids.insert(b.id.clone()))
+    {
+        return Err("invalid or repeated badge in manifest".into());
+    }
+    Ok(m.badges)
+}
+
+fn refresh() -> Result<(), String> {
+    let bytes = crate::web::get_badge_manifest()?;
+    let badges = read_manifest(&bytes)?;
+    let count = badges.len();
+    *BADGES.write().map_err(|_| "badge snapshot lock failed")? = Snapshot::from_badges(badges);
+    log::info!("badges: loaded {count} badge definition(s)");
+    Ok(())
+}
 
 const VISITOR_MESSAGE: &[u8] = b"struct ProfileBadge with 5 elements";
 const URL_PATH: &[u8] = b"/badge-icons/";
@@ -61,10 +137,7 @@ pub(crate) struct Located {
 
 /// the profile with the badge in, None = leave it alone
 pub(crate) fn rewrite(json: &[u8]) -> Option<Vec<u8>> {
-    if !DEVELOPERS
-        .iter()
-        .any(|id| memchr::memmem::find(json, id.as_bytes()).is_some())
-    {
+    if BADGES.read().ok()?.by_user.is_empty() {
         return None;
     }
     let mut v: Value = serde_json::from_slice(json).ok()?;
@@ -73,38 +146,53 @@ pub(crate) fn rewrite(json: &[u8]) -> Option<Vec<u8>> {
         .get("user")
         .and_then(|u| u.get("id"))
         .and_then(Value::as_str)?;
-    if !DEVELOPERS.contains(&user) {
+    let assigned = BADGES
+        .read()
+        .ok()?
+        .by_user
+        .get(user)
+        .cloned()
+        .unwrap_or_default();
+    if assigned.is_empty() {
         return None;
     }
     let Some(badges) = obj.get_mut("badges").and_then(Value::as_array_mut) else {
         shape_once(obj);
         return None;
     };
-    if badges
-        .iter()
-        .any(|b| b.get("id").and_then(Value::as_str) == Some(BADGE_ID))
-    {
-        return None;
+    let template = badges.first().cloned();
+    let mut added = 0;
+    for badge in assigned.iter().rev() {
+        let id = format!("cinder_{}", badge.id.replace('-', "_"));
+        if badges
+            .iter()
+            .any(|b| b.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        {
+            continue;
+        }
+        badges.insert(0, make_badge(template.as_ref(), badge));
+        added += 1;
     }
-    let badge = make_badge(badges.first());
-    badges.insert(0, badge);
-    serde_json::to_vec(&v).ok()
+    (added > 0).then(|| serde_json::to_vec(&v).ok()).flatten()
 }
 
 /// a copy of `template` (fields + types discord expects) made into ours
-fn make_badge(template: Option<&Value>) -> Value {
+fn make_badge(template: Option<&Value>, badge: &Badge) -> Value {
     let mut b = template
         .filter(|t| t.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}));
     if let Some(o) = b.as_object_mut() {
-        o.insert("id".into(), json!(BADGE_ID));
-        o.insert("description".into(), json!(DESCRIPTION));
-        o.insert("link".into(), json!(LINK));
-        o.insert("icon".into(), json!(ICON));
+        o.insert(
+            "id".into(),
+            json!(format!("cinder_{}", badge.id.replace('-', "_"))),
+        );
+        o.insert("description".into(), json!(badge.description));
+        o.insert("link".into(), json!(badge.link));
+        o.insert("icon".into(), json!(format!("cinder-{}", badge.id)));
         // a full url if it's text, anything else stays as discord sent it
         if o.get("icon_src").is_none_or(Value::is_string) {
-            o.insert("icon_src".into(), json!(ICON_URL));
+            o.insert("icon_src".into(), json!(badge.icon_url));
         }
     }
     b
@@ -115,7 +203,7 @@ fn shape_once(obj: &serde_json::Map<String, Value>) {
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Ordering::SeqCst) {
         let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
-        log::warn!("badges: a developer's profile has no badge list; its fields: {keys:?}");
+        log::warn!("badges: a matching profile has no badge list; its fields: {keys:?}");
     }
 }
 
@@ -260,7 +348,9 @@ fn locate_icons(pe: &Pe, ft: &FunctionTable) -> Result<Vec<u32>, String> {
         .collect();
     match found.len() {
         0 => Err("Discord's badge icon urls weren't found".into()),
-        n if n > MAX_HOOKS => Err(format!("{n} badge icon url builders found; refusing to guess")),
+        n if n > MAX_HOOKS => Err(format!(
+            "{n} badge icon url builders found; refusing to guess"
+        )),
         _ => Ok(found),
     }
 }
@@ -310,7 +400,14 @@ fn parse(s: &str) -> Option<Located> {
 }
 
 pub(crate) fn locate_cached(pe: &Pe) -> Result<Located, String> {
-    switch::cached(pe, "badges", || locate(pe), |l| verify(pe, l), parse, format)
+    switch::cached(
+        pe,
+        "badges",
+        || locate(pe),
+        |l| verify(pe, l),
+        parse,
+        format,
+    )
 }
 
 // the hooks
@@ -354,16 +451,33 @@ unsafe fn parse_hook(slot: usize, out: *mut u8, p: *const u8, len: usize) -> *mu
     orig(out, p, len)
 }
 
-/// ours gets the repo as cdn, everything else goes through as it is
-unsafe fn icon_hook(slot: usize, out: *mut u8, config: *const u8, p: *const u8, len: usize) -> *mut u8 {
+/// Cinder icons use their configured image as the CDN base. Discord's appended
+/// /badge-icons path becomes a harmless query after the question mark.
+unsafe fn icon_hook(
+    slot: usize,
+    out: *mut u8,
+    config: *const u8,
+    p: *const u8,
+    len: usize,
+) -> *mut u8 {
     let orig: IconFn = std::mem::transmute(ICON_ORIG[slot].load(Ordering::SeqCst));
-    if !p.is_null() && len == ICON.len() && std::slice::from_raw_parts(p, len) == ICON.as_bytes() {
-        if !ICON_ASKED.swap(true, Ordering::SeqCst) {
-            log::info!("badges: discord asked for the Cinder Developer icon url");
+    if !p.is_null() && len >= 8 && len <= 47 {
+        let icon = std::slice::from_raw_parts(p, len);
+        let image = BADGES.read().ok().and_then(|badges| {
+            std::str::from_utf8(icon)
+                .ok()
+                .and_then(|icon| badges.by_icon.get(icon))
+                .cloned()
+        });
+        if let Some(image) = image {
+            if !ICON_ASKED.swap(true, Ordering::SeqCst) {
+                log::info!("badges: discord asked for a Cinder badge icon url");
+            }
+            let base = format!("{image}?");
+            // A String {cap, ptr, len} as the builder reads it.
+            let fake: [usize; 3] = [0, base.as_ptr() as usize, base.len()];
+            return orig(out, fake.as_ptr() as *const u8, p, len);
         }
-        // a String {cap, ptr, len} as the builder reads it
-        let fake: [usize; 3] = [0, ICON_BASE.as_ptr() as usize, ICON_BASE.len()];
-        return orig(out, fake.as_ptr() as *const u8, p, len);
     }
     orig(out, config, p, len)
 }
@@ -441,6 +555,14 @@ pub(crate) fn start() {
     let spawned = std::thread::Builder::new()
         .name("cinder-badges".into())
         .spawn(|| {
+            match crate::breaker::guard("badges.refresh", refresh) {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    log::warn!("badges: couldn't load the manifest: {e}");
+                    return;
+                }
+                Err(_) => return,
+            }
             if let Ok(Err(e)) = crate::breaker::guard("badges.install", install) {
                 log::warn!("badges: not shown: {e}");
             }
@@ -454,6 +576,15 @@ pub(crate) fn start() {
 mod tests {
     use super::*;
 
+    const USER: &str = "1154095936033796226";
+
+    fn load() {
+        *BADGES.write().unwrap() = Snapshot::from_badges(read_manifest(br#"{"version":1,"badges":[
+            {"id":"developer","description":"Cinder Developer","link":"https://cinderclient.xyz","iconUrl":"https://cinderclient.xyz/favicon.png","users":["1154095936033796226"]},
+            {"id":"supporter","description":"Cinder Supporter","link":"","iconUrl":"https://cinderclient.xyz/api/images/abcdef0123456789abcdef0123456789.webp","users":["1154095936033796226"]}
+        ]}"#).unwrap());
+    }
+
     fn profile(id: &str, badges: Value) -> Vec<u8> {
         serde_json::to_vec(&json!({
             "user": { "id": id, "username": "someone" },
@@ -465,6 +596,7 @@ mod tests {
 
     #[test]
     fn a_developer_gets_the_badge_first_in_the_list() {
+        load();
         let theirs = json!([{
             "id": "active_developer",
             "description": "Active Developer",
@@ -472,28 +604,37 @@ mod tests {
             "link": "https://support-dev.discord.com",
             "icon_src": "https://cdn.discordapp.com/badge-icons/6bdc42827a38498929a4920da12695d9.png"
         }]);
-        let out = rewrite(&profile(DEVELOPERS[0], theirs)).expect("rewritten");
+        let out = rewrite(&profile(USER, theirs)).expect("rewritten");
         let v: Value = serde_json::from_slice(&out).unwrap();
         let badges = v["badges"].as_array().unwrap();
-        assert_eq!(badges.len(), 2);
-        assert_eq!(badges[0]["id"], BADGE_ID);
-        assert_eq!(badges[0]["icon"], ICON);
-        assert_eq!(badges[0]["icon_src"], ICON_URL);
-        assert_eq!(badges[1]["id"], "active_developer", "theirs stay");
+        assert_eq!(badges.len(), 3);
+        assert_eq!(badges[0]["id"], "cinder_developer");
+        assert_eq!(badges[0]["icon"], "cinder-developer");
+        assert_eq!(
+            badges[0]["icon_src"],
+            "https://cinderclient.xyz/favicon.png"
+        );
+        assert_eq!(badges[1]["id"], "cinder_supporter");
+        assert_eq!(badges[2]["id"], "active_developer", "theirs stay");
         assert_eq!(v["user"]["username"], "someone");
         assert!(rewrite(&out).is_none(), "never twice");
     }
 
     #[test]
     fn a_copy_keeps_fields_and_types_discord_sent() {
+        load();
         let theirs = json!([{"id": "x", "description": "d", "icon": "i", "icon_src": {"kind": 1}, "extra": 5}]);
-        let out = rewrite(&profile(DEVELOPERS[1], theirs)).unwrap();
+        let out = rewrite(&profile(USER, theirs)).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
-        assert_eq!(v["badges"][0]["icon_src"], json!({"kind": 1}), "not text: left alone");
+        assert_eq!(
+            v["badges"][0]["icon_src"],
+            json!({"kind": 1}),
+            "not text: left alone"
+        );
         assert_eq!(v["badges"][0]["extra"], 5);
-        assert_eq!(v["badges"][0]["link"], LINK);
+        assert_eq!(v["badges"][0]["link"], "https://cinderclient.xyz");
         // no badge to copy: all five fields
-        let out = rewrite(&profile(DEVELOPERS[1], json!([]))).unwrap();
+        let out = rewrite(&profile(USER, json!([]))).unwrap();
         let v: Value = serde_json::from_slice(&out).unwrap();
         let b = v["badges"][0].as_object().unwrap();
         for k in ["id", "description", "icon", "link", "icon_src"] {
@@ -503,12 +644,21 @@ mod tests {
 
     #[test]
     fn everyone_else_and_odd_json_go_through_untouched() {
+        load();
         assert!(rewrite(&profile("123", json!([]))).is_none());
         // a developer's id somewhere else in someone else's profile
-        let v = json!({"user": {"id": "123"}, "badges": [], "note": DEVELOPERS[0]});
+        let v = json!({"user": {"id": "123"}, "badges": [], "note": USER});
         assert!(rewrite(&serde_json::to_vec(&v).unwrap()).is_none());
         assert!(rewrite(b"not json 1154095936033796226").is_none());
-        assert!(rewrite(&serde_json::to_vec(&json!({"user": {"id": DEVELOPERS[0]}})).unwrap()).is_none());
+        assert!(rewrite(&serde_json::to_vec(&json!({"user": {"id": USER}})).unwrap()).is_none());
+    }
+
+    #[test]
+    fn invalid_manifest_does_not_replace_badges() {
+        load();
+        assert!(read_manifest(br#"{"version":2,"badges":[]}"#).is_err());
+        assert!(read_manifest(br#"{"version":1,"badges":[{"id":"bad_id","description":"x","link":"","iconUrl":"https://example.com/x.png","users":[]}] }"#).is_err());
+        assert!(rewrite(&profile(USER, json!([]))).is_some());
     }
 
     #[test]
@@ -518,7 +668,13 @@ mod tests {
             icons: vec![0xf3e134e],
         };
         assert_eq!(parse(&format(&l)), Some(l));
-        assert_eq!(parse("p ;i 1"), Some(Located { parse: vec![], icons: vec![1] }));
+        assert_eq!(
+            parse("p ;i 1"),
+            Some(Located {
+                parse: vec![],
+                icons: vec![1]
+            })
+        );
         assert!(parse("garbage").is_none());
     }
 
