@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+mod desktop_icon;
 mod directory;
 mod toasts;
 
@@ -65,6 +66,7 @@ pub struct SettingsApp {
     show_format: bool,
     /// the theme builder replaces the themes page while open
     builder: Option<super::theme_builder::Builder>,
+    icon_picker: desktop_icon::Picker,
     /// builder preview switch in flight
     preview_pending: Option<Receiver<LiveOutcome>>,
     /// plugin settings being edited, (plugin, setting) -> what's typed / dragged / picked
@@ -127,6 +129,7 @@ impl SettingsApp {
             filter: Filter::All,
             show_format: false,
             builder: None,
+            icon_picker: Default::default(),
             preview_pending: None,
             plugin_text: HashMap::new(),
             plugin_num: HashMap::new(),
@@ -1883,6 +1886,10 @@ impl SettingsApp {
             Action::Preview(spec) => self.start_preview(ui.ctx(), spec),
             Action::Save => self.save_builder(ui.ctx()),
             Action::Delete => self.delete_builder(ui.ctx()),
+        }
+        if self.builder.is_some() {
+            ui.add_space(16.0);
+            self.desktop_icon_card(ui);
         }
     }
 

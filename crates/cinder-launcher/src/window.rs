@@ -469,7 +469,12 @@ pub fn show() -> Shown {
         .with_inner_size(SIZE)
         .with_resizable(false)
         .with_decorations(false);
-    if let Some(i) = icon_image(64, None) {
+    // the desktop icon picked in cinder, else the exe's own
+    let picked = crate::update::bin_dir()
+        .and_then(|b| b.parent().map(|r| r.join("cinder.ico")))
+        .filter(|p| p.is_file());
+    let logo = move |size| icon_image(size, picked.as_deref()).or_else(|| icon_image(size, None));
+    if let Some(i) = logo(64) {
         viewport = viewport.with_icon(egui::IconData {
             rgba: i.as_raw().to_vec(),
             width: 64,
@@ -488,7 +493,7 @@ pub fn show() -> Shown {
         Box::new(move |cc| {
             round_corners(cc);
             Ok(Box::new(App {
-                view: View::new(&cc.egui_ctx, icon_image(128, None)),
+                view: View::new(&cc.egui_ctx, logo(128)),
                 saw_end: flag,
             }))
         }),

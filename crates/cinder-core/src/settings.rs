@@ -38,6 +38,8 @@ pub struct Settings {
     /// update. they go back on once, then whatever's picked stays. missing = not done
     #[serde(default)]
     pub inside_discord_reset: bool,
+    /// cinder's shortcut icon: "original", one of desktop_icon's, "custom". none = never picked
+    pub desktop_icon: Option<String>,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             spotify_folded: false,
             sounds: BTreeMap::new(),
             inside_discord_reset: true,
+            desktop_icon: None,
         }
     }
 }

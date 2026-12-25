@@ -87,6 +87,16 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
   `themes\<name>.json` (editing keeps the file) and applies it; *Copy as JSON*
   is for sharing.
 
+  At the bottom of the builder, **Desktop icon** changes the icon on Cinder's
+  desktop and Start menu shortcuts: Cinder's own, six others (Ember, Autumn,
+  Frost, Forest, Blood Moon, Festive), or an uploaded PNG, JPEG, BMP or ICO
+  picture (up to 25 MB, made square and saved as `icons\custom.ico`). The
+  installer's shortcuts point at `%LocalAppData%\Cinder\cinder.ico`, so Cinder
+  rewrites that file (keeping the installer's copy as `icons\installed.ico`) and
+  tells Explorer to refresh. If an installer update puts its own icon back,
+  Cinder puts the picked one back at the next start. The launcher's window shows
+  the picked icon too. It doesn't change with the theme.
+
   How it works: at start-up Cinder rewrites the colour values in Phoenix's
   embedded theme document before Phoenix reads it. While Discord runs, Cinder
   finds Phoenix's parsed colour table and its in-memory copies by their exact

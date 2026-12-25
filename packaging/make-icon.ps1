@@ -1,11 +1,16 @@
 # launcher icon: cinder.png -> cinder.ico, cropped, 16-256 px pngs inside
 # run: powershell -ExecutionPolicy Bypass -File packaging\make-icon.ps1
+# the desktop icon choices: -Source x.png -Into crates\cinder-core\assets\icons\x.ico -Threshold 160
+# (a higher threshold so stray specks around the glow don't widen the crop)
+param([string]$Source, [string]$Into, [int]$Threshold = 24)
 
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 $root = Split-Path -Parent $PSScriptRoot
 $assets = Join-Path $root "crates\cinder-launcher\assets"
-$orig = [System.Drawing.Bitmap]::FromFile((Join-Path $assets "cinder.png"))
+if (-not $Source) { $Source = Join-Path $assets "cinder.png" }
+if (-not $Into) { $Into = Join-Path $assets "cinder.ico" }
+$orig = [System.Drawing.Bitmap]::FromFile((Resolve-Path $Source).Path)
 # a big source gets scaled down first, a per pixel scan of 5120x5120 takes ages
 $work = [Math]::Min(1024, $orig.Width)
 $src = New-Object System.Drawing.Bitmap $work, $work, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
@@ -27,7 +32,7 @@ $src.UnlockBits($data)
 for ($y = 0; $y -lt $src.Height; $y++) {
     $row = $y * $data.Stride
     for ($x = 0; $x -lt $src.Width; $x++) {
-        if ($bytes[$row + $x * 4 + 3] -gt 24) {
+        if ($bytes[$row + $x * 4 + 3] -gt $Threshold) {
             if ($x -lt $minX) { $minX = $x }; if ($x -gt $maxX) { $maxX = $x }
             if ($y -lt $minY) { $minY = $y }; if ($y -gt $maxY) { $maxY = $y }
         }
@@ -72,6 +77,6 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 }
 foreach ($p in $pngs) { $w.Write($p) }
 $w.Flush()
-$ico = Join-Path $assets "cinder.ico"
+$ico = [System.IO.Path]::GetFullPath($Into)
 [System.IO.File]::WriteAllBytes($ico, $out.ToArray())
 Write-Host ("wrote {0} ({1} bytes, sizes {2})" -f $ico, $out.Length, ($sizes -join ", "))

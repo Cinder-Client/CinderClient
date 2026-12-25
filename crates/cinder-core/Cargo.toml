@@ -17,7 +17,7 @@ cinder-locator.workspace = true
 iced-x86.workspace = true
 eframe = { version = "0.33.3", default-features = false, features = ["glow", "default_fonts"] }
 # spotify covers
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
 log.workspace = true
 memchr = "2.8.4"
 miniz_oxide = "0.8"

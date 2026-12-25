@@ -22,6 +22,7 @@ mod image;
 mod imports;
 mod logging;
 mod message_log;
+mod desktop_icon;
 mod notifications;
 mod notify;
 mod overlay;
@@ -118,6 +119,9 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     let _ = breaker::guard("badges.start", badges::start);
     let _ = breaker::guard("plugins.start", plugins::start);
     let _ = breaker::guard("directory.start", directory::start);
+    let _ = breaker::guard("desktop_icon.keep", || {
+        desktop_icon::keep(&settings::Settings::load())
+    });
     // settings window works even if something above failed
     let _ = breaker::guard("ui.start", ui::start);
     0
