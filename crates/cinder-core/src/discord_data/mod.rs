@@ -46,6 +46,7 @@ pub(crate) const WATCHED: &[&str] = &[
     "RELATIONSHIP_UPDATE",
     "RELATIONSHIP_REMOVE",
     "USER_UPDATE",
+    "SESSIONS_REPLACE",
     "VOICE_STATE_UPDATE",
     "VOICE_STATE_UPDATE_BATCH",
 ];
@@ -70,6 +71,9 @@ enum Msg {
 
 static TX: OnceLock<SyncSender<Msg>> = OnceLock::new();
 static WANTED: AtomicBool = AtomicBool::new(false);
+/// messages only go by while a plugin allowed to read them listens
+static MESSAGES_WANTED: AtomicBool = AtomicBool::new(false);
+const MESSAGE_CREATE: &str = "MESSAGE_CREATE";
 static WORLD: Mutex<Option<World>> = Mutex::new(None);
 static FIELDS: OnceLock<ChannelFields> = OnceLock::new();
 static DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -100,6 +104,10 @@ fn send(m: Msg) {
 
 /// the name if it's one to pass on. READY always is, others use it too
 pub(crate) fn watched(name: &str) -> Option<&'static str> {
+    if name == MESSAGE_CREATE {
+        let on = WANTED.load(Ordering::Relaxed) && MESSAGES_WANTED.load(Ordering::Relaxed);
+        return on.then_some(MESSAGE_CREATE);
+    }
     let known = WATCHED.iter().copied().find(|w| *w == name)?;
     (known == "READY" || WANTED.load(Ordering::Relaxed)).then_some(known)
 }
@@ -164,6 +172,22 @@ pub(crate) fn start() -> Result<(), String> {
 }
 
 /// from now on events get kept
+/// a plugin allowed to read messages listens for them
+pub(crate) fn want_messages() {
+    MESSAGES_WANTED.store(true, Ordering::SeqCst);
+}
+
+/// discord is the window in front, so it shows what's open itself
+fn discord_in_front() -> bool {
+    #[cfg(test)]
+    return false;
+    #[cfg(not(test))]
+    {
+        let d = crate::overlay::main_hwnd();
+        !d.is_null() && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == d
+    }
+}
+
 pub(crate) fn want() {
     if !WANTED.swap(true, Ordering::SeqCst) {
         send(Msg::Fill);
@@ -238,7 +262,10 @@ impl Worker {
                     log::info!("discord data: first {name}: {}", shape(&json));
                 }
                 let news = with(|w| w.event(name, &json));
-                for n in news {
+                for mut n in news {
+                    if n.event == world::MESSAGE && !discord_in_front() {
+                        n.data["seen"] = false.into();
+                    }
                     crate::plugins::emit_data(n);
                 }
                 if ["READY", "RESUMED", "INITIAL_GUILD"].contains(&name) {
@@ -378,12 +405,13 @@ pub(crate) fn news_so_far() -> Vec<world::News> {
 }
 
 /// needed by these events
-pub(crate) const EVENTS: [&str; 5] = [
+pub(crate) const EVENTS: [&str; 6] = [
     world::READY,
     world::FRIEND_STATUS,
     world::VOICE_JOINED,
     world::VOICE_LEFT,
     world::PLACE_CHANGED,
+    world::MESSAGE,
 ];
 
 /// at startup before discord connects, so its first events get seen
@@ -438,7 +466,7 @@ pub(crate) mod tests {
     #[test]
     fn only_known_events_go_on() {
         assert_eq!(watched("READY"), Some("READY"));
-        assert_eq!(watched("MESSAGE_CREATE"), None);
+        assert_eq!(watched("MESSAGE_CREATE"), None, "only while a plugin reads them");
         assert_eq!(watched("VOICE_SERVER_UPDATE"), None);
     }
 }

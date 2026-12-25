@@ -21,11 +21,18 @@ pub(crate) const FRIENDS: &str = "friends";
 pub(crate) const VOICE_MEMBERS: &str = "voice-members";
 pub(crate) const SERVERS: &str = "servers";
 pub(crate) const PLACE: &str = "current-channel";
+/// new messages as they come, text included
+pub(crate) const MESSAGES: &str = "messages";
 
 pub(crate) const READY: &str = "cinder.data-ready";
 pub(crate) const FRIEND_STATUS: &str = "cinder.friend-status";
 pub(crate) const VOICE_JOINED: &str = "cinder.voice-member-joined";
 pub(crate) const VOICE_LEFT: &str = "cinder.voice-member-left";
+pub(crate) const MESSAGE: &str = "cinder.message";
+/// a message's text for plugins, longer ones get cut
+const MAX_MESSAGE: usize = 4000;
+/// discord's flag for @silent messages
+const SILENT: u64 = 1 << 12;
 pub(crate) const PLACE_CHANGED: &str = "cinder.place-changed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +208,8 @@ pub(crate) struct World {
     /// private channels: name, kind
     dms: HashMap<u64, (String, u16)>,
     open: Option<u64>,
+    /// mine, from my sessions
+    my_status: Option<Status>,
 }
 
 fn id(v: &Value) -> Option<u64> {
@@ -376,6 +385,8 @@ impl World {
                 }
             }
             "USER_UPDATE" => self.user(&v),
+            "SESSIONS_REPLACE" => self.sessions(&v),
+            "MESSAGE_CREATE" => self.message(&v, &mut news),
             "VOICE_STATE_UPDATE" => {
                 if let Some(g) = guild {
                     self.voice(g, &v, &mut news);
@@ -453,7 +464,86 @@ impl World {
         for p in items(&f, "presences") {
             self.quiet_presence(&value(p));
         }
+        if let Some(s) = f.get("sessions") {
+            self.sessions(&value(s));
+        }
         true
+    }
+
+    /// my own status: the "all" session is all of them together
+    fn sessions(&mut self, v: &Value) {
+        let all = list(v).find(|s| s["session_id"] == "all");
+        let active = list(v).find(|s| yes(&s["active"]));
+        if let Some(s) = all.or(active).or_else(|| list(v).next()) {
+            if let Some(st) = s["status"].as_str() {
+                self.my_status = Some(Status::of(st));
+            }
+        }
+    }
+
+    /// a new message, for plugins allowed to read them. nothing of it is kept
+    fn message(&mut self, v: &Value, news: &mut Vec<News>) {
+        let (Some(m), Some(c)) = (id(&v["id"]), id(&v["channel_id"])) else {
+            return;
+        };
+        let author = &v["author"];
+        let Some(a) = id(&author["id"]) else { return };
+        self.user(author);
+        let guild = id(&v["guild_id"]);
+        let (channel, kind) = match guild {
+            Some(g) => {
+                let ch = self.guilds.get(&g).and_then(|x| x.channels.get(&c));
+                (
+                    ch.map(|x| x.name.clone()).unwrap_or_default(),
+                    ch.map_or("text", |x| kind_name(x.kind)),
+                )
+            }
+            None => match self.dms.get(&c) {
+                Some((n, k)) => (n.clone(), kind_name(*k)),
+                None => (self.person(a).name, "dm"),
+            },
+        };
+        let me = self.me;
+        let mentions_me = me.is_some_and(|me| list(&v["mentions"]).any(|u| id(&u["id"]) == Some(me)));
+        let my_roles: Vec<u64> = guild
+            .zip(me)
+            .and_then(|(g, me)| self.guilds.get(&g)?.members.get(&me))
+            .map(|m| m.roles.clone())
+            .unwrap_or_default();
+        let role_mentioned = list(&v["mention_roles"])
+            .filter_map(id)
+            .any(|r| my_roles.contains(&r));
+        let reply_to_me = me.is_some_and(|me| id(&v["referenced_message"]["author"]["id"]) == Some(me));
+        let mut person = self.person_json(a);
+        if let Some(nick) = text(&v["member"]["nick"]) {
+            person["name"] = json!(nick);
+        }
+        let mut body: String = v["content"].as_str().unwrap_or_default().to_string();
+        if body.len() > MAX_MESSAGE {
+            let mut cut = MAX_MESSAGE;
+            while !body.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            body.truncate(cut);
+        }
+        news.push(News {
+            event: MESSAGE,
+            permission: Some(MESSAGES),
+            data: json!({
+                "id": m.to_string(),
+                "server": guild.map(|g| json!({ "id": g.to_string(), "name": self.server_name(g) })),
+                "channel": { "id": c.to_string(), "name": channel, "kind": kind },
+                "author": person,
+                "text": body,
+                "attachments": list(&v["attachments"]).count(),
+                "mentions-me": mentions_me || role_mentioned,
+                "mentions-everyone": yes(&v["mention_everyone"]),
+                "reply-to-me": reply_to_me,
+                "silent": v["flags"].as_u64().is_some_and(|f| f & SILENT != 0),
+                "seen": self.open == Some(c),
+                "my-status": self.my_status.map_or("unknown", Status::name),
+            }),
+        });
     }
 
     fn supplemental(&mut self, v: &Value) {
@@ -986,6 +1076,55 @@ pub(crate) mod tests {
 
     fn send(w: &mut World, name: &str, v: Value) -> Vec<News> {
         w.event(name, v.to_string().as_bytes())
+    }
+
+    #[test]
+    fn messages_say_who_where_and_whether_its_for_me() {
+        let mut w = world();
+        let mut r = ready();
+        r["sessions"] = json!([{"session_id": "a", "status": "online", "active": true},
+                               {"session_id": "all", "status": "dnd"}]);
+        assert_eq!(send(&mut w, "READY", r).len(), 1);
+        let m = |extra: Value| {
+            let mut v = json!({"id": "5000", "channel_id": "11", "guild_id": "1",
+                "author": {"id": "101", "username": "ann", "global_name": "Ann"},
+                "member": {"nick": "Annie"}, "content": "hello", "mentions": [], "mention_roles": []});
+            for (k, x) in extra.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            v
+        };
+        let n = send(&mut w, "MESSAGE_CREATE", m(json!({})));
+        assert_eq!(n.len(), 1);
+        assert_eq!((n[0].event, n[0].permission), (MESSAGE, Some(MESSAGES)));
+        let d = &n[0].data;
+        assert_eq!(d["server"], json!({"id": "1", "name": "One"}));
+        assert_eq!(d["channel"], json!({"id": "11", "name": "general", "kind": "text"}));
+        assert_eq!(d["author"]["name"], "Annie");
+        assert_eq!(d["text"], "hello");
+        assert_eq!(d["my-status"], "dnd", "the all session wins");
+        assert_eq!(d["mentions-me"], false);
+        assert_eq!(d["silent"], false);
+
+        let d = &send(&mut w, "MESSAGE_CREATE", m(json!({"mention_roles": ["15"], "flags": 4096})))[0].data;
+        assert_eq!(d["mentions-me"], true, "my role");
+        assert_eq!(d["silent"], true);
+        let d = &send(&mut w, "MESSAGE_CREATE", m(json!({"mentions": [{"id": "100"}]})))[0].data;
+        assert_eq!(d["mentions-me"], true);
+        let reply = json!({"referenced_message": {"author": {"id": "100"}}});
+        assert_eq!(send(&mut w, "MESSAGE_CREATE", m(reply))[0].data["reply-to-me"], true);
+
+        let dm = json!({"id": "5001", "channel_id": "900", "author": {"id": "101", "username": "ann"}, "content": "hi"});
+        let d = &send(&mut w, "MESSAGE_CREATE", dm)[0].data;
+        assert_eq!(d["server"], Value::Null);
+        assert_eq!(d["channel"]["kind"], "dm");
+
+        send(&mut w, "SESSIONS_REPLACE", json!([{"session_id": "all", "status": "online"}]));
+        let long = "x".repeat(MAX_MESSAGE + 10);
+        let d = &send(&mut w, "MESSAGE_CREATE", m(json!({"content": long})))[0].data;
+        assert_eq!(d["my-status"], "online");
+        assert_eq!(d["text"].as_str().unwrap().len(), MAX_MESSAGE);
+        assert!(send(&mut w, "MESSAGE_CREATE", json!({"id": "1"})).is_empty());
     }
 
     #[test]

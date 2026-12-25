@@ -379,6 +379,12 @@ fn sync_with_settings(
                     }
                 }
                 if wants_data(&entry.events) {
+                    let messages = crate::discord_data::world::MESSAGES;
+                    if listens(&entry.events, crate::discord_data::world::MESSAGE)
+                        && st.granted.contains(messages)
+                    {
+                        crate::discord_data::want_messages();
+                    }
                     crate::discord_data::open()?;
                 }
                 p.start().map(|()| p)

@@ -361,6 +361,10 @@ pub fn permission_text(p: &str) -> (String, &'static str) {
             "See your friends",
             "Your friend list, and when friends go online or offline.",
         ),
+        world::MESSAGES => (
+            "Read new messages",
+            "Each message you get from now on, in your servers and DMs: its text, who sent it and where. Nothing from before.",
+        ),
         _ => ("", ""),
     };
     if !known.0.is_empty() {
@@ -388,6 +392,7 @@ pub fn could_share_data(permissions: &[String]) -> bool {
         world::SERVERS,
         world::VOICE_MEMBERS,
         world::FRIENDS,
+        world::MESSAGES,
     ];
     permissions.iter().any(|p| data.contains(&p.as_str()))
         && permissions

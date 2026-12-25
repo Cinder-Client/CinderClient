@@ -576,6 +576,20 @@ host::notify("Time for a break", "You've been in this call for an hour.")?;
 
 Added in Cinder 0.0.8: a plugin that calls it won't load in older versions.
 
+### `notify-link(title: string, text: string, link: string) -> result<_, string>`
+
+The same as `notify`, and clicking the notification opens a place in Discord. `link` has
+to be `discord://-/channels/<server id or @me>/<channel id>`, with `/<message id>` after
+it to open that message. Anything else is an error. It counts toward `notify`'s 5 a
+minute.
+
+```rust
+let link = format!("discord://-/channels/{server}/{channel}/{message}");
+host::notify_link("Ann (#general)", "is anyone around?", &link)?;
+```
+
+Added in Cinder 0.0.13: a plugin that calls it won't load in older versions.
+
 ### `show-notice(title: string, text: string, kind: notice-kind) -> result<_, string>`
 
 Pops up an in-app notification: a small card in the top right corner of Discord's
@@ -1143,6 +1157,43 @@ permission `voice-members`.
 
 Added in Cinder 0.0.9.
 
+#### `cinder.message`
+
+A new message in one of the user's servers or DMs, as it arrives. Needs the permission
+`messages`. Messages from before the plugin started don't come.
+
+```json
+{
+  "id": "1300000000000000003",
+  "server": { "id": "1234", "name": "My server" },
+  "channel": { "id": "5678", "name": "general", "kind": "text" },
+  "author": { "id": "42", "name": "Ann", "username": "ann", "bot": false, "me": false },
+  "text": "is anyone around?",
+  "attachments": 0,
+  "mentions-me": false,
+  "mentions-everyone": false,
+  "reply-to-me": false,
+  "silent": false,
+  "seen": false,
+  "my-status": "dnd"
+}
+```
+
+- `server` is `null` in a DM or group DM; `kind` is then `dm` or `group-dm`.
+- `author.name` is their nickname in that server if they have one. The user's own
+  messages come too (`"me": true`).
+- `mentions-me` is true for an @mention of the user or of one of their roles.
+  `@everyone` and `@here` are `mentions-everyone`.
+- `silent` is a message sent with `@silent`.
+- `seen` is true when that channel is open and Discord is the window in front, so the
+  user already sees it.
+- `my-status` is the user's own status: `online`, `idle`, `dnd`, `offline`, or
+  `unknown` before Discord said.
+- `text` is cut after 4000 bytes. Never write it to the log: plugin log lines go into
+  Cinder's log file.
+
+Added in Cinder 0.0.13.
+
 > List the events above by name. `"*"` delivers them too, but doesn't make Cinder start
 > reading Discord's data.
 
@@ -1200,6 +1251,7 @@ current state.
 | `servers` | "See your servers" | `data.servers`, `channels`, `roles` and `members` |
 | `voice-members` | "See who's in voice channels" | `data.voice-members`, `cinder.voice-member-joined` and `-left` |
 | `friends` | "See your friends" | `data.friends`, `cinder.friend-status` |
+| `messages` | "Read new messages" | `cinder.message` |
 
 Everything else in this document works without one.
 
@@ -1730,6 +1782,11 @@ interface host {
     /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
     notify: func(title: string, text: string) -> result<_, string>;
 
+    /// the same, and a click opens that place in discord. `link` is
+    /// discord://-/channels/<server id or @me>/<channel id>, a message id after another /
+    /// opens that message. counts toward notify's 5 a minute. added in cinder 0.0.13
+    notify-link: func(title: string, text: string, link: string) -> result<_, string>;
+
     /// how an in-app notification looks: its colour and icon
     enum notice-kind {
         info,
@@ -2010,6 +2067,11 @@ world plugin {
     ///   {"id", "name"}, "friend": true or false (only with "friends" allowed too)}
     /// - cinder.voice-member-left, the same. moving to another channel is a left and a
     ///   joined. both need "voice-members"
+    /// - cinder.message {"id", "server": {"id", "name"} or null, "channel": {"id", "name",
+    ///   "kind"}, "author": {...}, "text", "attachments": how many, "mentions-me" (me or a
+    ///   role of mine), "mentions-everyone", "reply-to-me", "silent" (@silent),
+    ///   "seen" (open in discord while it's in front), "my-status": online, idle, dnd,
+    ///   offline or unknown}, a new message. needs "messages". added in cinder 0.0.13
     export on-event: func(name: string, data: string);
 
     export on-timer: func(id: u32);

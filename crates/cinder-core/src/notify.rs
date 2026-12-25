@@ -55,6 +55,28 @@ pub(crate) fn from_plugin(plugin: &str, title: &str, text: &str) -> Result<(), S
     send(toast_for(plugin, title, text)?)
 }
 
+/// the same, a click opens `link`: only a place in discord
+pub(crate) fn from_plugin_link(plugin: &str, title: &str, text: &str, link: &str) -> Result<(), String> {
+    if !discord_place(link) {
+        return Err("the link has to be discord://-/channels/<server id or @me>/<channel id>[/<message id>]".into());
+    }
+    let mut t = toast_for(plugin, title, text)?;
+    t.launch = link.to_string();
+    send(t)
+}
+
+fn discord_place(link: &str) -> bool {
+    let Some(rest) = link.strip_prefix("discord://-/channels/") else {
+        return false;
+    };
+    let snowflake = |s: &str| (15..=20).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let p: Vec<&str> = rest.split('/').collect();
+    (2..=3).contains(&p.len())
+        && (p[0] == "@me" || snowflake(p[0]))
+        && snowflake(p[1])
+        && p.get(2).is_none_or(|m| snowflake(m))
+}
+
 fn send(t: Toast) -> Result<(), String> {
     #[cfg(test)]
     if tests::keep(&t) {
@@ -97,6 +119,31 @@ pub(crate) mod tests {
     pub(super) fn keep(t: &Toast) -> bool {
         KEPT.with(|k| k.borrow_mut().push(t.clone()));
         true
+    }
+
+    #[test]
+    fn links_only_go_to_places_in_discord() {
+        let c = "123456789012345678";
+        for ok in [
+            format!("discord://-/channels/@me/{c}"),
+            format!("discord://-/channels/{c}/{c}"),
+            format!("discord://-/channels/{c}/{c}/{c}"),
+        ] {
+            assert!(discord_place(&ok), "{ok}");
+        }
+        for bad in [
+            "https://example.com".to_string(),
+            format!("discord://-/users/{c}"),
+            format!("discord://-/channels/{c}"),
+            format!("discord://-/channels/{c}/{c}/{c}/{c}"),
+            format!("discord://-/channels/{c}/x{c}"),
+            format!("discord://-/channels/{c}/{c}?a=\"b\""),
+        ] {
+            assert!(!discord_place(&bad), "{bad}");
+        }
+        from_plugin_link("P", "Title", "text", &format!("discord://-/channels/@me/{c}")).unwrap();
+        assert_eq!(kept().last().unwrap().launch, format!("discord://-/channels/@me/{c}"));
+        assert!(from_plugin_link("P", "Title", "", "https://x.com").is_err());
     }
 
     pub(crate) fn kept() -> Vec<Toast> {

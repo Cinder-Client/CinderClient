@@ -780,6 +780,14 @@ impl cinder::plugin::host::Host for State {
         Ok(())
     }
 
+    fn notify_link(&mut self, title: String, text: String, link: String) -> Result<(), String> {
+        self.notified
+            .check(NOTIFICATIONS_PER_MINUTE, "show up to 5 notifications")?;
+        crate::notify::from_plugin_link(&self.name, &title, &text, &link)?;
+        self.notified.note();
+        Ok(())
+    }
+
     fn show_notice(&mut self, title: String, text: String, kind: NoticeKind) -> Result<(), String> {
         use crate::notifications::Kind as N;
         self.noticed

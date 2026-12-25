@@ -1,0 +1,342 @@
+/// interface between cinder and its plugins
+///
+/// a plugin is a wasm component targeting the `plugin` world below, any language that
+/// builds components works (js/ts with jco componentize, rust with wit-bindgen...)
+///
+/// sandboxed: only what this file offers. wasi is there because runtimes expect it but
+/// with no files, env or network. anything sensitive needs a permission declared in
+/// plugin.json and granted in settings
+package cinder:plugin@0.1.0;
+
+/// what every plugin gets
+interface host {
+    enum level { debug, info, warn, error }
+
+    /// a log line under the plugin's name
+    log: func(level: level, message: string);
+
+    /// own storage, small text values that survive restarts
+    /// keys up to 256 bytes, values up to 64 KiB, 1 MiB total
+    storage-get: func(key: string) -> option<string>;
+    storage-set: func(key: string, value: string) -> result<_, string>;
+    storage-delete: func(key: string);
+    storage-keys: func() -> list<string>;
+
+    /// on-timer(id) after `delay-ms` (min 50), then every `delay-ms` if `repeat`
+    /// same id again replaces it, max 32 timers
+    set-timer: func(id: u32, delay-ms: u32, repeat: bool) -> result<_, string>;
+    clear-timer: func(id: u32);
+
+    /// ms since the unix epoch
+    now-ms: func() -> u64;
+
+    /// granted in settings (also has to be listed under "permissions" in plugin.json)
+    has-permission: func(permission: string) -> bool;
+
+    /// one of the plugin's own settings (listed under "settings" in plugin.json, shown on
+    /// its page) as json: true, 4, "text", "#ff8a3d". its default until changed, none for
+    /// an id plugin.json doesn't list. a change arrives as the event
+    /// "cinder.settings-changed" with {"id": ..., "value": ...}, listed in "events" or not
+    setting-get: func(id: string) -> option<string>;
+
+    /// a windows notification with the plugin's name under it. a click just closes it
+    /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
+    notify: func(title: string, text: string) -> result<_, string>;
+
+    /// the same, and a click opens that place in discord. `link` is
+    /// discord://-/channels/<server id or @me>/<channel id>, a message id after another /
+    /// opens that message. counts toward notify's 5 a minute. added in cinder 0.0.13
+    notify-link: func(title: string, text: string, link: string) -> result<_, string>;
+
+    /// how an in-app notification looks: its colour and icon
+    enum notice-kind {
+        info,
+        success,
+        warning,
+        error,
+    }
+
+    /// an in-app notification: a card that pops up top right over discord (or in cinder's
+    /// own window while that's in front) with the plugin's name under it. a click closes
+    /// it, otherwise it goes after 5 s (info, success), 8 s (warning) or 10 s (error).
+    /// three show at once, the rest wait their turn. the same title and text again while
+    /// it's up just keeps it up longer. title up to 80 characters, text up to 200 (longer
+    /// ones get cut), 6 a minute. added in cinder 0.0.13
+    show-notice: func(title: string, text: string, kind: notice-kind) -> result<_, string>;
+
+    /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
+    /// there's no way to read what's on it
+    copy-text: func(text: string) -> result<_, string>;
+}
+
+/// https requests and links, to the sites listed under "permissions" in plugin.json as
+/// "web:api.example.com". each one gets allowed on its own in settings, and covers that
+/// exact name only. no discord addresses, no ip addresses, nothing on the local network
+interface web {
+    record request {
+        /// GET, HEAD, POST, PUT, PATCH or DELETE
+        method: string,
+        /// https://...
+        url: string,
+        /// up to 8 KiB. host, cookie, user-agent and the like can't be set
+        headers: list<tuple<string, string>>,
+        /// up to 256 KiB
+        body: option<string>,
+    }
+
+    /// returns right away, the answer is the event "cinder.web-response" (listed in
+    /// "events" or not) with the same id: {"id", "status", "type", "location", "body"}, or
+    /// {"id", "error"} if there was none. up to 1 MiB. redirects aren't followed.
+    /// 4 at once, 60 a minute
+    send: func(id: u32, request: request) -> result<_, string>;
+
+    /// opens the user's browser, 3 a minute
+    open-link: func(url: string) -> result<_, string>;
+}
+
+/// text and buttons in discord's top bar, right of its back/forward buttons. cinder draws
+/// them. they go away when the plugin stops, and ones that don't fit aren't shown
+interface top-bar {
+    record item {
+        /// up to 40 characters
+        text: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// "#rrggbb" = a pill in that colour, none = plain grey text
+        color: option<string>,
+        /// true = can be clicked: the event "cinder.top-bar-click" with {"id": ...}, listed
+        /// in "events" or not
+        button: bool,
+    }
+
+    /// fails if this discord build's top bar can't be found. set-item checks too, this one
+    /// is for finding out in start
+    check: func() -> result<_, string>;
+
+    /// adds an item, or changes the one with this id. up to 3 per plugin
+    set-item: func(id: u32, item: item) -> result<_, string>;
+    remove-item: func(id: u32);
+}
+
+/// what discord knows: the open channel, servers, people, voice channels, friends. only
+/// for looking, nothing here changes anything. ids are discord's, as text
+///
+/// each kind needs its permission (in plugin.json, allowed in settings): "current-channel",
+/// "servers", "voice-members", "friends"
+///
+/// it comes from what discord gets sent, so it's there from cinder.data-ready on. until
+/// then everything but current-place is an error. discord doesn't load all of it: members
+/// are the ones it has shown or needed so far, and big servers are updated less often
+/// while they aren't open
+interface data {
+    enum status { online, idle, dnd, offline }
+
+    record person {
+        id: string,
+        /// their display name. empty if discord hasn't said it yet
+        name: string,
+        username: string,
+        bot: bool,
+        /// the user themselves
+        me: bool,
+    }
+
+    record place {
+        /// none in a dm
+        server-id: option<string>,
+        server-name: option<string>,
+        channel-id: string,
+        /// who it's with in a dm
+        channel-name: option<string>,
+        /// "text", "voice", "announcement", "stage", "forum", "thread", "dm", "group-dm" or
+        /// "other"
+        kind: string,
+    }
+
+    record server {
+        id: string,
+        name: string,
+        owner-id: option<string>,
+        members: option<u32>,
+        /// known once the server was opened
+        online: option<u32>,
+        boosts: option<u32>,
+        /// false = discord had it saved and only got what's new, so roles can be missing
+        complete: bool,
+    }
+
+    record channel {
+        id: string,
+        name: string,
+        /// like in place, or "category"
+        kind: string,
+        /// the category it's in
+        parent-id: option<string>,
+        position: s32,
+    }
+
+    record role {
+        id: string,
+        name: string,
+        /// "#rrggbb", none = no colour
+        color: option<string>,
+        position: s32,
+    }
+
+    record member {
+        person: person,
+        nickname: option<string>,
+        /// role ids
+        roles: list<string>,
+        /// none = not known
+        status: option<status>,
+    }
+
+    record voice-member {
+        person: person,
+        channel-id: string,
+        /// by themselves or by the server
+        muted: bool,
+        deafened: bool,
+        streaming: bool,
+        camera: bool,
+    }
+
+    record friend {
+        person: person,
+        status: option<status>,
+    }
+
+    /// true once discord's data is there (cinder.data-ready says when)
+    ready: func() -> bool;
+
+    /// the open channel or dm, none on pages without one. needs "current-channel"
+    current-place: func() -> result<option<place>, string>;
+
+    /// these need "servers"
+    servers: func() -> result<list<server>, string>;
+    channels: func(server-id: string) -> result<list<channel>, string>;
+    /// highest first
+    roles: func(server-id: string) -> result<list<role>, string>;
+    /// by name, up to 1000 at once, `skip` = how many to leave out at the start
+    members: func(server-id: string, skip: u32) -> result<list<member>, string>;
+
+    /// everyone in the server's voice channels. needs "voice-members"
+    voice-members: func(server-id: string) -> result<list<voice-member>, string>;
+
+    /// needs "friends"
+    friends: func() -> result<list<friend>, string>;
+}
+
+/// small icon buttons next to discord's own. cinder draws them, they go away when the
+/// plugin stops
+interface buttons {
+    enum place {
+        /// in the message box, left of the gift/gif/emoji buttons
+        message-box,
+        /// in the top bar, in the row with the top-bar items
+        top-bar,
+    }
+
+    record button {
+        place: place,
+        /// one emoji or symbol, drawn in one colour. or an icon from windows' icon font
+        /// (segoe fluent icons), like "\u{e713}" for the cog
+        icon: string,
+        /// shown while the pointer is on it, up to 100 characters
+        tooltip: option<string>,
+        /// true = drawn in discord's blue, for something that's on
+        active: bool,
+    }
+
+    /// adds a button, or changes the one with this id. up to 3 per plugin, the message box
+    /// has room for 4 in all. a click is the event "cinder.button-click" with {"id": ...},
+    /// listed in "events" or not
+    set-button: func(id: u32, button: button) -> result<_, string>;
+    remove-button: func(id: u32);
+}
+
+/// changing what discord does. each change ends when the plugin stops (switched off,
+/// failed or restarted) or discord closes
+interface discord {
+    /// true = stop sending the typing indicator, false = back to normal
+    /// fails if this discord build's typing code can't be found
+    hide-typing: func(hidden: bool) -> result<_, string>;
+
+    /// true = list channels the account can't view (messages stay out of reach, the servers
+    /// refuse them). fails if the permission check can't be found
+    show-hidden-channels: func(show: bool) -> result<_, string>;
+
+    /// true = keep a log of deleted + edited messages (shown on the plugins page). messages
+    /// are only remembered while on, saving to disk is a setting there. fails if the message
+    /// event handling can't be found
+    log-messages: func(on: bool) -> result<_, string>;
+
+    /// true = random names for uploaded files (letters/digits, same length, extension kept)
+    /// fails if the attachment writer can't be found
+    anonymise-uploads: func(on: bool) -> result<_, string>;
+
+    /// true = show a read all button in the top bar next to back/forward that marks every
+    /// server read (like each server's "Mark As Read"). fails if that code can't be found
+    read-all-button: func(show: bool) -> result<_, string>;
+
+    /// true = windows notification when someone removes me as a friend, live or while
+    /// discord was closed (friend list saved locally per account, ids/names/avatars).
+    /// clicking opens their profile. fails if discord's friend events can't be found
+    watch-friends: func(on: bool) -> result<_, string>;
+
+    /// true = discord plays the sounds picked on the custom sounds page (built in ones or
+    /// imported mp3/wav) instead of its own. false puts discord's back
+    custom-sounds: func(on: bool) -> result<_, string>;
+
+    /// true = a spotify player above the user panel: cover, song, seek bar and buttons, for
+    /// the spotify app on this pc (through windows' media controls, no login). shown while
+    /// spotify is open. compact = just the song until the pointer is over it
+    spotify-player: func(show: bool, compact: bool) -> result<_, string>;
+
+    /// true = how long the user has been in the voice channel, in the top bar while in one
+    /// fails if discord's voice events can't be found
+    /// (older than top-bar and the voice events, plugins/call-timer shows how to make it
+    /// with those)
+    call-timer: func(show: bool) -> result<_, string>;
+}
+
+world plugin {
+    import host;
+    import discord;
+    import top-bar;
+    import web;
+    import data;
+    import buttons;
+
+    /// switched on (or discord started with it on). an error stops it and gets shown
+    export start: func() -> result<_, string>;
+
+    /// something listed under "events" in plugin.json happened, `data` is json
+    /// - cinder.theme-changed {"theme": ...}
+    /// - cinder.voice-joined {"since": ms since the unix epoch, "muted", "deafened"}, also
+    ///   right after start if the user is in a voice channel already
+    /// - cinder.voice-changed {"muted", "deafened"}
+    /// - cinder.voice-left {"seconds": how long it was}
+    /// - cinder.data-ready {}, also right after start if it was before, and after a reconnect
+    /// - cinder.place-changed {"server": {"id", "name"} or null, "channel": {"id", "name",
+    ///   "kind"} or null}, another channel or page got opened. also right after start.
+    ///   needs "current-channel"
+    /// - cinder.friend-status {"user": {"id", "name", "username", "bot", "me"}, "status",
+    ///   "before"}, one of online, idle, dnd, offline. needs "friends"
+    /// - cinder.voice-member-joined {"user": {...}, "server": {"id", "name"}, "channel":
+    ///   {"id", "name"}, "friend": true or false (only with "friends" allowed too)}
+    /// - cinder.voice-member-left, the same. moving to another channel is a left and a
+    ///   joined. both need "voice-members"
+    /// - cinder.message {"id", "server": {"id", "name"} or null, "channel": {"id", "name",
+    ///   "kind"}, "author": {...}, "text", "attachments": how many, "mentions-me" (me or a
+    ///   role of mine), "mentions-everyone", "reply-to-me", "silent" (@silent),
+    ///   "seen" (open in discord while it's in front), "my-status": online, idle, dnd,
+    ///   offline or unknown}, a new message. needs "messages". added in cinder 0.0.13
+    export on-event: func(name: string, data: string);
+
+    export on-timer: func(id: u32);
+
+    /// switched off or restarted. may not run when discord closes, save as you go
+    export stop: func();
+}

@@ -909,6 +909,51 @@ fn the_friend_alerts_plugin_says_who_it_is() {
     assert_eq!(said("cinder.voice-member-joined", joined(true)), is("joined Lounge in One"));
 }
 
+#[test]
+#[ignore = "needs plugins/custom-notifications built for wasm32-wasip2"]
+fn the_custom_notifications_plugin_lets_the_important_ones_through() {
+    use serde_json::json;
+    let wasm = "plugins/custom-notifications/target/wasm32-wasip2/release/custom_notifications.wasm";
+    let (sink, lines) = collector();
+    let e = built("notes-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("Read new messages"), "{e}");
+
+    let mut p = built("notes", wasm, &["messages"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    s.insert("dnd-only".into(), json!(true));
+    s.insert("people".into(), json!("ann"));
+    s.insert("keywords".into(), json!("outage"));
+    s.insert("show-text".into(), json!(true));
+    p.set_settings(s);
+    p.start().unwrap();
+    let mut said = |data: serde_json::Value| {
+        let before = crate::notify::tests::kept().len();
+        p.event("cinder.message", &data.to_string()).unwrap();
+        let new = crate::notify::tests::kept().split_off(before);
+        new.into_iter().map(|t| (t.title, t.body, t.launch)).collect::<Vec<_>>()
+    };
+    let msg = |who: &str, text: &str, status: &str| {
+        json!({"id": "123456789012345679", "server": {"id": "123456789012345671", "name": "One"},
+            "channel": {"id": "123456789012345672", "name": "general", "kind": "text"},
+            "author": {"id": "101", "name": who, "username": who.to_lowercase(), "me": false},
+            "text": text, "attachments": 0, "mentions-me": false, "reply-to-me": false,
+            "silent": false, "seen": false, "my-status": status})
+    };
+    assert_eq!(
+        said(msg("Ann", "hi", "dnd")),
+        vec![(
+            "Ann (#general, One)".to_string(),
+            "hi".to_string(),
+            "discord://-/channels/123456789012345671/123456789012345672/123456789012345679".to_string()
+        )]
+    );
+    assert!(said(msg("Bob", "hi", "dnd")).is_empty(), "not picked");
+    assert_eq!(said(msg("Bob", "big OUTAGE", "dnd")).len(), 1, "keyword");
+    assert!(said(msg("Ann", "hi", "online")).is_empty(), "only on do not disturb");
+    // the text never reaches the log
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("OUTAGE") && !l.contains(" hi")));
+}
+
 /// discord's data and an icon button, with a made up server
 #[test]
 #[ignore = "needs docs/examples/server-info built for wasm32-wasip2"]

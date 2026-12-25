@@ -1,0 +1,70 @@
+{
+  "name": "Custom Notifications",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Notifications from the people, channels and servers that matter to you, even when you're on Do Not Disturb.",
+  "api": "0.1",
+  "events": ["cinder.message"],
+  "permissions": ["messages"],
+  "settings": [
+    {
+      "id": "dnd-only",
+      "type": "toggle",
+      "label": "Only while I'm on Do Not Disturb",
+      "help": "Off: also at other times, for example from a channel you muted. Discord may then send its own notification too.",
+      "default": true
+    },
+    {
+      "id": "people",
+      "type": "text",
+      "label": "People",
+      "help": "User IDs or usernames, separated by commas. To copy an ID, turn on Developer Mode (Discord settings > Advanced), then right-click someone > Copy User ID.",
+      "max": 2000,
+      "default": ""
+    },
+    {
+      "id": "channels",
+      "type": "text",
+      "label": "Channels",
+      "help": "Channel IDs, separated by commas. Right-click a channel > Copy Channel ID.",
+      "max": 2000,
+      "default": ""
+    },
+    {
+      "id": "servers",
+      "type": "text",
+      "label": "Servers",
+      "help": "Server IDs, separated by commas: every message in these servers. Right-click a server > Copy Server ID.",
+      "max": 2000,
+      "default": ""
+    },
+    {
+      "id": "keywords",
+      "type": "text",
+      "label": "Keywords",
+      "help": "Words or phrases, separated by commas. Any message with one of them, wherever it is. Capitals don't matter.",
+      "max": 2000,
+      "default": ""
+    },
+    {
+      "id": "mentions",
+      "type": "toggle",
+      "label": "When someone mentions me or replies to me",
+      "help": "@everyone and @here don't count.",
+      "default": true
+    },
+    {
+      "id": "dms",
+      "type": "toggle",
+      "label": "Every direct message",
+      "default": false
+    },
+    {
+      "id": "show-text",
+      "type": "toggle",
+      "label": "Show the message in the notification",
+      "help": "Off: it only says who wrote where.",
+      "default": true
+    }
+  ]
+}

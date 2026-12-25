@@ -381,7 +381,8 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/message-logger`, `plugins/anonymise-file-names`,
   `plugins/read-all-notifications`, `plugins/relations-manager`,
   `plugins/custom-sounds`, `plugins/spotify-controls`,
-  `plugins/call-timer` and `plugins/friend-alerts`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/call-timer`, `plugins/friend-alerts` and
+  `plugins/custom-notifications`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for
@@ -411,7 +412,10 @@ carries on. To repair one: run the `real_` tests against the new exe
 - **No hardcoded offsets.** Everything is resolved at runtime by locators.
 - **Never log or send** auth tokens, message contents, or `Authorization`
   headers. The logger redacts them. (The message logger keeps message text
-  for the user, in memory unless they choose to save it, never in logs.)
+  for the user, in memory unless they choose to save it, never in logs.
+  Plugins see message text only with the `messages` permission the user
+  switched on, only as messages arrive, and Cinder keeps none of it. Custom
+  Notifications puts it in the notification and nowhere else.)
 - **Never write into Discord's install folder.** Never commit Discord binaries.
 - A locator miss, a panic, or an unexpected payload disables **only that
   feature** and keeps Phoenix's original behaviour (`catch_unwind` at every

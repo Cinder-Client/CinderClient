@@ -697,7 +697,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "anonymise-file-names" => Icon::FileName,
         "invisible-typing" => Icon::Keyboard,
         "message-logger" => Icon::Chat,
-        "read-all-notifications" => Icon::Bell,
+        "read-all-notifications" | "custom-notifications" => Icon::Bell,
         "relations-manager" => Icon::UserMinus,
         "custom-sounds" | "spotify-controls" => Icon::Music,
         "call-timer" => Icon::Clock,
