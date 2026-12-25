@@ -381,8 +381,8 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/message-logger`, `plugins/anonymise-file-names`,
   `plugins/read-all-notifications`, `plugins/relations-manager`,
   `plugins/custom-sounds`, `plugins/spotify-controls`,
-  `plugins/call-timer`, `plugins/friend-alerts` and
-  `plugins/custom-notifications`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/call-timer`, `plugins/friend-alerts`,
+  `plugins/custom-notifications` and `plugins/voice-narrator`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

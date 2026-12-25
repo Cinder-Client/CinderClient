@@ -699,7 +699,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "message-logger" => Icon::Chat,
         "read-all-notifications" | "custom-notifications" => Icon::Bell,
         "relations-manager" => Icon::UserMinus,
-        "custom-sounds" | "spotify-controls" => Icon::Music,
+        "custom-sounds" | "spotify-controls" | "voice-narrator" => Icon::Music,
         "call-timer" => Icon::Clock,
         "show-hidden-channels" => Icon::Lock,
         _ => Icon::Puzzle,

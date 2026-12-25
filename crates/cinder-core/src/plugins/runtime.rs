@@ -42,6 +42,7 @@ const LOG_LINES_PER_MINUTE: u32 = 120;
 const MAX_LOG_LINE: usize = 2000;
 const NOTIFICATIONS_PER_MINUTE: usize = 5;
 const NOTICES_PER_MINUTE: usize = 6;
+const SPOKEN_PER_MINUTE: usize = 30;
 const REQUESTS_PER_MINUTE: usize = 60;
 const LINKS_PER_MINUTE: usize = 3;
 const MAX_COPIED: usize = 64 * 1024;
@@ -119,6 +120,7 @@ impl Runtime {
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             notified: Recent::default(),
             noticed: Recent::default(),
+            spoken: Recent::default(),
             requested: Recent::default(),
             opened: Recent::default(),
             busy: Default::default(),
@@ -320,6 +322,7 @@ pub struct State {
     notified: Recent,
     /// in-app ones, counted apart from the windows ones
     noticed: Recent,
+    spoken: Recent,
     requested: Recent,
     opened: Recent,
     busy: crate::web::Busy,
@@ -594,6 +597,20 @@ impl data::Host for State {
         }))
     }
 
+    fn my_voice_channel(&mut self) -> Result<Option<data::Place>, String> {
+        self.allowed(world::VOICE_MEMBERS)?;
+        Ok(discord_data::read(|w| w.my_voice())?.map(|p| {
+            let (server_id, server_name) = p.server.map(|(i, n)| (i.to_string(), n)).unzip();
+            data::Place {
+                server_id,
+                server_name,
+                channel_id: p.channel.to_string(),
+                channel_name: p.name,
+                kind: p.kind.into(),
+            }
+        }))
+    }
+
     fn servers(&mut self) -> Result<Vec<data::Server>, String> {
         self.allowed(world::SERVERS)?;
         let all = discord_data::read(|w| w.servers())?;
@@ -785,6 +802,13 @@ impl cinder::plugin::host::Host for State {
             .check(NOTIFICATIONS_PER_MINUTE, "show up to 5 notifications")?;
         crate::notify::from_plugin_link(&self.name, &title, &text, &link)?;
         self.notified.note();
+        Ok(())
+    }
+
+    fn speak(&mut self, text: String, speed: i8, volume: u8) -> Result<(), String> {
+        self.spoken.check(SPOKEN_PER_MINUTE, "say up to 30 things")?;
+        crate::speech::say(&text, speed as i32, volume as u32)?;
+        self.spoken.note();
         Ok(())
     }
 

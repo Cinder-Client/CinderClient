@@ -619,6 +619,25 @@ host::show_notice("Stretch break", "You've been in this call for an hour.", Noti
 
 Added in Cinder 0.0.13: a plugin that calls it won't load in older versions.
 
+### `speak(text: string, speed: s8, volume: u8) -> result<_, string>`
+
+Says `text` out loud with the Windows voice (the one set under Windows Settings > Time &
+language > Speech), after anything it's saying already.
+
+```rust
+host::speak("Ann joined", 1, 80)?;
+```
+
+- `speed` goes from -10 (slow) to 10 (fast); 0 is Windows' normal speed. `volume` goes
+  from 0 to 100. Values outside are brought inside.
+- Text over 200 characters is cut, and line breaks become spaces. It's read as plain
+  text, never as speech markup.
+- Up to 30 a minute per plugin. If 16 things are already waiting to be said, it returns
+  an error.
+- The text is never written to Cinder's log.
+
+Added in Cinder 0.0.13: a plugin that calls it won't load in older versions.
+
 ### `copy-text(text: string) -> result<_, string>`
 
 Puts text on the clipboard, up to 64 KiB. Needs the permission `clipboard`. It replaces
@@ -901,6 +920,7 @@ Added in Cinder 0.0.9: a plugin that uses it won't load in older versions.
 |---|---|---|
 | `ready()` | none | `true` once Discord's data is there |
 | `current-place()` | `current-channel` | The open channel or DM with its server. `None` on pages without one. |
+| `my-voice-channel()` | `voice-members` | The server voice channel the user is in, as a `place`. `None` if they aren't in one; a call in a DM doesn't count. Added in Cinder 0.0.13. |
 | `servers()` | `servers` | Every server: name, owner, members, online, boosts |
 | `channels(server-id)` | `servers` | Name, kind, category and position |
 | `roles(server-id)` | `servers` | Name, colour and position, highest first. Often empty, see below. |
@@ -1288,6 +1308,7 @@ if !host::has_permission("web:api.example.com") {
 | Timers | 32 per plugin, minimum delay 50 ms |
 | Notifications | 5 a minute, title 80 characters, text 300 characters |
 | In-app notifications | 6 a minute, title 80 characters, text 200 characters |
+| Speech | 30 a minute, 200 characters, 16 waiting |
 | Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
 | Icon buttons | 3 per plugin, 4 in the message box in all, one symbol, tooltip 100 characters |
 | Server members | 1000 per call |
@@ -1654,6 +1675,8 @@ What the Plugins page or the log says, and what to do.
 | `can't … in this version of Discord: …` | A `discord` function can't find its code in this Discord build. | Not your bug. Cinder needs an update for that Discord version. |
 | `a plugin can have up to 32 timers` | 33rd timer id. | Reuse ids or clear old timers. |
 | `a plugin can show up to 5 notifications a minute` | Too many `notify` calls. | Put several things in one notification, or wait. |
+| `a plugin can say up to 30 things a minute` | Too many `speak` calls. | Say less, or wait. |
+| `too much to say at once, try again in a moment` | 16 things are already waiting to be said. | Wait a moment. |
 | `a plugin can show up to 6 in-app notifications a minute` | Too many `show-notice` calls. | Put several things in one notice, or wait. |
 | `a notification needs a title` | `notify` or `show-notice` with an empty title. | Give it a title. |
 | `this needs the permission "…"` | Not in `plugin.json`, or not allowed yet. | List it, then switch it on on the plugin's page. |
@@ -1802,6 +1825,11 @@ interface host {
     /// it's up just keeps it up longer. title up to 80 characters, text up to 200 (longer
     /// ones get cut), 6 a minute. added in cinder 0.0.13
     show-notice: func(title: string, text: string, kind: notice-kind) -> result<_, string>;
+
+    /// says `text` out loud with the windows voice, after whatever it's saying already.
+    /// `speed` -10 (slow) to 10 (fast), 0 is normal. `volume` 0 to 100. text up to 200
+    /// characters, 30 a minute. added in cinder 0.0.13
+    speak: func(text: string, speed: s8, volume: u8) -> result<_, string>;
 
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it
@@ -1962,6 +1990,10 @@ interface data {
 
     /// everyone in the server's voice channels. needs "voice-members"
     voice-members: func(server-id: string) -> result<list<voice-member>, string>;
+
+    /// the server voice channel the user is in, none if they aren't in one (a call in a
+    /// dm doesn't count). needs "voice-members". added in cinder 0.0.13
+    my-voice-channel: func() -> result<option<place>, string>;
 
     /// needs "friends"
     friends: func() -> result<list<friend>, string>;

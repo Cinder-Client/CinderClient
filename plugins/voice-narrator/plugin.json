@@ -1,0 +1,78 @@
+{
+  "name": "Voice Narrator",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Says out loud who joins and leaves your voice channel, with the Windows voice. Handy when Discord isn't on screen.",
+  "api": "0.1",
+  "events": [
+    "cinder.data-ready",
+    "cinder.voice-member-joined",
+    "cinder.voice-member-left",
+    "cinder.voice-joined",
+    "cinder.voice-changed",
+    "cinder.voice-left"
+  ],
+  "permissions": ["voice-members"],
+  "settings": [
+    {
+      "id": "only-mine",
+      "type": "toggle",
+      "label": "Only the voice channel I'm in",
+      "help": "Off: every voice channel in all your servers, which can be a lot.",
+      "default": true
+    },
+    {
+      "id": "joined",
+      "type": "text",
+      "label": "When someone joins",
+      "help": "{name} is who it is, {channel} the channel, {server} the server.",
+      "max": 100,
+      "default": "{name} joined"
+    },
+    {
+      "id": "left",
+      "type": "text",
+      "label": "When someone leaves",
+      "max": 100,
+      "default": "{name} left"
+    },
+    {
+      "id": "me",
+      "type": "toggle",
+      "label": "Say the channel when I join or leave one",
+      "default": false
+    },
+    {
+      "id": "bots",
+      "type": "toggle",
+      "label": "Bots too",
+      "default": false
+    },
+    {
+      "id": "quiet-deafened",
+      "type": "toggle",
+      "label": "Quiet while I'm deafened",
+      "default": true
+    },
+    {
+      "id": "volume",
+      "type": "slider",
+      "label": "Volume",
+      "min": 0,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "default": 80
+    },
+    {
+      "id": "speed",
+      "type": "slider",
+      "label": "Speed",
+      "help": "0 is Windows' normal speed.",
+      "min": -10,
+      "max": 10,
+      "step": 1,
+      "default": 1
+    }
+  ]
+}

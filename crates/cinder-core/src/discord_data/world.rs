@@ -881,6 +881,21 @@ impl World {
         })
     }
 
+    /// the server voice channel i'm in
+    pub(crate) fn my_voice(&self) -> Option<Place> {
+        let me = self.me?;
+        self.guilds.iter().find_map(|(g, x)| {
+            let v = x.voice.get(&me)?;
+            let ch = x.channels.get(&v.channel);
+            Some(Place {
+                server: Some((*g, self.server_name(*g))),
+                channel: v.channel,
+                name: ch.map(|c| c.name.clone()),
+                kind: ch.map_or("voice", |c| kind_name(c.kind)),
+            })
+        })
+    }
+
     pub(crate) fn place_news(&self) -> News {
         let data = match self.place() {
             None => json!({ "server": null, "channel": null }),
@@ -1125,6 +1140,19 @@ pub(crate) mod tests {
         assert_eq!(d["my-status"], "online");
         assert_eq!(d["text"].as_str().unwrap().len(), MAX_MESSAGE);
         assert!(send(&mut w, "MESSAGE_CREATE", json!({"id": "1"})).is_empty());
+    }
+
+    #[test]
+    fn my_voice_channel_is_found() {
+        let mut w = world();
+        assert_eq!(w.my_voice(), None);
+        let me = json!({"guild_id": "1", "user_id": "100", "channel_id": "12"});
+        send(&mut w, "VOICE_STATE_UPDATE", me);
+        let p = w.my_voice().unwrap();
+        assert_eq!((p.server, p.channel, p.name.as_deref(), p.kind), (Some((1, "One".into())), 12, Some("Lounge"), "voice"));
+        let gone = json!({"guild_id": "1", "user_id": "100", "channel_id": null});
+        send(&mut w, "VOICE_STATE_UPDATE", gone);
+        assert_eq!(w.my_voice(), None);
     }
 
     #[test]

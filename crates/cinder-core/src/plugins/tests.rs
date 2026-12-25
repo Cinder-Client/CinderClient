@@ -954,6 +954,46 @@ fn the_custom_notifications_plugin_lets_the_important_ones_through() {
     assert!(lines.lock().unwrap().iter().all(|l| !l.contains("OUTAGE") && !l.contains(" hi")));
 }
 
+#[test]
+#[ignore = "needs plugins/voice-narrator built for wasm32-wasip2"]
+fn the_voice_narrator_plugin_says_who_comes_and_goes() {
+    use serde_json::json;
+    let wasm = "plugins/voice-narrator/target/wasm32-wasip2/release/voice_narrator.wasm";
+    let (sink, _) = collector();
+    let e = built("narrator-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("voice channels"), "{e}");
+
+    let mut p = built("narrator", wasm, &["voice-members"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("only-mine", json!(true)), ("quiet-deafened", json!(true)), ("bots", json!(false)),
+        ("me", json!(false)), ("joined", json!("{name} joined")), ("left", json!("{name} left")),
+        ("volume", json!(60)), ("speed", json!(2))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let mut said = |event: &str, data: serde_json::Value| {
+        let before = crate::speech::tests::said().len();
+        p.event(event, &data.to_string()).unwrap();
+        crate::speech::tests::said().split_off(before)
+    };
+    let ev = |who: &str, me: bool, bot: bool, channel: &str| {
+        json!({"user": {"id": "1", "name": who, "username": who, "bot": bot, "me": me},
+            "server": {"id": "9", "name": "One"}, "channel": {"id": channel, "name": "Lounge"}})
+    };
+    assert!(said("cinder.voice-member-joined", ev("Ann", false, false, "12")).is_empty(), "i'm not in voice");
+    assert!(said("cinder.voice-member-joined", ev("Me", true, false, "12")).is_empty(), "me, off");
+    assert_eq!(said("cinder.voice-member-joined", ev("Ann", false, false, "12")), vec![("Ann joined".to_string(), 2, 60)]);
+    assert!(said("cinder.voice-member-joined", ev("Bob", false, false, "13")).is_empty(), "elsewhere");
+    assert!(said("cinder.voice-member-joined", ev("Music", false, true, "12")).is_empty(), "bot");
+    said("cinder.voice-changed", json!({"muted": false, "deafened": true}));
+    assert!(said("cinder.voice-member-left", ev("Ann", false, false, "12")).is_empty(), "deafened");
+    said("cinder.voice-changed", json!({"muted": false, "deafened": false}));
+    assert_eq!(said("cinder.voice-member-left", ev("Ann", false, false, "12"))[0].0, "Ann left");
+    said("cinder.voice-left", json!({"seconds": 5}));
+    assert!(said("cinder.voice-member-joined", ev("Ann", false, false, "12")).is_empty(), "left the call");
+}
+
 /// discord's data and an icon button, with a made up server
 #[test]
 #[ignore = "needs docs/examples/server-info built for wasm32-wasip2"]

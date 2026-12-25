@@ -64,6 +64,11 @@ interface host {
     /// ones get cut), 6 a minute. added in cinder 0.0.13
     show-notice: func(title: string, text: string, kind: notice-kind) -> result<_, string>;
 
+    /// says `text` out loud with the windows voice, after whatever it's saying already.
+    /// `speed` -10 (slow) to 10 (fast), 0 is normal. `volume` 0 to 100. text up to 200
+    /// characters, 30 a minute. added in cinder 0.0.13
+    speak: func(text: string, speed: s8, volume: u8) -> result<_, string>;
+
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it
     copy-text: func(text: string) -> result<_, string>;
@@ -223,6 +228,10 @@ interface data {
 
     /// everyone in the server's voice channels. needs "voice-members"
     voice-members: func(server-id: string) -> result<list<voice-member>, string>;
+
+    /// the server voice channel the user is in, none if they aren't in one (a call in a
+    /// dm doesn't count). needs "voice-members". added in cinder 0.0.13
+    my-voice-channel: func() -> result<option<place>, string>;
 
     /// needs "friends"
     friends: func() -> result<list<friend>, string>;

@@ -37,6 +37,7 @@ mod relations;
 mod settings;
 mod share;
 mod sidebar;
+mod speech;
 mod sidebar_click;
 mod sidebar_hook;
 mod sidebar_icons;
