@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
+mod directory;
+
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
 /// a plugin colour is saved once the picker sits still this long
 const SETTLE: Duration = Duration::from_millis(300);
@@ -76,6 +78,9 @@ pub struct SettingsApp {
     share_text: String,
     share_preview: Option<Result<crate::share::Bundle, String>>,
     share_copied: Option<Instant>,
+    /// the directory list instead of what's installed
+    browse: Option<crate::directory::Kind>,
+    dir_query: String,
 }
 
 type LiveOutcome = Result<crate::themes::LiveResult, String>;
@@ -110,6 +115,8 @@ impl SettingsApp {
             share_text: String::new(),
             share_preview: None,
             share_copied: None,
+            browse: None,
+            dir_query: String::new(),
         }
     }
 
@@ -160,6 +167,13 @@ impl SettingsApp {
     }
 
     fn set_plugin(&mut self, id: &str, on: bool) {
+        if on && crate::directory::taken_down(crate::directory::Kind::Plugin, id) {
+            self.message = Some((
+                "This plugin was taken down from the Cinder directory, so it stays off.".into(),
+                style::DANGER,
+            ));
+            return;
+        }
         if on {
             self.settings.enabled_plugins.insert(id.to_string());
         } else {
@@ -245,6 +259,7 @@ impl SettingsApp {
         if self.page != page {
             self.plugin_open = None;
             self.log_open = false;
+            self.browse = None;
         }
         self.page = page;
     }
@@ -399,18 +414,27 @@ impl SettingsApp {
             }
             self.plugin_open = None;
         }
+        if self.browse == Some(crate::directory::Kind::Plugin) {
+            self.directory_page(ui, crate::directory::Kind::Plugin);
+            return;
+        }
 
-        let (mut open, mut refresh) = (false, false);
+        let (mut open, mut refresh, mut browse) = (false, false, false);
         w::page_header(
             ui,
             "Plugins",
             "Add features to Discord. Plugins run in a sandbox and get no permissions unless you grant them.",
             |ui| {
-                open = w::button(ui, Kind::Primary, Some(Icon::Folder), "Open plugins folder")
+                browse = w::button(ui, Kind::Primary, Some(Icon::Search), "Browse").clicked();
+                open = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open plugins folder")
                     .clicked();
                 refresh = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Refresh").clicked();
             },
         );
+        if browse {
+            self.browse = Some(crate::directory::Kind::Plugin);
+            directory_refresh();
+        }
         if open {
             self.open_folder(crate::paths::plugins_dir());
         }
@@ -1599,17 +1623,26 @@ impl SettingsApp {
             self.builder_page(ui);
             return;
         }
-        let (mut open, mut refresh) = (false, false);
+        if self.browse == Some(crate::directory::Kind::Theme) {
+            self.directory_page(ui, crate::directory::Kind::Theme);
+            return;
+        }
+        let (mut open, mut refresh, mut browse) = (false, false, false);
         w::page_header(
             ui,
             "Themes",
             "Change Discord's colours. Themes apply straight away, no restart needed.",
             |ui| {
-                open = w::button(ui, Kind::Primary, Some(Icon::Folder), "Open themes folder")
+                browse = w::button(ui, Kind::Primary, Some(Icon::Search), "Browse").clicked();
+                open = w::button(ui, Kind::Secondary, Some(Icon::Folder), "Open themes folder")
                     .clicked();
                 refresh = w::button(ui, Kind::Secondary, Some(Icon::Refresh), "Refresh").clicked();
             },
         );
+        if browse {
+            self.browse = Some(crate::directory::Kind::Theme);
+            directory_refresh();
+        }
         if open {
             self.open_folder(crate::paths::themes_dir());
         }
@@ -1720,7 +1753,15 @@ impl SettingsApp {
             }
         }
 
-        if selected != self.settings.active_theme {
+        let down = selected
+            .as_deref()
+            .is_some_and(|id| crate::directory::taken_down(crate::directory::Kind::Theme, id));
+        if down {
+            self.message = Some((
+                "This theme was taken down from the Cinder directory, so it can't be used.".into(),
+                style::DANGER,
+            ));
+        } else if selected != self.settings.active_theme {
             self.settings.active_theme = selected.clone();
             self.save();
             self.start_live(ui.ctx(), selected);
@@ -2179,7 +2220,7 @@ impl SettingsApp {
         let sidebar = crate::sidebar::startup_state();
         let overlay = crate::overlay::startup_state();
         let auto_off =
-            "Switched off automatically: Discord didn't close normally twice in a row while it was on.";
+            "Switched off automatically: Discord crashed twice in a row right after starting while it was on.";
         let (side_note, side_color) = match &sidebar {
             SidebarState::Off => (None, style::text_muted()),
             SidebarState::Applied => (Some("Added at start-up.".to_string()), style::OK),
@@ -2222,7 +2263,7 @@ impl SettingsApp {
             side_changed = w::toggle_row(
                 ui,
                 "Cinder in Discord's settings sidebar",
-                "Adds a \"Cinder\" section with Plugins and Themes to Discord's own settings. If Discord closes unexpectedly, this switches itself off.",
+                "Adds a \"Cinder\" section with Plugins and Themes to Discord's own settings. If Discord crashes twice in a row right after starting, this switches itself off.",
                 &mut side,
                 true,
             )
@@ -2254,6 +2295,11 @@ enum Setting {
     InChat,
     OnDisk,
     Anonymise,
+}
+
+/// opening browse asks for a fresh list, the site caches it for a minute anyway
+fn directory_refresh() {
+    crate::directory::refresh(false);
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -3181,8 +3227,10 @@ mod tests {
             out: PathBuf,
         }
         // (file, page, plugin or "builder", log open, zoom: below 1 to see all of it)
-        const SHOTS: [(&str, Page, Option<&str>, bool, f32); 14] = [
+        const SHOTS: [(&str, Page, Option<&str>, bool, f32); 16] = [
             ("plugins", Page::Plugins, None, false, 1.0),
+            ("browse-plugins", Page::Plugins, Some("browse"), false, 1.0),
+            ("browse-themes", Page::Themes, Some("browse"), false, 1.0),
             ("plugin-logger", Page::Plugins, Some("message-logger"), false, 1.0),
             ("message-log", Page::Plugins, None, true, 1.0),
             ("themes", Page::Themes, None, false, 1.0),
@@ -3252,9 +3300,17 @@ mod tests {
                         b.live = false;
                         self.app.builder = Some(b);
                     }
+                } else if plugin == Some("browse") {
+                    self.app.builder = None;
+                    self.app.plugin_open = None;
+                    self.app.browse = Some(match page {
+                        Page::Themes => crate::directory::Kind::Theme,
+                        _ => crate::directory::Kind::Plugin,
+                    });
                 } else {
                     self.app.builder = None;
                     self.app.plugin_open = plugin.map(String::from);
+                    self.app.browse = None;
                 }
                 ctx.set_zoom_factor(zoom);
                 self.app.log_open = log;
@@ -3298,6 +3354,34 @@ mod tests {
 
     /// a plugin with every kind of option, customize in use, a pasted share code
     fn demo(app: &mut SettingsApp) {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let dl = |id: &str| {
+            serde_json::json!({"url": format!("/api/plugins/{id}/commits/{sha}/download"),
+                "format": "zip", "sha256": "0".repeat(64), "size": 1000})
+        };
+        let list = serde_json::json!({"schemaVersion": 1,
+            "plugins": [
+                {"id": "message-logger", "name": "Message Logger", "author": "Cinder", "official": true,
+                 "summary": "Retain edits and deletions of messages received while the plugin is active.", "version": "1.0.0"},
+                {"id": "quick-reactions", "name": "Quick Reactions", "author": "fluxxy", "version": "1.2.0",
+                 "summary": "Adds your five most used emoji as one-click reactions under every message.", "download": dl("quick-reactions")},
+                {"id": "translate", "name": "Translate", "author": "someone", "version": "0.3.1",
+                 "summary": "Translates messages into your language with a button in the message box.",
+                 "dependencies": ["quick-reactions"], "download": dl("translate")},
+                {"id": "future-thing", "name": "Future Thing", "author": "someone", "version": "2.0.0",
+                 "minCinderVersion": "99.0.0", "summary": "Needs a newer Cinder than this one.", "download": dl("future-thing")},
+                {"id": "broken", "name": "Broken Download", "author": "someone", "version": "1.0.0",
+                 "summary": "Its download didn't match the checksum.", "download": dl("broken")}],
+            "themes": [
+                {"id": "ember-night", "name": "Ember Night", "author": "Cinder", "official": true, "version": "1.0.0",
+                 "summary": "Warm dark theme with orange accents.",
+                 "download": {"url": format!("/api/themes/ember-night/commits/{sha}/download"), "format": "json", "sha256": "0".repeat(64), "size": 900}}],
+            "removed": []});
+        crate::directory::preview(
+            &list.to_string(),
+            &["translate"],
+            &[("broken", "the download doesn't match the site's checksum")],
+        );
         let manifest = serde_json::json!([
             {"type": "heading", "label": "Look"},
             {"id": "greeting", "type": "text", "label": "Greeting", "help": "Shown when it starts.", "default": "hi", "placeholder": "say something"},

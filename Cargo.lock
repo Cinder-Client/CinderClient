@@ -371,6 +371,7 @@ dependencies = [
  "retour",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "wasmtime",
  "wasmtime-wasi",

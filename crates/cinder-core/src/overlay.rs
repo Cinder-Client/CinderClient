@@ -157,6 +157,11 @@ pub enum OverlayState {
 static STATE: OnceLock<OverlayState> = OnceLock::new();
 static MARKER_W: OnceLock<Vec<u16>> = OnceLock::new();
 
+/// the crash guard switched drawing off this start
+pub(crate) fn auto_disabled() -> bool {
+    ARM.get() == Some(&Arm::AutoDisabled)
+}
+
 pub fn startup_state() -> OverlayState {
     STATE.get().cloned().unwrap_or(OverlayState::Off)
 }

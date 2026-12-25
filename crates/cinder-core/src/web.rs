@@ -141,6 +141,9 @@ pub(crate) struct Request {
     url: Url,
     headers: String,
     body: Vec<u8>,
+    /// biggest answer taken
+    max: usize,
+    agent: &'static str,
 }
 
 /// `may` = whether a permission is granted
@@ -195,6 +198,46 @@ pub(crate) fn request(
         url,
         headers: lines,
         body,
+        max: MAX_ANSWER,
+        agent: "CinderPlugin/0.1",
+    })
+}
+
+/// what one of cinder's own requests got back
+pub(crate) struct Got {
+    pub status: u32,
+    pub etag: Option<String>,
+    pub body: Vec<u8>,
+}
+
+/// a GET of cinder's own (the plugin directory), never a plugin's. `hosts` = where it
+/// may go, `etag` = what's cached, a 304 then comes back with no body
+pub(crate) fn fetch(
+    url: &str,
+    hosts: &[&str],
+    etag: Option<&str>,
+    max: usize,
+) -> Result<Got, String> {
+    let url = parse(url)?;
+    if !hosts.contains(&url.host.as_str()) {
+        return Err(format!("{} isn't a site Cinder downloads from", url.host));
+    }
+    let mut headers = String::from("Accept: application/json, application/zip\r\n");
+    if let Some(e) = etag.filter(|e| e.bytes().all(|b| matches!(b, b' '..=b'~'))) {
+        headers.push_str(&format!("If-None-Match: {e}\r\n"));
+    }
+    let r = Request {
+        method: "GET".into(),
+        url,
+        headers,
+        body: Vec::new(),
+        max,
+        agent: "Cinder",
+    };
+    run(&r).map(|a| Got {
+        status: a.status,
+        etag: a.etag,
+        body: a.body,
     })
 }
 
@@ -204,6 +247,7 @@ struct Answer {
     content_type: Option<String>,
     /// where a redirect points, for the plugin to follow or not
     location: Option<String>,
+    etag: Option<String>,
     body: Vec<u8>,
 }
 
@@ -300,7 +344,7 @@ fn option(h: &Handle, which: u32, value: u32) -> bool {
 
 fn run(r: &Request) -> Result<Answer, String> {
     let by = Instant::now() + TIME_LIMIT;
-    let agent = wide("CinderPlugin/0.1");
+    let agent = wide(r.agent);
     unsafe {
         let session = Handle(WinHttpOpen(
             agent.as_ptr(),
@@ -386,8 +430,8 @@ fn run(r: &Request) -> Result<Answer, String> {
             if n == 0 {
                 break;
             }
-            if body.len() + n as usize > MAX_ANSWER {
-                return Err("the answer is bigger than 1 MiB".into());
+            if body.len() + n as usize > r.max {
+                return Err(format!("the answer is bigger than {}", size_text(r.max)));
             }
             if Instant::now() >= by {
                 return Err("the site took too long to answer".into());
@@ -405,8 +449,17 @@ fn run(r: &Request) -> Result<Answer, String> {
             status,
             content_type: header(&req, WINHTTP_QUERY_CONTENT_TYPE),
             location: header(&req, WINHTTP_QUERY_LOCATION),
+            etag: header(&req, WINHTTP_QUERY_ETAG),
             body,
         })
+    }
+}
+
+fn size_text(n: usize) -> String {
+    if n.is_multiple_of(1024 * 1024) {
+        format!("{} MiB", n / (1024 * 1024))
+    } else {
+        format!("{} KiB", n / 1024)
     }
 }
 
@@ -580,6 +633,7 @@ mod tests {
             status: 200,
             content_type: Some("text/plain".into()),
             location: None,
+            etag: None,
             body: b"a\"b".to_vec(),
         };
         let v: serde_json::Value = serde_json::from_str(&event(7, Ok(a))).unwrap();

@@ -28,6 +28,14 @@ pub(crate) fn tidy(s: &str, max: usize) -> String {
 }
 
 fn toast_for(plugin: &str, title: &str, text: &str) -> Result<Toast, String> {
+    toast_by(
+        format!("{} (Cinder plugin)", tidy(plugin, MAX_NAME)),
+        title,
+        text,
+    )
+}
+
+fn toast_by(attribution: String, title: &str, text: &str) -> Result<Toast, String> {
     let title = tidy(title, MAX_TITLE);
     if title.is_empty() {
         return Err("a notification needs a title".into());
@@ -35,7 +43,7 @@ fn toast_for(plugin: &str, title: &str, text: &str) -> Result<Toast, String> {
     Ok(Toast {
         title,
         body: tidy(text, MAX_TEXT),
-        attribution: Some(format!("{} (Cinder plugin)", tidy(plugin, MAX_NAME))),
+        attribution: Some(attribution),
         image: None,
         launch: String::new(),
         buttons: Vec::new(),
@@ -44,7 +52,15 @@ fn toast_for(plugin: &str, title: &str, text: &str) -> Result<Toast, String> {
 
 /// `plugin` = its name from plugin.json
 pub(crate) fn from_plugin(plugin: &str, title: &str, text: &str) -> Result<(), String> {
-    let t = toast_for(plugin, title, text)?;
+    send(toast_for(plugin, title, text)?)
+}
+
+/// cinder's own, not a plugin's
+pub(crate) fn from_cinder(title: &str, text: &str) -> Result<(), String> {
+    send(toast_by("Cinder".into(), title, text)?)
+}
+
+fn send(t: Toast) -> Result<(), String> {
     #[cfg(test)]
     if tests::keep(&t) {
         return Ok(());

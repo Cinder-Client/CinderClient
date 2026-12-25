@@ -1621,11 +1621,29 @@ real.
 ### On the Cinder website
 
 Plugins listed on the website come from this repository: a pull request adds
-`plugins/<id>/` with `plugin.json`, `Cargo.toml`, **`Cargo.lock`**, `src/` and `wit/`. After
-it's merged, the repository's build job compiles it from that exact commit with the
-dependency versions in `Cargo.lock` (`cargo build --locked`) and uploads the result. A
-`plugin.wasm` in the pull request isn't what users get, so a build that only works on your
-machine shows up there. If `Cargo.lock` is missing, the build fails.
+`plugins/<id>/` with `plugin.json`, the built **`plugin.wasm`**, `Cargo.toml`,
+**`Cargo.lock`**, `src/` and `wit/`. A Cinder administrator reviews it by hand. Once it's
+merged, they pick that commit and the site packages `plugin.json` and `plugin.wasm` exactly
+as they are in the repository. The site doesn't compile anything, so the committed
+`plugin.wasm` is what users get. Build it from the committed source with
+`cargo build --release --locked --target wasm32-wasip2` so a reviewer can rebuild it and
+compare.
+
+People install listed plugins from **Plugins → Browse** in Cinder (themes from
+**Themes → Browse**). Before anything is installed, Cinder:
+
+- checks the download's size and SHA-256 against the listing;
+- only unpacks `plugin.json` and `plugin.wasm` from the ZIP's root, and refuses unsafe
+  paths;
+- checks `plugin.json` the same way it checks a local plugin;
+- installs the plugins in `dependencies` first.
+
+The new copy replaces the old one only once all of that passes. A failed download keeps the
+copy that was there. `minCinderVersion` is the Cinder release, the version the launcher
+installs (0.0.9 or later for this API). A plugin needing a newer Cinder shows as
+"Needs Cinder …" and can't be installed. When the site takes a listing down, Cinder
+switches off the copies it installed from the directory. It never touches a local plugin
+that happens to use the same id.
 
 ---
 

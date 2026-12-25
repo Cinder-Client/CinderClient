@@ -11,6 +11,7 @@ mod clipboard;
 mod com;
 mod crash_marker;
 mod dcomp_layer;
+mod directory;
 mod discord_data;
 mod dock;
 mod egui_d3d;
@@ -109,11 +110,13 @@ unsafe extern "system" fn worker(_param: *mut c_void) -> u32 {
     let _ = breaker::guard("message_log.arm", message_log::arm_at_startup);
     let _ = breaker::guard("discord_data.arm", discord_data::arm_at_startup);
     let _ = breaker::guard("session.watch", crash_marker::watch_session_end);
+    let _ = breaker::guard("session.tell", crash_marker::tell_if_switched_off);
     let _ = breaker::guard("startup", startup);
     let _ = breaker::guard("overlay.start", overlay::start);
     let _ = breaker::guard("anchors.arm", anchors::arm_at_startup);
     let _ = breaker::guard("badges.start", badges::start);
     let _ = breaker::guard("plugins.start", plugins::start);
+    let _ = breaker::guard("directory.start", directory::start);
     // settings window works even if something above failed
     let _ = breaker::guard("ui.start", ui::start);
     0

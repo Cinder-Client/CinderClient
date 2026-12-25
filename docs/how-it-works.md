@@ -180,8 +180,12 @@ Choices are saved in `%LocalAppData%\Cinder\settings.json`; logs go to
     X, or a click outside the settings hides the page in Discord's next frame.
   - Input: Discord's window is subclassed. Mouse messages over the page go to
     Cinder's page; everything else goes to Discord.
-  - Takes effect at the next start. Switches itself off if Discord doesn't
-    close normally twice in a row (a Windows shutdown counts as normal).
+  - Takes effect at the next start. Switches itself off if Discord dies twice
+    in a row within 10 minutes of starting (a Windows shutdown counts as a
+    normal close). A session that ran longer before it was cut off, by
+    Discord's updater, sleep or Task Manager, doesn't count. A Windows
+    notification says when it switched off, and Ctrl+Shift+Comma > About >
+    Inside Discord switches it back on.
 
 ### Plugins
 
@@ -194,6 +198,19 @@ Cinder's Plugins page; they start within a few seconds and restart when their
 files change. The launcher copies plugins shipped in a `plugins\` folder next
 to it into that folder if they aren't there yet (never overwriting); they start
 switched off.
+
+**The directory:** Plugins → Browse and Themes → Browse list what's on
+`https://cinderclient.xyz/api/registry`. Cinder fetches the list 20 seconds
+after Discord starts and when Browse opens, at most every 10 minutes, using the
+ETag so an unchanged list costs nothing. Install and Update only download from
+`cinderclient.xyz`. Older theme links pinned to a commit of this repository on
+GitHub are also allowed. The download's size and SHA-256 must match the listing.
+A plugin ZIP gives up only `plugin.json` and `plugin.wasm` from its root, after
+every path in it is checked. It's unpacked into `%LocalAppData%\Cinder\directory\staging`,
+checked like a local plugin, then renamed into place. The old copy comes back if
+anything fails. `directory\installed.json` records what came from the directory,
+and only those copies are updated or switched off when the site takes a listing
+down. A local plugin or theme with the same name is never overwritten.
 
 ```json
 {

@@ -34,6 +34,10 @@ pub struct Settings {
     pub spotify_folded: bool,
     /// custom sounds: slot id -> "builtin:<id>" or "file:<name>"
     pub sounds: BTreeMap<String, String>,
+    /// the old crash guard switched sidebar + pages off after any night or discord
+    /// update. they go back on once, then whatever's picked stays. missing = not done
+    #[serde(default)]
+    pub inside_discord_reset: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +55,7 @@ impl Default for Settings {
             anonymise_paused: false,
             spotify_folded: false,
             sounds: BTreeMap::new(),
+            inside_discord_reset: true,
         }
     }
 }
@@ -75,8 +80,26 @@ impl Settings {
             Ok(b) => b,
             Err(_) => return Settings::default(),
         };
-        match serde_json::from_slice(&bytes) {
-            Ok(s) => s,
+        match serde_json::from_slice::<Settings>(&bytes) {
+            Ok(mut s) => {
+                if !s.inside_discord_reset {
+                    s.inside_discord_reset = true;
+                    if !(s.experimental_sidebar && s.experimental_overlay) {
+                        log::info!("settings: Cinder in Discord's settings switched back on (once, after the old crash guard)");
+                    }
+                    s.experimental_sidebar = true;
+                    s.experimental_overlay = true;
+                    // tests read the real file sometimes, they never write it
+                    let real = crate::paths::settings_file().is_some_and(|r| r == path);
+                    if cfg!(test) && real {
+                        return s;
+                    }
+                    if let Err(e) = s.save_to(path) {
+                        log::warn!("settings: couldn't save: {e}");
+                    }
+                }
+                s
+            }
             Err(e) => {
                 log::warn!(
                     "settings: {} is not valid ({e}); kept a copy as .bad, using defaults",
@@ -113,6 +136,28 @@ mod tests {
         s.active_theme = Some("midnight".into());
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
+    }
+
+    #[test]
+    fn inside_discord_goes_back_on_once() {
+        let dir = TempDir::new("settings-reset");
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            br#"{"experimental_sidebar":false,"experimental_overlay":false,"active_theme":"x"}"#,
+        )
+        .unwrap();
+        let s = Settings::load_from(&path);
+        assert!(s.experimental_sidebar && s.experimental_overlay && s.inside_discord_reset);
+        assert_eq!(s.active_theme.as_deref(), Some("x"), "the rest stays");
+        // switched off after that: stays off
+        let mut off = s.clone();
+        off.experimental_sidebar = false;
+        off.save_to(&path).unwrap();
+        assert!(!Settings::load_from(&path).experimental_sidebar);
+        assert!(
+            Settings::default().experimental_sidebar && Settings::default().inside_discord_reset
+        );
     }
 
     #[test]
