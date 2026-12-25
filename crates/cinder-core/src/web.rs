@@ -463,6 +463,21 @@ fn size_text(n: usize) -> String {
     }
 }
 
+/// Fixed first-party endpoint used by the built-in badge feature. It has no
+/// plugin permissions, credentials, redirects, or request body.
+pub(crate) fn get_badge_manifest() -> Result<Vec<u8>, String> {
+    let answer = fetch(
+        "https://cinderclient.xyz/api/client/badges",
+        &["cinderclient.xyz"],
+        None,
+        MAX_ANSWER,
+    )?;
+    if answer.status != 200 {
+        return Err(format!("badge manifest returned HTTP {}", answer.status));
+    }
+    Ok(answer.body)
+}
+
 /// `req` has its response already
 fn header(req: &Handle, which: u32) -> Option<String> {
     let mut buf = vec![0u16; MAX_URL];
