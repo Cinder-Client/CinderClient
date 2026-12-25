@@ -56,7 +56,7 @@ and makes small native hooks.
 <td width="33%" valign="top">
 
 ### 🎨 Themes
-Nine built-in themes, both dark and light, apply the moment you pick one. The
+Built-in themes, both dark and light, apply the moment you pick one. The
 **theme builder** recolours Discord live as you edit, so you never have to
 touch JSON.
 
@@ -153,18 +153,8 @@ within 3 seconds.
 
 ## Plugins
 
-Cinder comes with seven plugins. They all start switched off, and you turn
-them on in **Settings → Cinder → Plugins**.
-
-| Plugin | What it does |
-|---|---|
-| **Invisible Typing** | Others don't see "… is typing" when you type. |
-| **Show Hidden Channels** | Lists the channels of a server that you aren't allowed to view. You still can't read them, because Discord's servers don't send their messages. |
-| **Message Logger** | Keeps messages that are deleted or edited while it's on, and can leave deleted messages in the chat, shown in red. The log stays in memory unless you choose to save it. |
-| **Anonymise File Names** | Files you send get a random name of the same length, with the extension kept. |
-| **Read All Notifications** | Adds a button next to back and forward that marks every server read in one click. |
-| **Relations Manager** | Shows a Windows notification when someone removes you as a friend, even if it happened while Discord was closed. |
-| **Custom Sounds** | Replaces Discord's notification sounds and ringtones with built-in sounds or your own mp3 and wav files. |
+Browse the available plugins at **[cinderclient.xyz/plugins](https://cinderclient.xyz/plugins)**.
+You can turn them on in **Settings → Cinder → Plugins**.
 
 **Want to write your own?** The [plugin API reference](docs/plugin-api.md)
 covers the whole interface and walks through an example plugin,
@@ -172,11 +162,10 @@ covers the whole interface and walks through an example plugin,
 
 ## Themes
 
-Pick a theme in **Settings → Cinder → Themes**. Nine are built in: Ember,
-Abyss, Amethyst, Verdant, Neon Dusk, Crimson and Obsidian (dark), and
-Rosewater and Sandstone (light). To make your own, use **Create a theme**, or
-**Customise** on a built-in theme. You can also drop a `.json` file into
-`%LocalAppData%\Cinder\themes`:
+Browse themes at **[cinderclient.xyz/themes](https://cinderclient.xyz/themes)**.
+Pick a theme in **Settings → Cinder → Themes**. To make your own, use
+**Create a theme**, or **Customise** on a built-in theme. You can also drop a
+`.json` file into `%LocalAppData%\Cinder\themes`:
 
 ```json
 {

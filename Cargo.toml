@@ -15,7 +15,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.88"   # naked functions / naked_asm!, c"" literals, is_none_or
 license = "GPL-3.0-only"
-repository = "https://github.com/cinder-mod/cinder"
+repository = "https://github.com/Cinder-Client/CinderClient"
 authors = ["The Cinder contributors"]
 
 [workspace.dependencies]
