@@ -15,6 +15,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod find_phoenix;
+mod focus;
 mod report;
 mod running;
 mod update;
@@ -70,6 +71,14 @@ struct Cli {
     /// No window, output only goes to the console
     #[arg(long)]
     no_window: bool,
+}
+
+/// how long a restarted discord gets to show its window
+const FOCUS_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// started for the tray (at sign-in), so it stays out of the way
+fn minimized(args: &[String]) -> bool {
+    args.iter().any(|a| a == "--start-minimized")
 }
 
 /// long enough for a hand-off to a running copy or the electron fallback to exit
@@ -186,9 +195,11 @@ fn run(cli: Cli) -> Result<()> {
     report::log(&format!("core   : {}", core.display()));
 
     let multi_instance = cli.passthrough.iter().any(|a| a == "--multi-instance");
+    let mut restarted = false;
     if !cli.force && !multi_instance {
         let running = running::running_phoenix(&target);
         if !running.is_empty() {
+            restarted = true;
             report::step("Closing Discord");
             running::shut_down(&running, &target).map_err(anyhow::Error::msg)?;
             // closed on purpose, not a crash as far as the safety switches go
@@ -243,6 +254,7 @@ fn run(cli: Cli) -> Result<()> {
         bail!("ResumeThread failed");
     }
     report::log("resumed; Cinder injected via APC");
+    focus::allow(pi.dwProcessId);
     report::log("check the log at %LocalAppData%\\Cinder\\logs\\cinder-core.log");
 
     guard.release(); // success: let Phoenix keep running
@@ -280,6 +292,14 @@ fn run(cli: Cli) -> Result<()> {
         "Phoenix still running after {}s",
         ALIVE_CHECK.as_secs()
     ));
+    // it was open before, so put the new one where the old one was: in front
+    if restarted && !minimized(&cli.passthrough) {
+        if focus::bring_to_front(pi.dwProcessId, FOCUS_WAIT) {
+            report::log("brought Discord to the front");
+        } else {
+            report::log("Discord's window didn't come up in time to bring it to the front");
+        }
+    }
 
     Ok(())
 }

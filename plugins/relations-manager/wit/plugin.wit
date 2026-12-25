@@ -43,6 +43,22 @@ interface host {
     /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
     notify: func(title: string, text: string) -> result<_, string>;
 
+    /// how an in-app notification looks: its colour and icon
+    enum notice-kind {
+        info,
+        success,
+        warning,
+        error,
+    }
+
+    /// an in-app notification: a card that pops up top right over discord (or in cinder's
+    /// own window while that's in front) with the plugin's name under it. a click closes
+    /// it, otherwise it goes after 5 s (info, success), 8 s (warning) or 10 s (error).
+    /// three show at once, the rest wait their turn. the same title and text again while
+    /// it's up just keeps it up longer. title up to 80 characters, text up to 200 (longer
+    /// ones get cut), 6 a minute. added in cinder 0.0.13
+    show-notice: func(title: string, text: string, kind: notice-kind) -> result<_, string>;
+
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it
     copy-text: func(text: string) -> result<_, string>;

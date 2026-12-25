@@ -25,6 +25,7 @@ wasmtime::component::bindgen!({
 
 use crate::discord_data::{self, world, world::World};
 pub use cinder::plugin::host::Level;
+use cinder::plugin::host::NoticeKind;
 
 use cinder::plugin::data;
 
@@ -40,6 +41,7 @@ const MAX_TIMERS: usize = 32;
 const LOG_LINES_PER_MINUTE: u32 = 120;
 const MAX_LOG_LINE: usize = 2000;
 const NOTIFICATIONS_PER_MINUTE: usize = 5;
+const NOTICES_PER_MINUTE: usize = 6;
 const REQUESTS_PER_MINUTE: usize = 60;
 const LINKS_PER_MINUTE: usize = 3;
 const MAX_COPIED: usize = 64 * 1024;
@@ -116,6 +118,7 @@ impl Runtime {
             name: id.to_string(),
             run: RUNS.fetch_add(1, Ordering::Relaxed),
             notified: Recent::default(),
+            noticed: Recent::default(),
             requested: Recent::default(),
             opened: Recent::default(),
             busy: Default::default(),
@@ -315,6 +318,8 @@ pub struct State {
     /// this start of it, late web answers for an earlier one get dropped
     run: u64,
     notified: Recent,
+    /// in-app ones, counted apart from the windows ones
+    noticed: Recent,
     requested: Recent,
     opened: Recent,
     busy: crate::web::Busy,
@@ -772,6 +777,21 @@ impl cinder::plugin::host::Host for State {
             .check(NOTIFICATIONS_PER_MINUTE, "show up to 5 notifications")?;
         crate::notify::from_plugin(&self.name, &title, &text)?;
         self.notified.note();
+        Ok(())
+    }
+
+    fn show_notice(&mut self, title: String, text: String, kind: NoticeKind) -> Result<(), String> {
+        use crate::notifications::Kind as N;
+        self.noticed
+            .check(NOTICES_PER_MINUTE, "show up to 6 in-app notifications")?;
+        let kind = match kind {
+            NoticeKind::Info => N::Info,
+            NoticeKind::Success => N::Success,
+            NoticeKind::Warning => N::Warning,
+            NoticeKind::Error => N::Error,
+        };
+        crate::notifications::push(&title, &text, kind, Some(&self.name))?;
+        self.noticed.note();
         Ok(())
     }
 

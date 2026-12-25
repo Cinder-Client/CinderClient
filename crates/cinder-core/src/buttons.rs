@@ -3,8 +3,10 @@
 //!
 //! each is a small layered window owned by discord's (stays right above it, minimises
 //! with it, not in the taskbar) and never activated so discord keeps the keyboard.
-//! anchors and dock say where they go, this thread moves them every few ms
+//! anchors and dock say where they go, this thread moves them every few ms. in-app
+//! notifications stack at the top right, under discord's top bar
 
+use crate::notifications::{self, Kind as NoticeKind, Notice};
 use crate::spotify::{Command, Repeat, Track};
 use crate::top_bar::{self, Item};
 use crate::{anchors, dock, icon_buttons};
@@ -14,10 +16,11 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     ClientToScreen, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
-    DrawTextW, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, SelectObject, SetBkMode,
-    SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, HDC, TRANSPARENT,
+    DrawTextW, GdiFlush, GetTextExtentPoint32W, GetTextFaceW, GetTextMetricsW, SelectObject,
+    SetBkMode, SetTextColor, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    BLENDFUNCTION, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL, DT_END_ELLIPSIS,
+    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC, TEXTMETRICW,
+    TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -44,6 +47,12 @@ static STARTED: OnceLock<Result<(), String>> = OnceLock::new();
 /// once, buttons only show while their plugin is on
 pub(crate) fn start() -> Result<(), String> {
     anchors::install()?;
+    start_thread()
+}
+
+/// toasts only need the thread, not discord's views
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn start_toasts() -> Result<(), String> {
     start_thread()
 }
 
@@ -450,6 +459,35 @@ fn text_width(text: &str, face: &str, size: i32, weight: i32) -> i32 {
     s.cx
 }
 
+/// how many lines it wraps to in `room` pixels, and how tall a line is
+fn text_lines(text: &str, face: &str, size: i32, weight: i32, room: i32) -> (i32, i32) {
+    let Some(dib) = Dib::new(1, 1) else {
+        return (1, size * 4 / 3);
+    };
+    let f = font(face, size, weight);
+    let t: Vec<u16> = text.encode_utf16().collect();
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: room.max(1),
+        bottom: 0,
+    };
+    let mut tm: TEXTMETRICW = unsafe { std::mem::zeroed() };
+    let h = unsafe {
+        let old = SelectObject(dib.dc, f);
+        GetTextMetricsW(dib.dc, &mut tm);
+        let flags = DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX;
+        let h = DrawTextW(dib.dc, t.as_ptr(), t.len() as i32, &mut r, flags);
+        SelectObject(dib.dc, old);
+        DeleteObject(f);
+        h
+    };
+    if tm.tmHeight <= 0 {
+        return (1, size * 4 / 3);
+    }
+    ((h / tm.tmHeight).max(1), tm.tmHeight)
+}
+
 fn present(hwnd: HWND, canvas: &Canvas, x: i32, y: i32, alpha: u8) {
     let Some(mut dib) = Dib::new(canvas.w, canvas.h) else {
         return;
@@ -501,7 +539,10 @@ const ITEMS: usize = 8;
 /// plugins' buttons next to the message box's own
 const BOX: usize = ITEM + ITEMS;
 const BOXES: usize = 4;
-const TIP: usize = BOX + BOXES;
+/// in-app notifications, oldest at the top
+const TOAST: usize = BOX + BOXES;
+const TOASTS: usize = notifications::SHOWN;
+const TIP: usize = TOAST + TOASTS;
 const WINDOW_COUNT: usize = TIP + 1;
 /// the first ones can take the mouse, the tip lets it through to discord
 const CLICKABLE: usize = TIP;
@@ -519,6 +560,20 @@ struct Look {
     /// a top bar item's colour
     tint: Option<Rgba>,
     player: Option<player::Look>,
+    toast: Option<ToastLook>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct ToastLook {
+    title: String,
+    text: String,
+    kind: NoticeKind,
+    source: Option<String>,
+    /// text lines it got room for
+    lines: u8,
+    /// px, the font's own
+    line_h: u16,
+    alpha: u8,
 }
 
 type Shown = Option<(Look, [i32; 2])>;
@@ -535,6 +590,8 @@ thread_local! {
     static SLOTS: RefCell<[Option<(top_bar::Key, Item)>; ITEMS + BOXES]> =
         const { RefCell::new([const { None }; ITEMS + BOXES]) };
     static SHOWN: RefCell<[Shown; WINDOW_COUNT]> = const { RefCell::new([const { None }; WINDOW_COUNT]) };
+    /// which notice each toast window shows
+    static TOAST_IDS: Cell<[u64; TOASTS]> = const { Cell::new([0; TOASTS]) };
 }
 
 fn which(hwnd: HWND) -> Option<usize> {
@@ -563,7 +620,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         (WM_SETCURSOR, Some(k)) if k < CLICKABLE => {
             let hand = match k {
                 PLAYER => player::hovered().is_some(),
-                READ_ALL | TOGGLE => true,
+                READ_ALL | TOGGLE | TOAST..TIP => true,
                 _ => slot(k).is_some_and(|(_, i)| i.button),
             };
             let cursor = if hand { IDC_HAND } else { IDC_ARROW };
@@ -650,6 +707,7 @@ fn clicked(k: usize) {
         READ_ALL => crate::read_all::request(),
         TOGGLE => crate::uploads::set_paused(!crate::uploads::paused()),
         PLAYER => {}
+        TOAST..TIP => notifications::dismiss(TOAST_IDS.with(|t| t.get()[k - TOAST])),
         _ => {
             if let Some((key, item)) = slot(k) {
                 if item.icon {
@@ -730,7 +788,8 @@ fn show(k: usize, look: Look, at: [i32; 2], draw: impl FnOnce(&Look) -> Canvas) 
         return;
     }
     let canvas = draw(&look);
-    present(hwnd, &canvas, at[0], at[1], 255);
+    let alpha = look.toast.as_ref().map_or(255, |t| t.alpha);
+    present(hwnd, &canvas, at[0], at[1], alpha);
     if before.is_none() {
         unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
     }
@@ -1172,8 +1231,10 @@ fn tick() {
     let toggle_on = crate::uploads::active();
     let player_on = crate::spotify::showing();
     let items_on = top_bar::in_use() || icon_buttons::in_use() || crate::voice::showing();
-    let any = read_all_on || toggle_on || player_on || items_on;
-    anchors::set_active(any);
+    let toasts_on = notifications::any();
+    // toasts only need the window, not discord's views
+    anchors::set_active(read_all_on || toggle_on || player_on || items_on);
+    let any = read_all_on || toggle_on || player_on || items_on || toasts_on;
     if !player_on {
         dock::set_player(None, 0.0);
     }
@@ -1279,6 +1340,7 @@ fn tick() {
     } else {
         hide(PLAYER);
     }
+    tick_toasts(discord, origin, &client);
 
     let hovered =
         (0..CLICKABLE).find(|&k| flag(&HOVERED, k) && SHOWN.with(|s| s.borrow()[k].is_some()));
@@ -1356,6 +1418,165 @@ fn tick() {
 
 thread_local! {
     static OWNER: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+// in-app notifications
+
+const TOAST_WIDTH: f32 = 340.0;
+const TOAST_PAD: f32 = 12.0;
+const TOAST_ICON: f32 = 28.0;
+const TOAST_GAP: f32 = 8.0;
+/// under discord's top bar
+const TOAST_TOP: f32 = 44.0;
+const TOAST_BG: Rgba = hex(0x1e1f22);
+const TOAST_HOVER_BG: Rgba = hex(0x26272b);
+const TOAST_EDGE: Rgba = hex(0x34363c);
+const YELLOW: Rgba = hex(0xf0b232);
+
+fn kind_colour(k: NoticeKind) -> Rgba {
+    match k {
+        NoticeKind::Info => BLURPLE,
+        NoticeKind::Success => GREEN,
+        NoticeKind::Warning => YELLOW,
+        NoticeKind::Error => RED,
+    }
+}
+
+fn kind_glyph(k: NoticeKind) -> &'static str {
+    match k {
+        NoticeKind::Info => "\u{E946}",
+        NoticeKind::Success => "\u{E73E}",
+        NoticeKind::Warning => "\u{E7BA}",
+        NoticeKind::Error => "\u{E711}",
+    }
+}
+
+/// how tall a toast is at scale `s` with `lines` lines of text
+fn toast_height(s: f32, lines: u8, line_h: i32, source: bool) -> i32 {
+    let mut h = TOAST_PAD * 2.0 + 20.0;
+    if source {
+        h += 17.0;
+    }
+    (h * s).round() as i32 + lines as i32 * line_h
+}
+
+fn toast_look(n: &Notice, s: f32, now: Instant, hover: bool) -> Look {
+    let w = (TOAST_WIDTH * s).round() as i32;
+    let room = w - ((TOAST_PAD * 2.0 + TOAST_ICON + 6.0) * s) as i32;
+    let (lines, line_h) = match n.text.as_str() {
+        "" => (0, 0),
+        t => {
+            let (n, h) = text_lines(t, UI_FONT, (13.0 * s).round() as i32, 400, room);
+            (n.clamp(1, 4) as u8, h)
+        }
+    };
+    let h = toast_height(s, lines, line_h, n.source.is_some());
+    Look {
+        w,
+        h,
+        scale_bits: s.to_bits(),
+        hover,
+        toast: Some(ToastLook {
+            title: n.title.clone(),
+            text: n.text.clone(),
+            kind: n.kind,
+            source: n.source.clone(),
+            lines,
+            line_h: line_h as u16,
+            alpha: (n.opacity(now) * 255.0).round() as u8,
+        }),
+        ..Look::default()
+    }
+}
+
+fn draw_toast(l: &Look) -> Canvas {
+    let mut c = Canvas::new(l.w, l.h);
+    let Some(t) = &l.toast else { return c };
+    let s = f32::from_bits(l.scale_bits);
+    let (w, h) = (l.w as f32, l.h as f32);
+    let colour = kind_colour(t.kind);
+    c.round_rect([0.0, 0.0, w, h], 8.0 * s, TOAST_EDGE);
+    let bg = if l.hover { TOAST_HOVER_BG } else { TOAST_BG };
+    c.round_rect([s, s, w - 2.0 * s, h - 2.0 * s], 7.0 * s, bg);
+    c.round_rect([s, s, 3.0 * s, h - 2.0 * s], 1.5 * s, colour);
+
+    let pad = (TOAST_PAD * s).round() as i32;
+    let icon = (TOAST_ICON * s).round() as i32;
+    c.text_in(
+        kind_glyph(t.kind),
+        icon_font(),
+        (17.0 * s).round() as i32,
+        400,
+        [pad, pad, icon, (20.0 * s) as i32],
+        CENTRED,
+        colour,
+    );
+    let x = pad + icon + (6.0 * s) as i32;
+    let room = l.w - x - pad;
+    let mut y = pad;
+    let title_h = (20.0 * s).round() as i32;
+    c.text_in(
+        &t.title,
+        UI_FONT,
+        (14.0 * s).round() as i32,
+        600,
+        [x, y, room, title_h],
+        LINE,
+        WHITE,
+    );
+    y += title_h;
+    if t.lines > 0 {
+        let line_h = t.line_h as i32;
+        let flags = DT_LEFT | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX;
+        let r = [x, y, room, line_h * t.lines as i32];
+        c.text_in(
+            &t.text,
+            UI_FONT,
+            (13.0 * s).round() as i32,
+            400,
+            r,
+            flags,
+            TEXT,
+        );
+        y += line_h * t.lines as i32;
+    }
+    if let Some(src) = &t.source {
+        let r = [x, y + (1.0 * s) as i32, room, (16.0 * s) as i32];
+        c.text_in(src, UI_FONT, (11.5 * s).round() as i32, 600, r, LINE, MUTED);
+    }
+    c
+}
+
+fn tick_toasts(discord: HWND, origin: POINT, client: &RECT) {
+    if crate::ui::settings_in_front() {
+        (TOAST..TIP).for_each(hide);
+        TOAST_IDS.with(|t| t.set([0; TOASTS]));
+        return;
+    }
+    let up = notifications::showing();
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(discord) };
+    let s = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    let now = Instant::now();
+    let mut ids = [0u64; TOASTS];
+    let mut y = origin.y + (TOAST_TOP * s).round() as i32;
+    for (k, id) in ids.iter_mut().enumerate() {
+        let Some(n) = up.get(k) else {
+            hide(TOAST + k);
+            continue;
+        };
+        let look = toast_look(n, s, now, flag(&HOVERED, TOAST + k));
+        let x = origin.x + client.right - look.w - (16.0 * s).round() as i32;
+        // a narrow window or a short one: no room
+        if x < origin.x || y + look.h > origin.y + client.bottom {
+            hide(TOAST + k);
+            continue;
+        }
+        *id = n.id;
+        let h = look.h;
+        show(TOAST + k, look, [x, y], draw_toast);
+        y += h + (TOAST_GAP * s).round() as i32;
+    }
+    TOAST_IDS.with(|t| t.set(ids));
 }
 
 fn run() {
@@ -1539,6 +1760,61 @@ mod tests {
         let mut c = Canvas::new(24, 24);
         c.text(EYE_CROSSED, icon_font(), 18, 400, WHITE);
         assert!(c.px.iter().any(|p| p[3] > 128));
+    }
+
+    /// writes notifications at 100% and 150% to CINDER_TOASTS_PREVIEW (bmp)
+    #[test]
+    #[ignore = "writes a picture; set CINDER_TOASTS_PREVIEW"]
+    fn toasts_preview() {
+        let Some(out) = std::env::var_os("CINDER_TOASTS_PREVIEW") else {
+            return;
+        };
+        let now = Instant::now();
+        let notice = |title: &str, text: &str, kind, source: Option<&str>| Notice {
+            id: 1,
+            title: title.into(),
+            text: text.into(),
+            kind,
+            source: source.map(String::from),
+            since: Some(now - Duration::from_secs(1)),
+            lasts: Duration::from_secs(5),
+        };
+        let all = [
+            notice("\"Star\" is applied", "539 colours changed in Discord's dark theme.", NoticeKind::Success, None),
+            notice("Stretch break", "", NoticeKind::Info, Some("Ghost Hour")),
+            notice("Couldn't install Translate", "it needs quick-reactions, which couldn't be installed: the download didn't match its checksum", NoticeKind::Error, None),
+            notice("Cinder switched something off", "Discord crashed twice right after starting, so Cinder switched off its section and pages in Discord's settings. Turn them back on with Ctrl+Shift+Comma > About > Inside Discord.", NoticeKind::Warning, None),
+        ];
+        let mut columns = Vec::new();
+        for s in [1.0_f32, 1.5] {
+            let looks: Vec<Look> = all
+                .iter()
+                .enumerate()
+                .map(|(i, n)| toast_look(n, s, now, i == 1))
+                .collect();
+            let gap = (TOAST_GAP * s) as i32;
+            let w = looks[0].w + 2 * gap;
+            let h = looks.iter().map(|l| l.h + gap).sum::<i32>() + gap;
+            let mut col = Canvas::new(w, h);
+            col.round_rect([0.0, 0.0, w as f32, h as f32], 0.0, hex(0x313338));
+            let mut y = gap;
+            for l in &looks {
+                let t = draw_toast(l);
+                for ty in 0..l.h {
+                    for tx in 0..l.w {
+                        let p = t.px[(ty * l.w + tx) as usize];
+                        let a = p[3] as f32 / 255.0;
+                        let d = &mut col.px[((y + ty) * w + gap + tx) as usize];
+                        for i in 0..3 {
+                            d[i] = (p[i] as f32 + d[i] as f32 * (1.0 - a)).round() as u8;
+                        }
+                    }
+                }
+                y += l.h + gap;
+            }
+            columns.push(col);
+        }
+        write_bmp(&columns, 1, out);
     }
 
     /// writes read all's looks over a drawing of the top bar to CINDER_CHIP_PREVIEW (bmp)

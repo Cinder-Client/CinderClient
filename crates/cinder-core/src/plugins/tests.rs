@@ -540,6 +540,66 @@ fn a_plugin_shows_a_few_notifications_a_minute() {
     assert_eq!(lines.lock().unwrap().last().unwrap(), "water Level::Info no");
 }
 
+/// start: an in-app notification, a warning, events do it again
+const NOTICE_PLUGIN: &str = r#"
+(module
+  (import "cinder:plugin/host@0.1.0" "log" (func $log (param i32 i32 i32)))
+  (import "cinder:plugin/host@0.1.0" "show-notice" (func $notice (param i32 i32 i32 i32 i32 i32)))
+  (memory (export "memory") 1)
+  (global $heap (mut i32) (i32.const 4096))
+  (data (i32.const 256) "Stretch now")
+  (data (i32.const 272) "ok")
+  (data (i32.const 276) "no")
+  (func (export "cabi_realloc") (param i32 i32 i32 i32) (result i32)
+    (local $p i32)
+    (local.set $p (i32.and (i32.add (global.get $heap) (i32.sub (local.get 2) (i32.const 1)))
+                           (i32.sub (i32.const 0) (local.get 2))))
+    (global.set $heap (i32.add (local.get $p) (local.get 3)))
+    (local.get $p))
+  (func $go
+    (call $notice (i32.const 256) (i32.const 7) (i32.const 264) (i32.const 3) (i32.const 2) (i32.const 64))
+    (if (i32.load8_u (i32.const 64))
+      (then (call $log (i32.const 1) (i32.const 276) (i32.const 2)))
+      (else (call $log (i32.const 1) (i32.const 272) (i32.const 2)))))
+  (func (export "start") (result i32) (call $go) (i32.const 32))
+  (func (export "on-event") (param i32 i32 i32 i32) (call $go))
+  (func (export "on-timer") (param i32))
+  (func (export "stop"))
+)
+"#;
+
+#[test]
+fn a_plugin_pops_up_a_few_notices_a_minute() {
+    let _one = crate::notifications::tests::ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    crate::notifications::clear();
+    let (sink, lines) = collector();
+    let mut p = Runtime::new()
+        .unwrap()
+        .load_bytes(
+            "stretch",
+            &encode(NOTICE_PLUGIN),
+            BTreeSet::new(),
+            Storage::open(None),
+            sink,
+        )
+        .unwrap();
+    p.start().unwrap();
+    for _ in 0..6 {
+        p.event("again", "{}").unwrap();
+    }
+    let up = crate::notifications::showing();
+    crate::notifications::clear();
+    assert_eq!(up.len(), 1, "the same one again just stays up");
+    assert_eq!((up[0].title.as_str(), up[0].text.as_str()), ("Stretch", "now"));
+    assert_eq!(up[0].kind, crate::notifications::Kind::Warning);
+    assert_eq!(up[0].source.as_deref(), Some("stretch"));
+    let lines = lines.lock().unwrap();
+    assert_eq!(lines.iter().filter(|l| l.ends_with(" ok")).count(), 6);
+    assert_eq!(lines.last().unwrap(), "stretch Level::Info no", "the 7th is refused");
+}
+
 #[test]
 fn a_plugin_hears_about_each_call_once() {
     use super::voice_event;

@@ -204,7 +204,13 @@ fn fetch_list() {
                 s.etag = etag;
                 s.error = None;
             }
-            Ok(None) => s.error = None,
+            Ok(None) => {
+                log::info!(
+                    "directory: list unchanged ({} ms)",
+                    t0.elapsed().as_millis()
+                );
+                s.error = None;
+            }
             Err(e) => {
                 log::warn!("directory: list not loaded: {e}");
                 s.error = Some(e);
@@ -270,9 +276,11 @@ fn apply_removals(reg: &Registry) {
             if gone.len() == 1 { "was" } else { "were" },
             if gone.len() == 1 { "it" } else { "them" },
         );
-        if let Err(e) = crate::notify::from_cinder("Taken down from the directory", &text) {
-            log::warn!("directory: no notification ({e})");
-        }
+        crate::notifications::cinder(
+            "Taken down from the directory",
+            &text,
+            crate::notifications::Kind::Warning,
+        );
     }
 }
 
@@ -372,6 +380,7 @@ pub(crate) fn install(kind: Kind, id: &str) {
             if let Err(e) = &result {
                 log::warn!("directory: {} {} not installed: {e}", kind.word(), key.1);
             }
+            tell(kind, &key.1, &result);
             let mut s = state();
             s.busy.remove(&key);
             s.outcome.insert(key, result);
@@ -381,6 +390,22 @@ pub(crate) fn install(kind: Kind, id: &str) {
         s.busy.remove(&(kind, id.to_string()));
         s.outcome
             .insert((kind, id.to_string()), Err(format!("can't start: {e}")));
+    }
+}
+
+/// how an install went, as a notification
+fn tell(kind: Kind, id: &str, result: &Result<String, String>) {
+    use crate::notifications::{cinder, Kind as N};
+    match result {
+        Ok(done) => cinder(done, "", N::Success),
+        Err(e) => {
+            let name = state()
+                .registry
+                .as_ref()
+                .and_then(|r| r.find(kind, id).map(|i| i.name.clone()))
+                .unwrap_or_else(|| id.to_string());
+            cinder(&format!("Couldn't install {name}"), e, N::Error);
+        }
     }
 }
 
@@ -480,7 +505,10 @@ pub(crate) fn preview(json: &str, busy: &[&str], failed: &[(&str, &str)]) {
     s.registry = Some(Arc::new(registry::parse(json.as_bytes()).unwrap()));
     s.installed = Some(Installed::default());
     s.checked = Some(Instant::now());
-    s.busy = busy.iter().map(|id| (Kind::Plugin, id.to_string())).collect();
+    s.busy = busy
+        .iter()
+        .map(|id| (Kind::Plugin, id.to_string()))
+        .collect();
     s.outcome = failed
         .iter()
         .map(|(id, e)| ((Kind::Plugin, id.to_string()), Err(e.to_string())))
@@ -531,15 +559,61 @@ mod tests {
             r.skipped
         );
         for i in r.plugins.iter().chain(&r.themes) {
-            println!("  {} {:?} download {}", i.id, i.version, i.download.is_some());
+            println!(
+                "  {} {:?} download {}",
+                i.id,
+                i.version,
+                i.download.is_some()
+            );
         }
         assert!(!r.plugins.is_empty() && r.skipped == 0);
         let etag = g.etag.expect("the site sends an etag");
         let again = crate::web::fetch(REGISTRY_URL, &hosts, Some(&etag), MAX_LIST).unwrap();
-        assert_eq!(again.status, 304, "the same list comes back as not modified");
+        assert_eq!(
+            again.status, 304,
+            "the same list comes back as not modified"
+        );
         assert!(again.body.is_empty());
         let elsewhere = crate::web::fetch("https://example.com/", &hosts, None, 1024);
         assert!(elsewhere.is_err(), "only the listed hosts");
+    }
+
+    #[test]
+    #[ignore = "uses the internet"]
+    fn live_site_install() {
+        let g = crate::web::fetch(REGISTRY_URL, &[install::SITE_HOST], None, MAX_LIST).unwrap();
+        let reg = registry::parse(&g.body).unwrap();
+        let d = crate::testutil::TempDir::new("dir-live-site");
+        let (plugins, staging) = (d.path().join("plugins"), d.path().join("staging"));
+        let mut done = 0;
+        for item in reg.plugins.iter().filter(|i| i.download.is_some()) {
+            assert_eq!(blocker(&reg, Kind::Plugin, item), None, "{}", item.id);
+            let bytes = install::fetch(Kind::Plugin, item).unwrap();
+            install::put_plugin(item, &bytes, &plugins, &staging).unwrap();
+            let e = crate::catalog::read_plugin(&item.id, &plugins.join(&item.id));
+            assert!(e.problems.is_empty(), "{}: {:?}", item.id, e.problems);
+            println!(
+                "{} {:?}: {} bytes, checksum ok, installed as {:?} {:?}",
+                item.id,
+                item.version,
+                bytes.len(),
+                e.name,
+                e.version
+            );
+            done += 1;
+        }
+        assert!(done > 0, "nothing on the site to install yet");
+        // a byte off and it's refused
+        let mut item = reg
+            .plugins
+            .iter()
+            .find(|i| i.download.is_some())
+            .unwrap()
+            .clone();
+        item.download.as_mut().unwrap().size = Some(1);
+        assert!(install::fetch(Kind::Plugin, &item)
+            .unwrap_err()
+            .contains("bytes"));
     }
 
     #[test]

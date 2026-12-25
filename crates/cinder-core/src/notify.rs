@@ -55,11 +55,6 @@ pub(crate) fn from_plugin(plugin: &str, title: &str, text: &str) -> Result<(), S
     send(toast_for(plugin, title, text)?)
 }
 
-/// cinder's own, not a plugin's
-pub(crate) fn from_cinder(title: &str, text: &str) -> Result<(), String> {
-    send(toast_by("Cinder".into(), title, text)?)
-}
-
 fn send(t: Toast) -> Result<(), String> {
     #[cfg(test)]
     if tests::keep(&t) {

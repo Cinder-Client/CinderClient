@@ -576,6 +576,35 @@ host::notify("Time for a break", "You've been in this call for an hour.")?;
 
 Added in Cinder 0.0.8: a plugin that calls it won't load in older versions.
 
+### `show-notice(title: string, text: string, kind: notice-kind) -> result<_, string>`
+
+Pops up an in-app notification: a small card in the top right corner of Discord's
+window, the same kind Cinder uses to say a theme was applied or a plugin installed.
+Your plugin's name is under it. While Cinder's own settings window is in front, the card
+shows there instead. `notify` is a Windows notification; use this one for things that
+only matter while the user is looking at Discord.
+
+```rust
+use cinder::plugin::host::{self, NoticeKind};
+
+host::show_notice("Stretch break", "You've been in this call for an hour.", NoticeKind::Info)?;
+```
+
+- `kind` sets the colour and icon: `info` (blurple), `success` (green), `warning`
+  (yellow) or `error` (red). It also sets how long it stays: 5 s for `info` and
+  `success`, 8 s for `warning`, 10 s for `error`. Clicking it closes it early.
+- Three show at once. The rest wait their turn and move up as others go; if more than a
+  dozen are waiting, the oldest waiting ones are dropped.
+- The same title and text from your plugin again while it's still up doesn't add a second
+  card. It keeps the first one up longer.
+- The title can't be empty. Titles over 80 characters and texts over 200 are cut, and line
+  breaks become spaces. Long text wraps to up to 4 lines.
+- Up to 6 a minute per plugin, counted apart from `notify`.
+- If Discord is minimised, it waits until Discord is back.
+- The text is never written to Cinder's log.
+
+Added in Cinder 0.0.13: a plugin that calls it won't load in older versions.
+
 ### `copy-text(text: string) -> result<_, string>`
 
 Puts text on the clipboard, up to 64 KiB. Needs the permission `clipboard`. It replaces
@@ -1206,6 +1235,7 @@ if !host::has_permission("web:api.example.com") {
 | `stop` | 1 s |
 | Timers | 32 per plugin, minimum delay 50 ms |
 | Notifications | 5 a minute, title 80 characters, text 300 characters |
+| In-app notifications | 6 a minute, title 80 characters, text 200 characters |
 | Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
 | Icon buttons | 3 per plugin, 4 in the message box in all, one symbol, tooltip 100 characters |
 | Server members | 1000 per call |
@@ -1572,6 +1602,8 @@ What the Plugins page or the log says, and what to do.
 | `can't … in this version of Discord: …` | A `discord` function can't find its code in this Discord build. | Not your bug. Cinder needs an update for that Discord version. |
 | `a plugin can have up to 32 timers` | 33rd timer id. | Reuse ids or clear old timers. |
 | `a plugin can show up to 5 notifications a minute` | Too many `notify` calls. | Put several things in one notification, or wait. |
+| `a plugin can show up to 6 in-app notifications a minute` | Too many `show-notice` calls. | Put several things in one notice, or wait. |
+| `a notification needs a title` | `notify` or `show-notice` with an empty title. | Give it a title. |
 | `this needs the permission "…"` | Not in `plugin.json`, or not allowed yet. | List it, then switch it on on the plugin's page. |
 | `permission "web:…" in plugin.json: …` | Not a public site by its full name, or one of Discord's. | See [section 9](#9-permissions). |
 | `a plugin can have up to 4 requests going at once` | Too many at the same time. | Send the next one when an answer comes. |
@@ -1697,6 +1729,22 @@ interface host {
     /// a windows notification with the plugin's name under it. a click just closes it
     /// title up to 80 characters, text up to 300 (longer ones get cut), 5 a minute
     notify: func(title: string, text: string) -> result<_, string>;
+
+    /// how an in-app notification looks: its colour and icon
+    enum notice-kind {
+        info,
+        success,
+        warning,
+        error,
+    }
+
+    /// an in-app notification: a card that pops up top right over discord (or in cinder's
+    /// own window while that's in front) with the plugin's name under it. a click closes
+    /// it, otherwise it goes after 5 s (info, success), 8 s (warning) or 10 s (error).
+    /// three show at once, the rest wait their turn. the same title and text again while
+    /// it's up just keeps it up longer. title up to 80 characters, text up to 200 (longer
+    /// ones get cut), 6 a minute. added in cinder 0.0.13
+    show-notice: func(title: string, text: string, kind: notice-kind) -> result<_, string>;
 
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it

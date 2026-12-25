@@ -186,6 +186,13 @@ pub(crate) fn settings_hwnd() -> HWND {
     WINDOW.load(Ordering::SeqCst) as HWND
 }
 
+/// cinder's own window is the one in front, so it shows the notifications
+pub(crate) fn settings_in_front() -> bool {
+    let hwnd = settings_hwnd();
+    !hwnd.is_null()
+        && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } == hwnd
+}
+
 pub(crate) fn hide() {
     let hwnd = WINDOW.load(Ordering::SeqCst) as HWND;
     if !hwnd.is_null() {

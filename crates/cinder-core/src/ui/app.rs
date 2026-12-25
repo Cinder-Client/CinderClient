@@ -15,6 +15,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 mod directory;
+mod toasts;
 
 const RESCAN_EVERY: Duration = Duration::from_secs(2);
 /// a plugin colour is saved once the picker sits still this long
@@ -85,6 +86,26 @@ pub struct SettingsApp {
 
 type LiveOutcome = Result<crate::themes::LiveResult, String>;
 
+/// an old one-line message as a notification: "couldn't x: why" splits in two
+fn split_message(msg: &str, kind: crate::notifications::Kind) -> (String, String) {
+    use crate::notifications::Kind as N;
+    if let Some((head, rest)) = msg.split_once(": ") {
+        if head.chars().count() <= 60 && !rest.trim().is_empty() {
+            return (head.to_string(), rest.to_string());
+        }
+    }
+    if msg.chars().count() <= 60 {
+        return (msg.to_string(), String::new());
+    }
+    let title = match kind {
+        N::Error => "Something went wrong",
+        N::Warning => "Heads up",
+        N::Success => "Done",
+        N::Info => "Cinder",
+    };
+    (title.to_string(), msg.to_string())
+}
+
 impl SettingsApp {
     pub fn new() -> SettingsApp {
         SettingsApp {
@@ -143,7 +164,7 @@ impl SettingsApp {
         self.settings.anonymise_paused = disk.anonymise_paused;
         self.settings.spotify_folded = disk.spotify_folded;
         match self.settings.save() {
-            Ok(()) => self.message = None,
+            Ok(()) => {}
             Err(e) => {
                 log::warn!("settings: save failed: {e}");
                 self.message = Some((format!("Couldn't save settings: {e}"), style::DANGER));
@@ -253,6 +274,10 @@ impl SettingsApp {
 
         self.sidebar(ctx);
         self.centred_page(ctx, WINDOW_SIDE, WINDOW_TOP);
+        // over discord buttons draws them, here only while this window is in front
+        if super::settings_in_front() || cfg!(test) {
+            toasts::show(ctx);
+        }
     }
 
     fn go_to(&mut self, page: Page) {
@@ -291,20 +316,10 @@ impl SettingsApp {
     }
 
     fn page_body(&mut self, ui: &mut egui::Ui) {
-        if let Some((msg, color)) = self.message.clone() {
-            let icon = if color == style::OK {
-                Icon::Check
-            } else {
-                Icon::Warning
-            };
-            let dismiss = w::callout(ui, icon, color, |ui| {
-                w::paragraph(ui, &msg, w::regular(14.0), style::text());
-                w::link(ui, "Dismiss").clicked()
-            });
-            if dismiss {
-                self.message = None;
-            }
-            ui.add_space(14.0);
+        if let Some((msg, color)) = self.message.take() {
+            let (title, text) = split_message(&msg, toasts::kind_of(color));
+            crate::notifications::cinder(&title, &text, toasts::kind_of(color));
+            ui.ctx().request_repaint();
         }
         match self.page {
             Page::Plugins => self.plugins_page(ui),
@@ -2000,7 +2015,9 @@ impl SettingsApp {
                 self.live_last = None;
             }
             Err(e) => {
-                self.live_last = Some((id, Err(format!("couldn't start the theme switch: {e}"))))
+                let r = Err(format!("couldn't start the theme switch: {e}"));
+                self.tell_live(id.as_deref(), &r);
+                self.live_last = Some((id, r));
             }
         }
     }
@@ -2011,17 +2028,49 @@ impl SettingsApp {
         };
         match rx.try_recv() {
             Ok(result) => {
-                self.live_last = Some((id.clone(), result));
+                let id = id.clone();
+                self.tell_live(id.as_deref(), &result);
+                self.live_last = Some((id, result));
                 self.live_pending = None;
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => {}
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                self.live_last = Some((
-                    id.clone(),
-                    Err("the theme switch stopped unexpectedly".into()),
-                ));
+                let id = id.clone();
+                let r = Err("the theme switch stopped unexpectedly".into());
+                self.tell_live(id.as_deref(), &r);
+                self.live_last = Some((id, r));
                 self.live_pending = None;
             }
+        }
+    }
+
+    /// a theme switch finished, say so as a notification
+    fn tell_live(&self, id: Option<&str>, r: &LiveOutcome) {
+        use crate::notifications::{cinder, Kind as N};
+        let name = id
+            .map(|i| self.theme_name(i))
+            .unwrap_or_else(|| "Discord default".into());
+        match r {
+            Ok(_) if id.is_none() => cinder("Back to Discord's own colours", "", N::Success),
+            Ok(r) => {
+                let text = if r.tokens > 0 {
+                    format!(
+                        "{} colour{} changed in Discord's {} theme{}.",
+                        r.tokens,
+                        if r.tokens == 1 { "" } else { "s" },
+                        r.themes.join(", "),
+                        if r.themes.len() == 1 { "" } else { "s" }
+                    )
+                } else {
+                    String::new()
+                };
+                cinder(&format!("\"{name}\" is applied"), &text, N::Success);
+            }
+            Err(e) => cinder(
+                &format!("Couldn't apply \"{name}\" now"),
+                &format!("{e}. Restart Discord to apply it."),
+                N::Error,
+            ),
         }
     }
 
@@ -2069,50 +2118,25 @@ impl SettingsApp {
                 );
                 return;
             };
+            // applying it pops up a notification, here only what got skipped
             let name = self.theme_name(id);
-            let (tokens, themes, unknown) = match (&self.live_last, crate::themes::startup_result())
-            {
-                (Some((_, Ok(r))), _) => (r.tokens, r.themes.clone(), r.unknown.clone()),
-                (
-                    _,
-                    Some(StartupTheme::Applied {
-                        tokens,
-                        themes,
-                        unknown,
-                        ..
-                    }),
-                ) => (*tokens, themes.clone(), unknown.clone()),
-                _ => (0, Vec::new(), Vec::new()),
+            let unknown = match (&self.live_last, crate::themes::startup_result()) {
+                (Some((_, Ok(r))), _) => r.unknown.clone(),
+                (_, Some(StartupTheme::Applied { unknown, .. })) => unknown.clone(),
+                _ => Vec::new(),
             };
-            w::callout(ui, Icon::Check, style::OK, |ui| {
-                title(
-                    ui,
-                    &format!("\"{name}\" is applied"),
-                    w::mix(style::OK, Color32::WHITE, 0.3),
-                );
-                if tokens > 0 {
+            if !unknown.is_empty() {
+                w::callout(ui, Icon::Warning, style::WARN, |ui| {
+                    title(ui, &format!("Part of \"{name}\" was skipped"), style::WARN);
                     body(
                         ui,
                         &format!(
-                            "{tokens} colour{} changed in Discord's {} theme{}.",
-                            if tokens == 1 { "" } else { "s" },
-                            themes.join(", "),
-                            if themes.len() == 1 { "" } else { "s" }
-                        ),
-                    );
-                }
-                if !unknown.is_empty() {
-                    w::paragraph(
-                        ui,
-                        &format!(
-                            "Not in this Discord build, so skipped: {}",
+                            "Not in this Discord build: {}",
                             unknown.join(", ")
                         ),
-                        w::regular(13.0),
-                        style::WARN,
                     );
-                }
-            });
+                });
+            }
             return;
         }
 
@@ -2297,9 +2321,10 @@ enum Setting {
     Anonymise,
 }
 
-/// opening browse asks for a fresh list, the site caches it for a minute anyway
+/// opening browse always asks for a fresh list. with the etag an unchanged one is
+/// an empty 304
 fn directory_refresh() {
-    crate::directory::refresh(false);
+    crate::directory::refresh(true);
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -3227,7 +3252,8 @@ mod tests {
             out: PathBuf,
         }
         // (file, page, plugin or "builder", log open, zoom: below 1 to see all of it)
-        const SHOTS: [(&str, Page, Option<&str>, bool, f32); 16] = [
+        const SHOTS: [(&str, Page, Option<&str>, bool, f32); 17] = [
+            ("notifications", Page::Themes, Some("notices"), false, 1.0),
             ("plugins", Page::Plugins, None, false, 1.0),
             ("browse-plugins", Page::Plugins, Some("browse"), false, 1.0),
             ("browse-themes", Page::Themes, Some("browse"), false, 1.0),
@@ -3277,6 +3303,7 @@ mod tests {
                 if let Some(img) = shot {
                     let name = SHOTS[self.step].0;
                     save_bmp(&self.out.join(format!("{name}.bmp")), &img);
+                    crate::notifications::clear();
                     self.step += 1;
                     self.frames = 0;
                 }
@@ -3299,6 +3326,13 @@ mod tests {
                         let mut b = super::super::theme_builder::Builder::from_draft(&d, None);
                         b.live = false;
                         self.app.builder = Some(b);
+                    }
+                } else if plugin == Some("notices") {
+                    if self.frames == 0 {
+                        use crate::notifications::{push, Kind as N};
+                        let _ = push("\"Star\" is applied", "539 colours changed in Discord's dark theme.", N::Success, None);
+                        let _ = push("Stretch break", "", N::Info, Some("Ghost Hour"));
+                        let _ = push("Couldn't install Translate", "it needs quick-reactions, which couldn't be installed: the download didn't match its checksum", N::Error, None);
                     }
                 } else if plugin == Some("browse") {
                     self.app.builder = None;

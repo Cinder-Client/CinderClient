@@ -22,6 +22,7 @@ mod image;
 mod imports;
 mod logging;
 mod message_log;
+mod notifications;
 mod notify;
 mod overlay;
 mod page_area;

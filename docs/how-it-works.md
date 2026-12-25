@@ -28,7 +28,8 @@ in the tray), the launcher says so, closes it, waits until every one of its
 processes is gone, and starts it again with Cinder (`--force` skips this and
 launches anyway). It reports an error if the new Phoenix exits within 3
 seconds, which happens on a hand-off or when Phoenix has fallen back to the
-Electron client after repeated failed starts.
+Electron client after repeated failed starts. After such a restart it waits up
+to 20 seconds for the new Discord window and brings it to the front.
 
 ### Cinder settings
 
@@ -208,6 +209,13 @@ checked like a local plugin, then renamed into place. The old copy comes back if
 anything fails. `directory\installed.json` records what came from the directory,
 and only those copies are updated or switched off when the site takes a listing
 down. A local plugin or theme with the same name is never overwritten.
+
+**Notifications:** Cinder's own news (a theme applied, an install that worked
+or failed, something the crash guard switched off, a listing taken down) pops
+up as a small card in the top right corner of Discord's window, drawn the same
+way as the in-Discord buttons. While Cinder's own window is in front, the cards
+show there instead. Three show at once and the rest wait their turn; a click
+closes one. Plugins can show them too, with `show-notice` (see the plugin API).
 
 ```json
 {

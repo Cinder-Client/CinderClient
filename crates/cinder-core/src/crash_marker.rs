@@ -107,12 +107,14 @@ pub(crate) fn tell_if_switched_off() {
         _ => "its pages in Discord's settings",
     };
     let text = format!(
-        "Discord crashed twice right after starting, so Cinder switched off {what}. Press {} in Discord and switch them back on under About > Inside Discord.",
+        "Discord crashed twice right after starting, so Cinder switched off {what}. Turn them back on with {} > About > Inside Discord.",
         crate::ui::HOTKEY_LABEL
     );
-    if let Err(e) = crate::notify::from_cinder("Cinder switched something off", &text) {
-        log::warn!("crash markers: no notification ({e})");
-    }
+    crate::notifications::cinder(
+        "Cinder switched something off",
+        &text,
+        crate::notifications::Kind::Warning,
+    );
 }
 
 /// no alloc, safe at process detach
