@@ -315,6 +315,12 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
     Read All hook learnt, and runs on Discord's UI thread the same way, so
     Discord saves it like a click in its menu (status 0 online, 1 idle, 2 do
     not disturb, 3 invisible, until changed).
+  - `clean-links`: tracking comes off links pasted into Discord. Discord
+    reads pasted text with `user32!GetClipboardData`; while on, its import
+    slot points at Cinder, and text with a link carrying tracking (Cinder's
+    list, each site's own, and the plugins' extra names) comes back as a
+    cleaned copy. The clipboard itself stays as it was, and only Discord's own
+    calls come through Cinder. Only the number of links cleaned is logged.
   - `watch-friends`: a Windows notification when someone removes you as a
     friend, with their avatar; clicking it opens their profile
     (`discord://-/users/<id>`, or "Open in browser"). The gateway hooks above
@@ -392,8 +398,8 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/read-all-notifications`, `plugins/relations-manager`,
   `plugins/custom-sounds`, `plugins/spotify-controls`,
   `plugins/call-timer`, `plugins/friend-alerts`,
-  `plugins/custom-notifications`, `plugins/voice-narrator` and
-  `plugins/auto-status`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/custom-notifications`, `plugins/voice-narrator`,
+  `plugins/auto-status` and `plugins/link-cleaner`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

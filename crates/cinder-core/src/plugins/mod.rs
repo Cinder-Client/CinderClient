@@ -439,6 +439,7 @@ fn undo_changes(id: &str) {
     crate::voice::release(id);
     crate::top_bar::release(id);
     crate::icon_buttons::release(id);
+    crate::links::release(id);
 }
 
 /// hands a running plugin its new values, one event per changed setting

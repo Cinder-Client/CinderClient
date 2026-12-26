@@ -1,0 +1,31 @@
+{
+  "name": "Link Cleaner",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Takes the tracking off links you paste into Discord: YouTube and Spotify's ?si=, utm_ tags, fbclid and the like. What's on your clipboard stays as it was.",
+  "api": "0.1",
+  "events": ["cinder.settings-changed"],
+  "settings": [
+    {
+      "id": "amazon",
+      "type": "toggle",
+      "label": "Shorten Amazon product links",
+      "help": "Cuts them down to amazon.../dp/ and the product's id.",
+      "default": true
+    },
+    {
+      "id": "also",
+      "type": "text",
+      "label": "More things to take off",
+      "help": "Link parameter names, separated by commas, like ref or ref_* for every one starting with ref_.",
+      "max": 500,
+      "default": ""
+    },
+    {
+      "id": "notice",
+      "type": "toggle",
+      "label": "Show a notice when a link gets cleaned",
+      "default": false
+    }
+  ]
+}

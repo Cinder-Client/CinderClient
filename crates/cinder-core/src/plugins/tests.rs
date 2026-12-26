@@ -1032,6 +1032,39 @@ fn the_auto_status_plugin_switches_while_in_a_call() {
     assert!(lines.lock().unwrap().iter().all(|l| !l.contains("can't")), "{:?}", lines.lock().unwrap());
 }
 
+#[test]
+#[ignore = "needs plugins/link-cleaner built for wasm32-wasip2"]
+fn the_link_cleaner_plugin_passes_its_options_on() {
+    use serde_json::json;
+    let wasm = "plugins/link-cleaner/target/wasm32-wasip2/release/link_cleaner.wasm";
+    let (sink, lines) = collector();
+    let mut p = built("link-cleaner", wasm, &[], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("amazon", json!(false)), ("also", json!("ref, ref_*")), ("notice", json!(true))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let (o, source) = crate::links::merged();
+    assert_eq!(o.also, vec!["ref", "ref_*"]);
+    assert!(!o.shorten_amazon && o.notice);
+    assert!(source.is_some());
+    assert_eq!(
+        crate::links::clean_url("https://a.example/x?ref=1&id=2", &o).as_deref(),
+        Some("https://a.example/x?id=2")
+    );
+    // a bad name in the setting gets refused, the old options stay
+    let mut s = std::collections::BTreeMap::new();
+    s.insert("also".to_string(), json!("a=b"));
+    p.set_settings(s);
+    p.event("cinder.settings-changed", r#"{"id": "also", "value": "a=b"}"#).unwrap();
+    assert_eq!(crate::links::merged().0.also, vec!["ref", "ref_*"]);
+    p.stop().unwrap();
+    crate::links::release("link-cleaner");
+    assert!(crate::links::merged().0.also.is_empty());
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("failed")));
+}
+
 /// discord's data and an icon button, with a made up server
 #[test]
 #[ignore = "needs docs/examples/server-info built for wasm32-wasip2"]

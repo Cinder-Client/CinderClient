@@ -702,6 +702,7 @@ pub fn plugin_icon(id: &str) -> Icon {
         "custom-sounds" | "spotify-controls" | "voice-narrator" => Icon::Music,
         "call-timer" | "auto-status" => Icon::Clock,
         "show-hidden-channels" => Icon::Lock,
+        "link-cleaner" => Icon::Sparkle,
         _ => Icon::Puzzle,
     }
 }

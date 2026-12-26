@@ -25,6 +25,7 @@ wasmtime::component::bindgen!({
 
 use crate::discord_data::{self, world, world::World};
 pub use cinder::plugin::host::Level;
+use cinder::plugin::discord::LinkCleaning;
 use cinder::plugin::host::NoticeKind;
 
 use cinder::plugin::data;
@@ -470,6 +471,15 @@ impl cinder::plugin::discord::Host for State {
 
     fn read_all_button(&mut self, show: bool) -> Result<(), String> {
         crate::read_all::set_on(&self.id, show)
+    }
+
+    fn clean_links(&mut self, on: bool, options: LinkCleaning) -> Result<(), String> {
+        let o = crate::links::Options {
+            also: options.also,
+            shorten_amazon: options.shorten_amazon,
+            notice: options.notice,
+        };
+        crate::links::set_on(&self.id, &self.name, on, o)
     }
 
     fn set_status(&mut self, status: String) -> Result<(), String> {

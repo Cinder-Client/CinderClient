@@ -795,6 +795,37 @@ The [Auto Status plugin](../plugins/auto-status/src/lib.rs) uses it.
 
 Added in Cinder 0.0.14: a plugin that calls it won't load in older versions.
 
+### `clean-links(on: bool, options: link-cleaning) -> result<_, string>`
+
+`true`: tracking comes off links pasted into Discord, like YouTube and Spotify's `?si=`,
+`utm_` tags, `fbclid` and `gclid`, plus each big site's own (X's `s` and `t`, TikTok's
+share bits, and so on). Discord gets a cleaned copy of what's pasted. What's on the
+clipboard stays as it was, and other programs see it unchanged. Your plugin never sees
+the clipboard or the links. It's a shared switch like the others above.
+
+```rust
+use cinder::plugin::discord::{self, LinkCleaning};
+
+discord::clean_links(true, &LinkCleaning {
+    also: vec!["ref".into(), "ref_*".into()],
+    shorten_amazon: true,
+    notice: false,
+})?;
+```
+
+- `also`: more parameter names to take off, besides Cinder's own list. A `*` at the end
+  matches the start: `ref_*` takes off `ref_a`, `ref_src` and so on. Letters, digits and
+  `- _ . [ ]`, up to 64 characters each, up to 50 names.
+- `shorten-amazon`: Amazon product links get cut down to `amazon.…/dp/<id>`.
+- `notice`: an in-app notice each time a pasted link gets cleaned.
+- Call it again with `true` to change the options. With several plugins on, their
+  names add up, and either of the other two is on if any plugin wants it.
+- Only the number of links cleaned is logged, never the links.
+
+The [Link Cleaner plugin](../plugins/link-cleaner/src/lib.rs) uses it.
+
+Added in Cinder 0.0.14.
+
 ### The `top-bar` interface
 
 `cinder:plugin/top-bar@0.1.0`. Puts your own text and buttons in Discord's top bar,
@@ -1733,6 +1764,7 @@ What the Plugins page or the log says, and what to do.
 | `a plugin can say up to 30 things a minute` | Too many `speak` calls. | Say less, or wait. |
 | `too much to say at once, try again in a moment` | 16 things are already waiting to be said. | Wait a moment. |
 | `a plugin can change the status up to 6 times a minute` | Too many `set-status` calls. | Switch less often, or wait. |
+| `"…" isn't a link parameter name …` / `up to 50 more names` | A bad name in `clean-links`' `also`. | Use plain parameter names, 50 at most. |
 | `the status has to be online, idle, dnd or invisible` | Another word in `set-status`. | Use one of those four. |
 | `"…" isn't an app name like obs64.exe …` / `up to 20 apps at once` | A bad name, or too many in `apps-running`. | Use exe names, 20 at most. |
 | `a plugin can show up to 6 in-app notifications a minute` | Too many `show-notice` calls. | Put several things in one notice, or wait. |
@@ -2152,6 +2184,21 @@ interface discord {
     /// permission "status". fails if this discord build's status menu can't be found.
     /// added in cinder 0.0.14
     set-status: func(status: string) -> result<_, string>;
+
+    record link-cleaning {
+        /// more query parameters to take off, besides cinder's own list. "ref_*" = every
+        /// one starting with ref_. up to 50
+        also: list<string>,
+        /// amazon product links get cut down to amazon.../dp/<id>
+        shorten-amazon: bool,
+        /// an in-app notice each time a pasted link gets cleaned
+        notice: bool,
+    }
+
+    /// true = tracking comes off links pasted into discord (?si=, utm_..., fbclid...).
+    /// discord gets a cleaned copy, what's on the clipboard stays as it was. plugins never
+    /// see the clipboard. call it again to change the options. added in cinder 0.0.14
+    clean-links: func(on: bool, options: link-cleaning) -> result<_, string>;
 }
 
 world plugin {

@@ -37,6 +37,7 @@ mod relations;
 mod settings;
 mod share;
 mod sidebar;
+mod links;
 mod speech;
 mod status;
 mod system;
