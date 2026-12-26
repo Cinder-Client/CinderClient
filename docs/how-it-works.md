@@ -403,8 +403,9 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/call-timer`, `plugins/friend-alerts`,
   `plugins/custom-notifications`, `plugins/voice-narrator`,
   `plugins/auto-status`, `plugins/link-cleaner`, `plugins/voice-log`,
-  `plugins/friend-activity`, `plugins/game-night` and
-  `plugins/away-when-locked`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/friend-activity`, `plugins/game-night`,
+  `plugins/away-when-locked`, `plugins/welcome-back` and
+  `plugins/server-pulse`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

@@ -1,0 +1,38 @@
+{
+  "name": "Server Pulse",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Shows which of your servers and channels are busiest today, and the busiest hour. It only counts messages, it never keeps what they say. Counted while Discord is open.",
+  "api": "0.1",
+  "events": ["cinder.message", "cinder.page-click"],
+  "permissions": ["messages"],
+  "settings": [
+    {
+      "id": "top",
+      "type": "slider",
+      "label": "How many to list",
+      "min": 3,
+      "max": 25,
+      "step": 1,
+      "default": 10
+    },
+    {
+      "id": "dms",
+      "type": "toggle",
+      "label": "Count direct messages too",
+      "default": false
+    },
+    {
+      "id": "mine",
+      "type": "toggle",
+      "label": "Count my own messages",
+      "default": true
+    },
+    {
+      "id": "bots",
+      "type": "toggle",
+      "label": "Count messages from bots",
+      "default": true
+    }
+  ]
+}

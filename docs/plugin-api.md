@@ -686,7 +686,9 @@ Added in Cinder 0.0.14.
 
 ### `screen-locked() -> bool`
 
-`true` while the Windows lock screen is up (Windows+L, or the PC locked itself).
+`true` while the Windows lock screen is up (Windows+L, or the PC locked itself). The
+[Away When Locked](../plugins/away-when-locked/src/lib.rs) and
+[Welcome Back](../plugins/welcome-back/src/lib.rs) plugins use both.
 
 Added in Cinder 0.0.14.
 
@@ -1102,6 +1104,8 @@ stores what's in them and sets them again in `start`.
 Removes it. Nothing happens if there's no such card. They all go when the plugin stops.
 
 A click on the button arrives in `on-event` as [`cinder.page-click`](#cinderpage-click).
+The [Voice Log](../plugins/voice-log/src/lib.rs) and
+[Server Pulse](../plugins/server-pulse/src/lib.rs) plugins use cards.
 
 ---
 

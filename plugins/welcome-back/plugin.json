@@ -1,0 +1,60 @@
+{
+  "name": "Welcome Back",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "When you come back to the PC after locking it or stepping away, a short summary of what you missed: who came online, who's in voice and how many mentions and DMs you got.",
+  "api": "0.1",
+  "events": [
+    "cinder.data-ready",
+    "cinder.friend-status",
+    "cinder.voice-member-joined",
+    "cinder.voice-member-left",
+    "cinder.message"
+  ],
+  "permissions": ["friends", "voice-members", "messages", "servers"],
+  "settings": [
+    {
+      "id": "locked",
+      "type": "toggle",
+      "label": "When I lock the PC",
+      "default": true
+    },
+    {
+      "id": "idle",
+      "type": "slider",
+      "label": "Or when nobody has touched the PC for",
+      "help": "0 turns this off.",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "unit": " min",
+      "default": 10
+    },
+    {
+      "id": "at-least",
+      "type": "slider",
+      "label": "Only after being away for at least",
+      "min": 1,
+      "max": 60,
+      "step": 1,
+      "unit": " min",
+      "default": 5
+    },
+    {
+      "id": "how",
+      "type": "select",
+      "label": "Show it as",
+      "options": [
+        {"value": "windows", "label": "A Windows notification"},
+        {"value": "card", "label": "A card in Discord"}
+      ],
+      "default": "windows"
+    },
+    {
+      "id": "skip-empty",
+      "type": "toggle",
+      "label": "Skip it when nothing happened",
+      "default": true
+    }
+  ]
+}

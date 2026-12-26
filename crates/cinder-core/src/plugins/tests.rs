@@ -1312,3 +1312,86 @@ fn the_away_when_locked_plugin_stays_put_while_someones_there() {
     let lines = lines.lock().unwrap();
     assert!(lines.iter().all(|l| !l.contains("switched") && !l.contains("Warn")), "{lines:?}");
 }
+
+#[test]
+#[ignore = "needs plugins/server-pulse built for wasm32-wasip2"]
+fn the_server_pulse_plugin_counts_without_keeping_text() {
+    use serde_json::json;
+    let wasm = "plugins/server-pulse/target/wasm32-wasip2/release/server_pulse.wasm";
+    let (sink, lines) = collector();
+    let e = built("pulse-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("Read new messages"), "{e}");
+
+    let id = "server-pulse-test";
+    let mut p = built(id, wasm, &["messages"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("top", json!(5)), ("dms", json!(false)), ("mine", json!(true)), ("bots", json!(false))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let msg = |server: serde_json::Value, channel: &str, bot: bool| {
+        json!({"id": "1", "server": server, "channel": {"id": channel, "name": channel, "kind": "text"},
+            "author": {"id": "5", "name": "Ann", "username": "ann", "bot": bot, "me": false},
+            "text": "secret words", "attachments": 0, "mentions-me": false, "mentions-everyone": false,
+            "reply-to-me": false, "silent": false, "seen": false, "my-status": "online"})
+        .to_string()
+    };
+    let one = json!({"id": "9", "name": "One"});
+    for _ in 0..3 {
+        p.event("cinder.message", &msg(one.clone(), "general", false)).unwrap();
+    }
+    p.event("cinder.message", &msg(json!({"id": "8", "name": "Two"}), "memes", false)).unwrap();
+    p.event("cinder.message", &msg(one.clone(), "general", true)).unwrap();
+    p.event("cinder.message", &msg(serde_json::Value::Null, "dm", false)).unwrap();
+    p.timer(1).unwrap();
+    let rows = page_rows(id);
+    assert_eq!(rows[0][0].0, "4 messages", "no bot, no dm");
+    assert_eq!(rows[1][0], ("One".to_string(), "3 messages · 75%".to_string()));
+    assert_eq!(rows[2][0], ("#general".to_string(), "One · 3 messages".to_string()));
+    p.stop().unwrap();
+    let saved = p.storage_get("today").unwrap();
+    assert!(saved.contains("general") && !saved.contains("secret"));
+    p.start().unwrap();
+    assert_eq!(page_rows(id)[0][0].0, "4 messages", "kept over a restart");
+    p.event(crate::plugin_page::CLICKED, r#"{"id": 1}"#).unwrap();
+    assert_eq!(page_rows(id)[0][0].0, "0 messages");
+    p.stop().unwrap();
+    crate::plugin_page::release(id);
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("secret") && !l.contains("Warn")));
+}
+
+#[test]
+#[ignore = "needs plugins/welcome-back built for wasm32-wasip2"]
+fn the_welcome_back_plugin_waits_while_someones_there() {
+    use serde_json::json;
+    let wasm = "plugins/welcome-back/target/wasm32-wasip2/release/welcome_back.wasm";
+    let (sink, lines) = collector();
+    let e = built("welcome-no", wasm, &["voice-members"], sink.clone()).start().unwrap_err();
+    assert!(e.contains("See your friends"), "{e}");
+
+    let id = "welcome-back-test";
+    let mut p = built(id, wasm, &["friends", "messages", "voice-members"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    // the lock screen and the idle check off: whatever this pc is doing, never away
+    for (k, v) in [("locked", json!(false)), ("idle", json!(0)), ("how", json!("windows"))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let user = json!({"id": "1", "name": "Ann", "username": "ann", "bot": false, "me": false});
+    p.event("cinder.friend-status", &json!({"user": user, "before": "offline", "status": "online"}).to_string())
+        .unwrap();
+    p.event("cinder.message", &json!({"author": user, "channel": {"id": "2", "name": "Ann", "kind": "dm"},
+        "server": null, "text": "hey", "mentions-me": false, "reply-to-me": false}).to_string())
+        .unwrap();
+    let before = crate::notify::tests::kept().len();
+    p.timer(1).unwrap();
+    assert_eq!(crate::notify::tests::kept().len(), before);
+    let cards = crate::plugin_page::of(id);
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].1.rows.is_empty() && !cards[0].1.empty.is_empty());
+    p.stop().unwrap();
+    crate::plugin_page::release(id);
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("Warn")), "{:?}", lines.lock().unwrap());
+}
