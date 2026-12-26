@@ -30,6 +30,7 @@ mod page_area;
 mod page_nav;
 mod page_view;
 mod paths;
+mod plugin_page;
 mod plugin_settings;
 mod plugins;
 mod read_all;

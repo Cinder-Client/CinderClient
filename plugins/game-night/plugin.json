@@ -1,0 +1,56 @@
+{
+  "name": "Game Night Caller",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Tells you when a few of your friends are hanging out in a voice channel together, so you can jump in. Click the notification to open the channel.",
+  "api": "0.1",
+  "events": [
+    "cinder.data-ready",
+    "cinder.voice-member-joined",
+    "cinder.voice-member-left"
+  ],
+  "permissions": ["voice-members", "friends", "servers"],
+  "settings": [
+    {
+      "id": "at-least",
+      "type": "slider",
+      "label": "Friends in one channel",
+      "min": 2,
+      "max": 8,
+      "step": 1,
+      "default": 3
+    },
+    {
+      "id": "only-free",
+      "type": "toggle",
+      "label": "Only when I'm not in a voice channel",
+      "default": true
+    },
+    {
+      "id": "how",
+      "type": "select",
+      "label": "Tell me with",
+      "options": [
+        {"value": "windows", "label": "A Windows notification"},
+        {"value": "card", "label": "A card in Discord"}
+      ],
+      "default": "windows"
+    },
+    {
+      "id": "say",
+      "type": "toggle",
+      "label": "Say it out loud too",
+      "default": false
+    },
+    {
+      "id": "quiet",
+      "type": "slider",
+      "label": "Don't tell me about the same channel again for",
+      "min": 10,
+      "max": 180,
+      "step": 10,
+      "unit": " min",
+      "default": 30
+    }
+  ]
+}

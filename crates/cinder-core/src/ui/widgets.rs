@@ -700,8 +700,10 @@ pub fn plugin_icon(id: &str) -> Icon {
         "read-all-notifications" | "custom-notifications" => Icon::Bell,
         "relations-manager" => Icon::UserMinus,
         "custom-sounds" | "spotify-controls" | "voice-narrator" => Icon::Music,
-        "call-timer" | "auto-status" => Icon::Clock,
-        "show-hidden-channels" => Icon::Lock,
+        "call-timer" | "auto-status" | "voice-log" => Icon::Clock,
+        "show-hidden-channels" | "away-when-locked" => Icon::Lock,
+        "friend-activity" => Icon::Chat,
+        "game-night" => Icon::Play,
         "link-cleaner" => Icon::Sparkle,
         _ => Icon::Puzzle,
     }

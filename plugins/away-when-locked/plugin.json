@@ -1,0 +1,52 @@
+{
+  "name": "Away When Locked",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Switches you to Idle (or Invisible, or Do Not Disturb) the moment you lock your PC or leave it alone for a while, and back once you're at it again.",
+  "api": "0.1",
+  "events": [],
+  "permissions": ["status"],
+  "settings": [
+    {
+      "id": "status",
+      "type": "select",
+      "label": "Switch to",
+      "options": [
+        {"value": "idle", "label": "Idle"},
+        {"value": "invisible", "label": "Invisible"},
+        {"value": "dnd", "label": "Do Not Disturb"}
+      ],
+      "default": "idle"
+    },
+    {
+      "id": "locked",
+      "type": "toggle",
+      "label": "When I lock the PC",
+      "default": true
+    },
+    {
+      "id": "idle",
+      "type": "slider",
+      "label": "When nobody has touched the PC for",
+      "help": "0 turns this off.",
+      "min": 0,
+      "max": 60,
+      "step": 1,
+      "unit": " min",
+      "default": 10
+    },
+    {
+      "id": "back",
+      "type": "toggle",
+      "label": "Switch back when I'm at it again",
+      "help": "To the status from before, unless it got changed by hand in between.",
+      "default": true
+    },
+    {
+      "id": "notice",
+      "type": "toggle",
+      "label": "Show a notice when it switches back",
+      "default": true
+    }
+  ]
+}

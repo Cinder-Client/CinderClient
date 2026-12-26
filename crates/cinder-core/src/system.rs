@@ -8,11 +8,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
-use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime};
+use windows_sys::Win32::System::SystemInformation::{GetLocalTime, GetSystemTime, GetTickCount};
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Shell::{
     SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic,
     IsWindowVisible,
@@ -129,6 +130,24 @@ fn running_exes() -> Result<std::collections::HashSet<String>, String> {
     Ok(out)
 }
 
+/// seconds since the last key press or mouse move anywhere on the pc
+pub(crate) fn idle_seconds() -> u32 {
+    let mut i = LASTINPUTINFO {
+        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    if unsafe { GetLastInputInfo(&mut i) } == 0 {
+        return 0;
+    }
+    // both wrap after 49 days, the difference doesn't
+    unsafe { GetTickCount() }.wrapping_sub(i.dwTime) / 1000
+}
+
+/// the lock screen is up: windows runs logonui for it
+pub(crate) fn screen_locked() -> bool {
+    running_exes().is_ok_and(|open| open.contains("logonui.exe"))
+}
+
 /// days since 1970-01-01
 fn days(y: i64, m: i64, d: i64) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
@@ -182,5 +201,7 @@ mod tests {
         assert!(running(&vec!["a.exe".to_string(); 21]).is_err());
         // the test runner has no window in front of its own
         let _ = fullscreen_app();
+        assert!(idle_seconds() < 50 * 86_400);
+        let _ = screen_locked();
     }
 }

@@ -1146,3 +1146,169 @@ fn the_plugins_own_json_is_fine() {
     }
     assert!(n >= 10, "{n}");
 }
+
+fn page_rows(id: &str) -> Vec<Vec<(String, String)>> {
+    crate::plugin_page::of(id)
+        .into_iter()
+        .map(|(_, s)| s.rows.into_iter().map(|r| (r.text, r.detail)).collect())
+        .collect()
+}
+
+#[test]
+#[ignore = "needs plugins/voice-log built for wasm32-wasip2"]
+fn the_voice_log_plugin_keeps_calls() {
+    use serde_json::json;
+    let wasm = "plugins/voice-log/target/wasm32-wasip2/release/voice_log.wasm";
+    let (sink, lines) = collector();
+    let e = built("voice-log-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("voice channels"), "{e}");
+
+    let id = "voice-log-test";
+    let mut p = built(id, wasm, &["voice-members"], sink);
+    p.start().unwrap();
+    assert!(page_rows(id).iter().all(|s| s.is_empty()), "nothing yet");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let ev = |who: &str, me: bool| {
+        json!({"user": {"id": who, "name": who, "username": who, "bot": false, "me": me},
+            "server": {"id": "9", "name": "One"}, "channel": {"id": "12", "name": "Lounge"}})
+        .to_string()
+    };
+    p.event("cinder.voice-joined", &json!({"since": now - 125_000}).to_string()).unwrap();
+    p.event("cinder.voice-member-joined", &ev("Me", true)).unwrap();
+    p.event("cinder.voice-member-joined", &ev("Ann", false)).unwrap();
+    assert_eq!(page_rows(id)[0][0].0, "Now: Lounge · One — with Ann");
+    p.event("cinder.voice-left", r#"{"seconds": 125}"#).unwrap();
+    let rows = page_rows(id);
+    assert_eq!(rows[0].len(), 1);
+    assert_eq!(rows[0][0].0, "Lounge · One — with Ann");
+    assert!(rows[0][0].1.starts_with("Today ") && rows[0][0].1.ends_with(" · 2 min"), "{:?}", rows[0][0]);
+    assert_eq!(rows[1][0].0, "2 min in 1 call");
+    assert!(p.storage_get("calls").unwrap().contains("Ann"));
+    // too short to keep
+    p.event("cinder.voice-joined", &json!({"since": now}).to_string()).unwrap();
+    p.event("cinder.voice-left", r#"{"seconds": 1}"#).unwrap();
+    assert_eq!(page_rows(id)[0].len(), 1);
+    p.event(crate::plugin_page::CLICKED, r#"{"id": 1}"#).unwrap();
+    assert!(page_rows(id)[0].is_empty() && p.storage_get("calls").is_none());
+    p.stop().unwrap();
+    crate::plugin_page::release(id);
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("can't")));
+}
+
+#[test]
+#[ignore = "needs plugins/friend-activity built for wasm32-wasip2"]
+fn the_friend_activity_plugin_writes_a_timeline() {
+    use serde_json::json;
+    let wasm = "plugins/friend-activity/target/wasm32-wasip2/release/friend_activity.wasm";
+    let (sink, _) = collector();
+    let e = built("friend-activity-no", wasm, &["voice-members"], sink.clone()).start().unwrap_err();
+    assert!(e.contains("See your friends"), "{e}");
+
+    let id = "friend-activity-test";
+    let mut p = built(id, wasm, &["friends", "voice-members"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("online", json!(true)), ("statuses", json!(false)), ("voice", json!(true)), ("only", json!(""))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let user = |who: &str| json!({"id": who, "name": who, "username": who.to_lowercase(), "bot": false, "me": false});
+    let status = |who: &str, before: &str, now: &str| {
+        json!({"user": user(who), "before": before, "status": now}).to_string()
+    };
+    let voice = |who: &str, friend: bool| {
+        json!({"user": user(who), "server": {"id": "9", "name": "One"},
+            "channel": {"id": "12", "name": "Lounge"}, "friend": friend})
+        .to_string()
+    };
+    p.event("cinder.friend-status", &status("Ann", "offline", "online")).unwrap();
+    p.event("cinder.friend-status", &status("Ann", "online", "idle")).unwrap();
+    p.event("cinder.voice-member-joined", &voice("Ann", true)).unwrap();
+    p.event("cinder.voice-member-joined", &voice("Stranger", false)).unwrap();
+    p.event("cinder.voice-member-left", &voice("Ann", true)).unwrap();
+    let feed: Vec<String> = page_rows(id)[1].iter().map(|r| r.0.clone()).collect();
+    assert_eq!(feed, ["Ann left voice", "Ann joined Lounge · One", "Ann came online"]);
+    assert_eq!(page_rows(id)[1][0].1, "Just now");
+    p.event(crate::plugin_page::CLICKED, r#"{"id": 2}"#).unwrap();
+    assert!(page_rows(id)[1].is_empty());
+    p.stop().unwrap();
+    crate::plugin_page::release(id);
+}
+
+#[test]
+#[ignore = "needs plugins/game-night built for wasm32-wasip2"]
+fn the_game_night_plugin_calls_when_friends_gather() {
+    use serde_json::json;
+    let wasm = "plugins/game-night/target/wasm32-wasip2/release/game_night.wasm";
+    let (sink, lines) = collector();
+    let e = built("game-night-no", wasm, &["voice-members"], sink.clone()).start().unwrap_err();
+    assert!(e.contains("See your friends"), "{e}");
+
+    let id = "game-night-test";
+    let mut p = built(id, wasm, &["voice-members", "friends"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("at-least", json!(2)), ("only-free", json!(true)), ("how", json!("windows")),
+        ("say", json!(false)), ("quiet", json!(30))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let mut told = |event: &str, who: &str, friend: bool, channel: &str| {
+        let data = json!({"user": {"id": who, "name": who, "username": who, "bot": false, "me": who == "Me"},
+            "server": {"id": "123456789012345671", "name": "One"},
+            "channel": {"id": channel, "name": "Lounge"}, "friend": friend});
+        let before = crate::notify::tests::kept().len();
+        p.event(event, &data.to_string()).unwrap();
+        let new = crate::notify::tests::kept().split_off(before);
+        new.into_iter().map(|t| (t.title, t.body, t.launch)).collect::<Vec<_>>()
+    };
+    let lounge = "123456789012345672";
+    assert!(told("cinder.voice-member-joined", "Ann", true, lounge).is_empty());
+    assert!(told("cinder.voice-member-joined", "Stranger", false, lounge).is_empty(), "not a friend");
+    assert_eq!(
+        told("cinder.voice-member-joined", "Bob", true, lounge),
+        vec![(
+            "Friends are hanging out".to_string(),
+            "Ann and Bob are in Lounge (One)".to_string(),
+            "discord://-/channels/123456789012345671/123456789012345672".to_string()
+        )]
+    );
+    assert!(told("cinder.voice-member-joined", "Cy", true, lounge).is_empty(), "said already");
+    assert_eq!(page_rows(id)[0], vec![("Lounge · One".to_string(), "Ann, Bob and Cy".to_string())]);
+    // in voice myself: quiet
+    told("cinder.voice-member-joined", "Me", false, "13");
+    told("cinder.voice-member-joined", "Di", true, "14");
+    assert!(told("cinder.voice-member-joined", "Ed", true, "14").is_empty());
+    p.stop().unwrap();
+    crate::plugin_page::release(id);
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("Warn")), "{:?}", lines.lock().unwrap());
+}
+
+#[test]
+#[ignore = "needs plugins/away-when-locked built for wasm32-wasip2"]
+fn the_away_when_locked_plugin_stays_put_while_someones_there() {
+    use serde_json::json;
+    let wasm = "plugins/away-when-locked/target/wasm32-wasip2/release/away_when_locked.wasm";
+    let (sink, lines) = collector();
+    let e = built("away-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("Change your status"), "{e}");
+
+    crate::discord_data::tests::pretend(11);
+    let ev = json!([{"session_id": "all", "status": "online"}]).to_string();
+    crate::discord_data::tests::feed("SESSIONS_REPLACE", &ev);
+    let mut p = built("away", wasm, &["status"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    // the lock screen and the idle check off: whatever this pc is doing, nothing to do
+    for (k, v) in [("status", json!("idle")), ("locked", json!(false)), ("idle", json!(0))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    p.timer(1).unwrap();
+    p.stop().unwrap();
+    let lines = lines.lock().unwrap();
+    assert!(lines.iter().all(|l| !l.contains("switched") && !l.contains("Warn")), "{lines:?}");
+}

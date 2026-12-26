@@ -19,6 +19,7 @@ Plugin API version: **0.1** (WIT package `cinder:plugin@0.1.0`)
    - [The `buttons` interface](#the-buttons-interface)
    - [The `web` interface](#the-web-interface)
    - [The `data` interface](#the-data-interface)
+   - [The `page` interface](#the-page-interface)
 8. [Events](#8-events)
 9. [Permissions](#9-permissions)
 10. [Sandbox and limits](#10-sandbox-and-limits)
@@ -676,6 +677,19 @@ There's no way to list the other apps: a plugin only learns about the ones it na
 
 Added in Cinder 0.0.14.
 
+### `idle-seconds() -> u32`
+
+Seconds since the last key press or mouse move anywhere on the PC, not just in Discord.
+Games with a controller don't count as input.
+
+Added in Cinder 0.0.14.
+
+### `screen-locked() -> bool`
+
+`true` while the Windows lock screen is up (Windows+L, or the PC locked itself).
+
+Added in Cinder 0.0.14.
+
 ---
 
 ## 7. The `discord` interface
@@ -1051,6 +1065,44 @@ or ids beyond testing, keep only what you need, and don't send it anywhere witho
 in the description. If a plugin asks for one of these and for a site too, its page warns
 that it can send what it sees there.
 
+### The `page` interface
+
+`cinder:plugin/page@0.1.0`. Cards on the plugin's own page in Cinder, under About: a
+title, rows of text and maybe a button. Good for a history, a list or a few numbers. In
+Rust: `use cinder::plugin::page;`. No permission needed.
+
+Added in Cinder 0.0.14: a plugin that uses it won't load in older versions.
+
+```rust
+use cinder::plugin::page::{self, Row, Section};
+
+page::set_section(1, &Section {
+    title: "Recent calls".into(),
+    empty: "No calls yet.".into(),
+    rows: vec![Row { text: "Lounge · My server".into(), detail: "Today 21:04 · 12 min".into() }],
+    button: Some("Clear history".into()),
+})?;
+```
+
+| Field | Meaning |
+|---|---|
+| `title` | Up to 60 characters. Can't be empty. |
+| `empty` | Shown while `rows` is empty, up to 200 characters. `""` shows nothing. |
+| `rows` | Top first, up to 200. Each has `text` (up to 200 characters) and `detail`, a smaller grey line under it (up to 80, `""` for none). |
+| `button` | A button under the rows, up to 30 characters. `none` for no button. |
+
+#### `set-section(id: u32, section: section) -> result<_, string>`
+
+Adds a card, or replaces the one with this `id`. Up to 4 per plugin, shown by id. Longer
+text gets cut. They're kept in memory only: a plugin that wants them back after a restart
+stores what's in them and sets them again in `start`.
+
+#### `remove-section(id: u32)`
+
+Removes it. Nothing happens if there's no such card. They all go when the plugin stops.
+
+A click on the button arrives in `on-event` as [`cinder.page-click`](#cinderpage-click).
+
 ---
 
 ## 8. Events
@@ -1193,6 +1245,17 @@ the plugin that owns it, whether or not it's listed under `"events"`.
 ```
 
 Added in Cinder 0.0.9.
+
+#### `cinder.page-click`
+
+The user clicked the button on one of the plugin's [page cards](#the-page-interface).
+Sent only to that plugin, whether or not it's listed under `"events"`.
+
+```json
+{ "id": 1 }
+```
+
+Added in Cinder 0.0.14.
 
 #### `cinder.data-ready`
 
@@ -1397,6 +1460,7 @@ if !host::has_permission("web:api.example.com") {
 | Apps asked about | 20 per call |
 | Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
 | Icon buttons | 3 per plugin, 4 in the message box in all, one symbol, tooltip 100 characters |
+| Page cards | 4 per plugin, 200 rows each, title 60 characters, row 200 + 80 characters, button 30 characters |
 | Server members | 1000 per call |
 | Web requests | 4 at once, 60 a minute, 60 s each, 256 KiB sent, 1 MiB received |
 | Links | 3 a minute |
@@ -1774,6 +1838,8 @@ What the Plugins page or the log says, and what to do.
 | `a plugin can have up to 4 requests going at once` | Too many at the same time. | Send the next one when an answer comes. |
 | `a plugin can have up to 3 top bar items` | 4th top bar id. | Reuse ids or remove one. |
 | `a plugin can have up to 3 buttons` | 4th button id. | Reuse ids or remove one. |
+| `a plugin can have up to 4 cards` / `a card can have up to 200 rows` | Too many page cards or rows. | Reuse ids, or show fewer rows. |
+| `a card needs a title` | `set-section` with an empty title. | Give it a title. |
 | `a button's icon is one emoji or symbol` | Empty, or a word. | Use one symbol. |
 | `Discord's data isn't there yet, …` | A `data` function was called too early, or the plugin was the first to need it. | Wait for `cinder.data-ready`. Restart Discord if it never comes. |
 | `the user isn't in that server` | Unknown server id. | Take ids from `data.servers`. |
@@ -1789,7 +1855,8 @@ API 0.1 is deliberately small. These aren't possible today:
 - **Reading or sending messages, or slash commands.** Plugins never see message
   contents, and can't send messages or add commands to the message box.
 - **Their own UI**, apart from text and buttons in the [top bar](#the-top-bar-interface)
-  and the [message box](#the-buttons-interface), and Windows notifications. A plugin's page shows its
+  and the [message box](#the-buttons-interface), [cards](#the-page-interface) on their
+  page, and notifications. A plugin's page also shows its
   `plugin.json` details, its permissions, its [options](#plugin-options-settings), and
   the built-in controls of the Discord changes it has on.
 - **Open network access.** Only https requests to sites the user allowed. No sockets, no
@@ -1933,6 +2000,13 @@ interface host {
     /// minutes the user's clock is ahead of utc, daylight saving included, for working out
     /// local times from now-ms. added in cinder 0.0.14
     utc-offset: func() -> s32;
+
+    /// seconds since the last key press or mouse move anywhere on the pc. added in cinder
+    /// 0.0.14
+    idle-seconds: func() -> u32;
+
+    /// true while the windows lock screen is up. added in cinder 0.0.14
+    screen-locked: func() -> bool;
 
     /// which of these apps (exe names like "obs64.exe", the ".exe" can be left out) are
     /// running right now, as they were given. up to 20 at once, there's no way to list the
@@ -2201,6 +2275,34 @@ interface discord {
     clean-links: func(on: bool, options: link-cleaning) -> result<_, string>;
 }
 
+/// cards on the plugin's own page in cinder, under About: a title, rows of text (a
+/// history, a list, numbers) and maybe a button. they go away when the plugin stops.
+/// added in cinder 0.0.14
+interface page {
+    record row {
+        /// up to 200 characters
+        text: string,
+        /// smaller and grey, under the text, up to 80 characters. "" = none
+        detail: string,
+    }
+
+    record section {
+        /// up to 60 characters
+        title: string,
+        /// shown while there are no rows, up to 200 characters. "" = nothing
+        empty: string,
+        /// top first, up to 200
+        rows: list<row>,
+        /// a button under the rows, up to 30 characters: clicking it is the event
+        /// "cinder.page-click" with {"id": ...}, listed in "events" or not
+        button: option<string>,
+    }
+
+    /// adds a card, or changes the one with this id. up to 4 per plugin
+    set-section: func(id: u32, section: section) -> result<_, string>;
+    remove-section: func(id: u32);
+}
+
 world plugin {
     import host;
     import discord;
@@ -2208,12 +2310,15 @@ world plugin {
     import web;
     import data;
     import buttons;
+    import page;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
 
     /// something listed under "events" in plugin.json happened, `data` is json
     /// - cinder.theme-changed {"theme": ...}
+    /// - cinder.page-click {"id": ...}, a page card's button, only to its plugin. added in
+    ///   cinder 0.0.14
     /// - cinder.voice-joined {"since": ms since the unix epoch, "muted", "deafened"}, also
     ///   right after start if the user is in a voice channel already
     /// - cinder.voice-changed {"muted", "deafened"}

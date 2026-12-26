@@ -1,0 +1,54 @@
+{
+  "name": "Friend Activity",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Shows which friends are online right now, and a timeline of when they came online, went idle or joined voice. It all shows here on this page and stays on this PC.",
+  "api": "0.1",
+  "events": [
+    "cinder.data-ready",
+    "cinder.friend-status",
+    "cinder.voice-member-joined",
+    "cinder.voice-member-left",
+    "cinder.page-click"
+  ],
+  "permissions": ["friends", "voice-members"],
+  "settings": [
+    {
+      "id": "online",
+      "type": "toggle",
+      "label": "When a friend comes online or goes offline",
+      "default": true
+    },
+    {
+      "id": "statuses",
+      "type": "toggle",
+      "label": "When a friend goes idle or on Do Not Disturb",
+      "default": false
+    },
+    {
+      "id": "voice",
+      "type": "toggle",
+      "label": "When a friend joins or leaves a voice channel",
+      "help": "Needs \"See who's in voice channels\" under Permissions.",
+      "default": true
+    },
+    {
+      "id": "only",
+      "type": "text",
+      "label": "Only these friends",
+      "help": "Names or usernames, split by commas. Empty: every friend.",
+      "max": 300,
+      "placeholder": "ann, bob",
+      "default": ""
+    },
+    {
+      "id": "keep",
+      "type": "slider",
+      "label": "Things to keep",
+      "min": 20,
+      "max": 200,
+      "step": 10,
+      "default": 100
+    }
+  ]
+}

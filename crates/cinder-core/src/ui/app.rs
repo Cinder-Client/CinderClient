@@ -914,6 +914,9 @@ impl SettingsApp {
             }
         });
 
+        for (id, card) in crate::plugin_page::of(&p.id) {
+            plugin_page_card(ui, &p.id, id, &card);
+        }
         if p.id == "message-logger" || crate::message_log::held_by(&p.id) {
             self.message_log_card(ui);
         }
@@ -3230,6 +3233,35 @@ fn hex_color(s: &str) -> Option<egui::Color32> {
     let v = crate::themes::mana::parse_color(s)?;
     let [r, g, b, _a] = v.to_be_bytes();
     Some(egui::Color32::from_rgb(r, g, b))
+}
+
+/// a card a plugin put on its page: rows of text, maybe a button under them
+fn plugin_page_card(
+    ui: &mut egui::Ui,
+    plugin: &str,
+    id: u32,
+    card: &crate::plugin_page::Section,
+) {
+    w::titled_card(ui, &card.title, |ui| {
+        if card.rows.is_empty() && !card.empty.is_empty() {
+            w::paragraph(ui, &card.empty, w::regular(14.5), style::text_muted());
+        }
+        for (i, row) in card.rows.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(6.0);
+            }
+            w::paragraph(ui, &row.text, w::regular(14.5), style::text());
+            if !row.detail.is_empty() {
+                w::text_line(ui, &row.detail, w::regular(12.5), style::text_muted());
+            }
+        }
+        if let Some(b) = &card.button {
+            ui.add_space(12.0);
+            if w::button_sized(ui, Kind::Secondary, None, b, 34.0).clicked() {
+                crate::plugin_page::clicked(plugin, id);
+            }
+        }
+    });
 }
 
 #[cfg(test)]

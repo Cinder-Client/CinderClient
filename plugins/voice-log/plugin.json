@@ -1,0 +1,42 @@
+{
+  "name": "Voice Log",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Keeps a history of your voice calls: where, who was there and for how long, with this week's totals. It shows here on this page and stays on this PC.",
+  "api": "0.1",
+  "events": [
+    "cinder.data-ready",
+    "cinder.voice-joined",
+    "cinder.voice-left",
+    "cinder.voice-member-joined",
+    "cinder.page-click"
+  ],
+  "permissions": ["voice-members"],
+  "settings": [
+    {
+      "id": "shortest",
+      "type": "slider",
+      "label": "Leave out calls shorter than",
+      "min": 0,
+      "max": 300,
+      "step": 10,
+      "unit": " s",
+      "default": 30
+    },
+    {
+      "id": "keep",
+      "type": "slider",
+      "label": "Calls to keep",
+      "min": 10,
+      "max": 150,
+      "step": 10,
+      "default": 100
+    },
+    {
+      "id": "bots",
+      "type": "toggle",
+      "label": "Count bots as people in the call",
+      "default": false
+    }
+  ]
+}

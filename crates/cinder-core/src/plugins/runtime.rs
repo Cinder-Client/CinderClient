@@ -533,6 +533,30 @@ impl cinder::plugin::top_bar::Host for State {
     }
 }
 
+impl cinder::plugin::page::Host for State {
+    fn set_section(&mut self, id: u32, s: cinder::plugin::page::Section) -> Result<(), String> {
+        use crate::plugin_page::{Row, Section};
+        let section = Section {
+            title: s.title,
+            empty: s.empty,
+            rows: s
+                .rows
+                .into_iter()
+                .map(|r| Row {
+                    text: r.text,
+                    detail: r.detail,
+                })
+                .collect(),
+            button: s.button,
+        };
+        crate::plugin_page::set(&self.id, id, section)
+    }
+
+    fn remove_section(&mut self, id: u32) {
+        crate::plugin_page::remove(&self.id, id);
+    }
+}
+
 impl cinder::plugin::buttons::Host for State {
     fn set_button(
         &mut self,
@@ -868,6 +892,14 @@ impl cinder::plugin::host::Host for State {
 
     fn utc_offset(&mut self) -> i32 {
         crate::system::utc_offset_minutes()
+    }
+
+    fn idle_seconds(&mut self) -> u32 {
+        crate::system::idle_seconds()
+    }
+
+    fn screen_locked(&mut self) -> bool {
+        crate::system::screen_locked()
     }
 
     fn apps_running(&mut self, names: Vec<String>) -> Result<Vec<String>, String> {

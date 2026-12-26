@@ -81,6 +81,13 @@ interface host {
     /// local times from now-ms. added in cinder 0.0.14
     utc-offset: func() -> s32;
 
+    /// seconds since the last key press or mouse move anywhere on the pc. added in cinder
+    /// 0.0.14
+    idle-seconds: func() -> u32;
+
+    /// true while the windows lock screen is up. added in cinder 0.0.14
+    screen-locked: func() -> bool;
+
     /// which of these apps (exe names like "obs64.exe", the ".exe" can be left out) are
     /// running right now, as they were given. up to 20 at once, there's no way to list the
     /// others. needs the permission "apps". added in cinder 0.0.14
@@ -348,6 +355,34 @@ interface discord {
     clean-links: func(on: bool, options: link-cleaning) -> result<_, string>;
 }
 
+/// cards on the plugin's own page in cinder, under About: a title, rows of text (a
+/// history, a list, numbers) and maybe a button. they go away when the plugin stops.
+/// added in cinder 0.0.14
+interface page {
+    record row {
+        /// up to 200 characters
+        text: string,
+        /// smaller and grey, under the text, up to 80 characters. "" = none
+        detail: string,
+    }
+
+    record section {
+        /// up to 60 characters
+        title: string,
+        /// shown while there are no rows, up to 200 characters. "" = nothing
+        empty: string,
+        /// top first, up to 200
+        rows: list<row>,
+        /// a button under the rows, up to 30 characters: clicking it is the event
+        /// "cinder.page-click" with {"id": ...}, listed in "events" or not
+        button: option<string>,
+    }
+
+    /// adds a card, or changes the one with this id. up to 4 per plugin
+    set-section: func(id: u32, section: section) -> result<_, string>;
+    remove-section: func(id: u32);
+}
+
 world plugin {
     import host;
     import discord;
@@ -355,12 +390,15 @@ world plugin {
     import web;
     import data;
     import buttons;
+    import page;
 
     /// switched on (or discord started with it on). an error stops it and gets shown
     export start: func() -> result<_, string>;
 
     /// something listed under "events" in plugin.json happened, `data` is json
     /// - cinder.theme-changed {"theme": ...}
+    /// - cinder.page-click {"id": ...}, a page card's button, only to its plugin. added in
+    ///   cinder 0.0.14
     /// - cinder.voice-joined {"since": ms since the unix epoch, "muted", "deafened"}, also
     ///   right after start if the user is in a voice channel already
     /// - cinder.voice-changed {"muted", "deafened"}

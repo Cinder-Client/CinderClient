@@ -392,6 +392,9 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   - Plugins' icon buttons are windows like the ones above: the message box's
     go left of the file-name toggle's place, the top bar's into the row with
     the text items.
+  - Page cards (`page` interface) are drawn by Cinder's own window on the
+    plugin's page, under About: a title, rows of text and maybe a button. They
+    live in memory only, and go when the plugin stops.
 - Any language that builds components works: Rust (`wit-bindgen`, see
   `plugins/invisible-typing`, `plugins/show-hidden-channels`,
   `plugins/message-logger`, `plugins/anonymise-file-names`,
@@ -399,7 +402,9 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/custom-sounds`, `plugins/spotify-controls`,
   `plugins/call-timer`, `plugins/friend-alerts`,
   `plugins/custom-notifications`, `plugins/voice-narrator`,
-  `plugins/auto-status` and `plugins/link-cleaner`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/auto-status`, `plugins/link-cleaner`, `plugins/voice-log`,
+  `plugins/friend-activity`, `plugins/game-night` and
+  `plugins/away-when-locked`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for
@@ -410,8 +415,8 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `cinder.voice-joined` (`{"since": ms, "muted", "deafened"}`),
   `cinder.voice-changed` (`{"muted", "deafened"}`), `cinder.voice-left`
   (`{"seconds": n}`), and, only for the plugin concerned,
-  `cinder.settings-changed`, `cinder.top-bar-click`, `cinder.button-click`
-  and `cinder.web-response`. These voice events are about the user alone and
+  `cinder.settings-changed`, `cinder.top-bar-click`, `cinder.button-click`,
+  `cinder.page-click` and `cinder.web-response`. These voice events are about the user alone and
   name no channel, server or person. With a permission each:
   `cinder.place-changed`, `cinder.friend-status` and
   `cinder.voice-member-joined` / `-left`, plus `cinder.data-ready`.
