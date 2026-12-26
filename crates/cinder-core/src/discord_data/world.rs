@@ -471,6 +471,11 @@ impl World {
     }
 
     /// my own status: the "all" session is all of them together
+    /// mine, none until discord says
+    pub(crate) fn my_status(&self) -> Option<Status> {
+        self.my_status
+    }
+
     fn sessions(&mut self, v: &Value) {
         let all = list(v).find(|s| s["session_id"] == "all");
         let active = list(v).find(|s| yes(&s["active"]));

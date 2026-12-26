@@ -40,6 +40,7 @@ const TASKS: [&[u8]; 2] = [
     b"discord_desktop_guild_rail_view::ops::mark_guilds_read::{{closure}}",
 ];
 const MESSAGE: u32 = WM_APP + 0x3c1;
+const JOB_MESSAGE: u32 = WM_APP + 0x3c2;
 const RESCAN_MS: i64 = 30_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +66,7 @@ pub(crate) struct Located {
 
 // locating
 
-fn callers(pe: &Pe, ft: &FunctionTable, f: u32) -> Result<BTreeSet<u32>, String> {
+pub(crate) fn callers(pe: &Pe, ft: &FunctionTable, f: u32) -> Result<BTreeSet<u32>, String> {
     let (tva, code) = switch::text(pe)?;
     let mut out = BTreeSet::new();
     for i in memchr::memchr_iter(0xe8, code) {
@@ -82,7 +83,7 @@ fn callers(pe: &Pe, ft: &FunctionTable, f: u32) -> Result<BTreeSet<u32>, String>
     Ok(out)
 }
 
-fn only(set: BTreeSet<u32>, what: &str) -> Result<u32, String> {
+pub(crate) fn only(set: BTreeSet<u32>, what: &str) -> Result<u32, String> {
     match set.into_iter().collect::<Vec<_>>().as_slice() {
         [one] => Ok(*one),
         [] => Err(format!("{what} wasn't found")),
@@ -94,7 +95,7 @@ fn only(set: BTreeSet<u32>, what: &str) -> Result<u32, String> {
 }
 
 /// direct calls in order, only f's own code
-fn calls_in_order(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> Vec<u32> {
+pub(crate) fn calls_in_order(pe: &Pe, ft: &FunctionTable, f: u32, span: usize) -> Vec<u32> {
     decode(pe, f, span)
         .iter()
         .filter(|i| i.is_call_near())
@@ -509,6 +510,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         let _ = std::panic::catch_unwind(run_now);
         return 0;
     }
+    if msg == JOB_MESSAGE {
+        let _ = std::panic::catch_unwind(run_jobs);
+        return 0;
+    }
     if previous == 0 {
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -584,6 +589,39 @@ fn run_now() {
 /// # Safety
 /// discord's ui thread, from its wndproc
 unsafe fn mark_all_read() -> Result<usize, String> {
+    let (ui, cx) = workspace_now()?;
+    let &(base, l) = FOUND.get().ok_or("not found in this version of Discord")?;
+    let at = |rva: u32| base + rva as usize;
+    let ids = GUILDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if ids.is_empty() {
+        return Err("no servers known".into());
+    }
+    let client: extern "win64" fn(*const u8) -> *const *const u8 =
+        std::mem::transmute(at(l.client));
+    let client = client(ui.workspace);
+    if client.is_null() || (*client).is_null() {
+        return Err("no client".into());
+    }
+    let mut pair = [0u64; 2];
+    cinder_read_all_call_pair(at(l.pair), cx.as_ptr(), &mut pair);
+    type Mark = extern "win64" fn(*const *const u8, u64, u64, *const u64, usize, u64);
+    let mark: Mark = std::mem::transmute(at(l.mark));
+    mark(client, pair[0], pair[1], ids.as_ptr(), ids.len(), ui.app);
+    Ok(ids.len())
+}
+
+/// discord's workspace right now, for code running on its ui thread
+pub(crate) struct Ui {
+    pub app: u64,
+    /// the workspace's own id
+    pub index: u32,
+    pub version: u32,
+    pub workspace: *const u8,
+}
+
+/// # Safety
+/// discord's ui thread, from its wndproc
+unsafe fn workspace_now() -> Result<(Ui, [u8; 32]), String> {
     let &(base, l) = FOUND.get().ok_or("not found in this version of Discord")?;
     let app = APP.load(Ordering::SeqCst);
     if app == 0 {
@@ -596,10 +634,6 @@ unsafe fn mark_all_read() -> Result<usize, String> {
         .iter()
         .find(|&&id| !lookup(id as u32, (id >> 32) as u32, app).is_null())
         .ok_or_else(|| format!("none of {} workspace ids still resolves", tried.len()))?;
-    let ids = GUILDS.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if ids.is_empty() {
-        return Err("no servers known".into());
-    }
     let mut cx = [0u8; 32];
     let put = |cx: &mut [u8; 32], at: u32, bytes: &[u8]| {
         let at = at as usize;
@@ -616,23 +650,50 @@ unsafe fn mark_all_read() -> Result<usize, String> {
     if ws.is_null() {
         return Err("no workspace".into());
     }
-    let client: extern "win64" fn(*const u8) -> *const *const u8 =
-        std::mem::transmute(at(l.client));
-    let client = client(ws);
-    if client.is_null() || (*client).is_null() {
-        return Err("no client".into());
+    let ui = Ui {
+        app,
+        index,
+        version,
+        workspace: ws,
+    };
+    Ok((ui, cx))
+}
+
+// other jobs for discord's ui thread
+
+pub(crate) type Job = Box<dyn FnOnce(Result<&Ui, &str>) + Send>;
+static JOBS: Mutex<Vec<Job>> = Mutex::new(Vec::new());
+
+/// runs `job` on discord's ui thread with its workspace, or with why it can't
+pub(crate) fn on_ui(job: Job) -> Result<(), String> {
+    install()?;
+    JOBS.lock().unwrap_or_else(|e| e.into_inner()).push(job);
+    let hwnd = crate::overlay::main_hwnd();
+    if hwnd.is_null() || !subclass(hwnd) || unsafe { PostMessageW(hwnd, JOB_MESSAGE, 0, 0) } == 0
+    {
+        JOBS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return Err("can't reach Discord's window".into());
     }
-    let mut pair = [0u64; 2];
-    cinder_read_all_call_pair(at(l.pair), cx.as_ptr(), &mut pair);
-    type Mark = extern "win64" fn(*const *const u8, u64, u64, *const u64, usize, u64);
-    let mark: Mark = std::mem::transmute(at(l.mark));
-    mark(client, pair[0], pair[1], ids.as_ptr(), ids.len(), app);
-    Ok(ids.len())
+    Ok(())
+}
+
+fn run_jobs() {
+    let jobs = std::mem::take(&mut *JOBS.lock().unwrap_or_else(|e| e.into_inner()));
+    if jobs.is_empty() {
+        return;
+    }
+    let now = unsafe { workspace_now() };
+    for job in jobs {
+        match &now {
+            Ok((ui, _)) => job(Ok(ui)),
+            Err(e) => job(Err(e)),
+        }
+    }
 }
 
 // switching
 
-fn install() -> Result<(), String> {
+pub(crate) fn install() -> Result<(), String> {
     INSTALLED
         .get_or_init(|| {
             let module =

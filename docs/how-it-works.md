@@ -305,6 +305,16 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
     server ids are every server with a channel in Discord's
     channel store, read on Discord's thread at a gateway event; the call
     runs on Discord's UI thread from a message posted to its window.
+  - `set-status`: switches the user's own status with Discord's own
+    `discord_desktop_app_api::nav::status::pick_status`, the function behind
+    the status menu's items: found from the name of the task it starts (task
+    name → its loader → spawner → `pick_status` → the menu's dispatcher, whose
+    call just before is the helper naming the status). It has to begin with
+    Read All's client and pair helpers, and the naming helper has to know
+    `STATUS_ONLINE`, or nothing is called. It gets the workspace and app the
+    Read All hook learnt, and runs on Discord's UI thread the same way, so
+    Discord saves it like a click in its menu (status 0 online, 1 idle, 2 do
+    not disturb, 3 invisible, until changed).
   - `watch-friends`: a Windows notification when someone removes you as a
     friend, with their avatar; clicking it opens their profile
     (`discord://-/users/<id>`, or "Open in browser"). The gateway hooks above
@@ -382,7 +392,8 @@ closes one. Plugins can show them too, with `show-notice` (see the plugin API).
   `plugins/read-all-notifications`, `plugins/relations-manager`,
   `plugins/custom-sounds`, `plugins/spotify-controls`,
   `plugins/call-timer`, `plugins/friend-alerts`,
-  `plugins/custom-notifications` and `plugins/voice-narrator`), or TypeScript/JavaScript (`jco componentize`
+  `plugins/custom-notifications`, `plugins/voice-narrator` and
+  `plugins/auto-status`), or TypeScript/JavaScript (`jco componentize`
   against the same WIT).
 - Sandbox: wasmtime, one store per plugin, 128 MiB of memory, a time budget per
   call (5 s for `start`, 250 ms for events and timers). WASI is there for

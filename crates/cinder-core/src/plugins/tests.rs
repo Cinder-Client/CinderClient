@@ -994,6 +994,44 @@ fn the_voice_narrator_plugin_says_who_comes_and_goes() {
     assert!(said("cinder.voice-member-joined", ev("Ann", false, false, "12")).is_empty(), "left the call");
 }
 
+#[test]
+#[ignore = "needs plugins/auto-status built for wasm32-wasip2"]
+fn the_auto_status_plugin_switches_while_in_a_call() {
+    use crate::status::{Status, ASKED};
+    use serde_json::json;
+    let wasm = "plugins/auto-status/target/wasm32-wasip2/release/auto_status.wasm";
+    let (sink, lines) = collector();
+    let e = built("auto-status-no", wasm, &[], sink.clone()).start().unwrap_err();
+    assert!(e.contains("Change your status"), "{e}");
+
+    crate::discord_data::tests::pretend(11);
+    let status = |s: &str| {
+        let ev = json!([{"session_id": "all", "status": s}]).to_string();
+        crate::discord_data::tests::feed("SESSIONS_REPLACE", &ev);
+    };
+    status("online");
+    let mut p = built("auto-status", wasm, &["status"], sink);
+    let mut s = std::collections::BTreeMap::new();
+    for (k, v) in [("status", json!("dnd")), ("fullscreen", json!(false)), ("apps", json!("")),
+        ("hours", json!(false)), ("in-call", json!(true)), ("back", json!(true)), ("notice", json!(false))] {
+        s.insert(k.to_string(), v);
+    }
+    p.set_settings(s);
+    p.start().unwrap();
+    let asked = || std::mem::take(&mut *ASKED.lock().unwrap());
+    asked();
+    p.event("cinder.voice-joined", r#"{"since": 0, "muted": false, "deafened": false}"#).unwrap();
+    assert_eq!(asked(), vec![Status::Dnd]);
+    status("dnd");
+    // still in the call, already switched
+    p.event("cinder.voice-joined", r#"{"since": 0, "muted": false, "deafened": false}"#).unwrap();
+    assert!(asked().is_empty());
+    // just switched: discord gets a moment before it switches back
+    p.event("cinder.voice-left", r#"{"seconds": 3}"#).unwrap();
+    assert!(asked().is_empty());
+    assert!(lines.lock().unwrap().iter().all(|l| !l.contains("can't")), "{:?}", lines.lock().unwrap());
+}
+
 /// discord's data and an icon button, with a made up server
 #[test]
 #[ignore = "needs docs/examples/server-info built for wasm32-wasip2"]

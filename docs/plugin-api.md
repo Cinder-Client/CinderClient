@@ -646,6 +646,36 @@ no way to read the clipboard.
 
 Added in Cinder 0.0.8.
 
+### `fullscreen-app() -> bool`
+
+`true` while another program's window fills its screen in front: a game, a video, a
+presentation. Discord's own fullscreen (a stream, say) doesn't count. Cheap enough to
+ask every few seconds.
+
+Added in Cinder 0.0.14: a plugin that calls it won't load in older versions.
+
+### `utc-offset() -> s32`
+
+How many minutes the user's clock is ahead of UTC, daylight saving included. Plugins
+have no time zone of their own, so this is how to get local times:
+
+```rust
+let local_minutes = (host::now_ms() / 60_000) as i64 + host::utc_offset() as i64;
+let (hour, minute) = (local_minutes.rem_euclid(1440) / 60, local_minutes.rem_euclid(60));
+```
+
+Added in Cinder 0.0.14.
+
+### `apps-running(names: list<string>) -> result<list<string>, string>`
+
+Which of the apps named are running right now, returned as they were given. Names are
+exe names like `obs64.exe`; the `.exe` can be left out, and case doesn't matter. Up to
+20 names a call, no folders. Needs the permission `apps`.
+
+There's no way to list the other apps: a plugin only learns about the ones it names.
+
+Added in Cinder 0.0.14.
+
 ---
 
 ## 7. The `discord` interface
@@ -744,6 +774,26 @@ next one.
 This is older than the `top-bar` interface and the voice events. The Call Timer plugin
 now does the same with those, without this function, and is a good example to start
 from: [`plugins/call-timer`](../plugins/call-timer/src/lib.rs).
+
+### `set-status(status: string) -> result<_, string>`
+
+Switches the user's own status the way picking it in Discord's status menu does:
+`"online"`, `"idle"`, `"dnd"` or `"invisible"`, until it's changed again. Needs the
+permission `status`. [`data.my-status`](#the-data-interface) says what it is now.
+
+This one isn't a shared switch: it's done once, like a click, and isn't undone when the
+plugin stops. Put the status back yourself if that's what your plugin promises, and
+leave it alone if the user changed it by hand in between.
+
+- Up to 6 a minute per plugin.
+- Discord takes a moment to confirm, so `my-status` can show the old status for a few
+  seconds after.
+- Fails with `can't change status in this version of Discord: …` if Cinder can't find
+  Discord's status menu in this build.
+
+The [Auto Status plugin](../plugins/auto-status/src/lib.rs) uses it.
+
+Added in Cinder 0.0.14: a plugin that calls it won't load in older versions.
 
 ### The `top-bar` interface
 
@@ -921,6 +971,7 @@ Added in Cinder 0.0.9: a plugin that uses it won't load in older versions.
 | `ready()` | none | `true` once Discord's data is there |
 | `current-place()` | `current-channel` | The open channel or DM with its server. `None` on pages without one. |
 | `my-voice-channel()` | `voice-members` | The server voice channel the user is in, as a `place`. `None` if they aren't in one; a call in a DM doesn't count. Added in Cinder 0.0.13. |
+| `my-status()` | `status` | The user's own status: `"online"`, `"idle"`, `"dnd"`, `"invisible"`, or `"unknown"` until Discord says. Added in Cinder 0.0.14. |
 | `servers()` | `servers` | Every server: name, owner, members, online, boosts |
 | `channels(server-id)` | `servers` | Name, kind, category and position |
 | `roles(server-id)` | `servers` | Name, colour and position, highest first. Often empty, see below. |
@@ -1272,6 +1323,8 @@ current state.
 | `voice-members` | "See who's in voice channels" | `data.voice-members`, `cinder.voice-member-joined` and `-left` |
 | `friends` | "See your friends" | `data.friends`, `cinder.friend-status` |
 | `messages` | "Read new messages" | `cinder.message` |
+| `status` | "Change your status" | [`discord.set-status`](#set-statusstatus-string---result_-string) and `data.my-status` |
+| `apps` | "Check for apps" | [`apps-running`](#apps-runningnames-liststring---resultliststring-string) |
 
 Everything else in this document works without one.
 
@@ -1309,6 +1362,8 @@ if !host::has_permission("web:api.example.com") {
 | Notifications | 5 a minute, title 80 characters, text 300 characters |
 | In-app notifications | 6 a minute, title 80 characters, text 200 characters |
 | Speech | 30 a minute, 200 characters, 16 waiting |
+| Status changes | 6 a minute |
+| Apps asked about | 20 per call |
 | Top bar items | 3 per plugin, text 40 characters, tooltip 100 characters |
 | Icon buttons | 3 per plugin, 4 in the message box in all, one symbol, tooltip 100 characters |
 | Server members | 1000 per call |
@@ -1677,6 +1732,9 @@ What the Plugins page or the log says, and what to do.
 | `a plugin can show up to 5 notifications a minute` | Too many `notify` calls. | Put several things in one notification, or wait. |
 | `a plugin can say up to 30 things a minute` | Too many `speak` calls. | Say less, or wait. |
 | `too much to say at once, try again in a moment` | 16 things are already waiting to be said. | Wait a moment. |
+| `a plugin can change the status up to 6 times a minute` | Too many `set-status` calls. | Switch less often, or wait. |
+| `the status has to be online, idle, dnd or invisible` | Another word in `set-status`. | Use one of those four. |
+| `"…" isn't an app name like obs64.exe …` / `up to 20 apps at once` | A bad name, or too many in `apps-running`. | Use exe names, 20 at most. |
 | `a plugin can show up to 6 in-app notifications a minute` | Too many `show-notice` calls. | Put several things in one notice, or wait. |
 | `a notification needs a title` | `notify` or `show-notice` with an empty title. | Give it a title. |
 | `this needs the permission "…"` | Not in `plugin.json`, or not allowed yet. | List it, then switch it on on the plugin's page. |
@@ -1705,9 +1763,10 @@ API 0.1 is deliberately small. These aren't possible today:
 - **Open network access.** Only https requests to sites the user allowed. No sockets, no
   WebSockets, nothing on the local network.
 - **Files.** Storage is the only way to keep data.
-- **Changing anything in Discord's data**, or calling Discord's API. The [`data`
-  interface](#the-data-interface) is only for looking, and has what Discord itself has
-  loaded.
+- **Changing anything in Discord's data**, or calling Discord's API, apart from the
+  user's own status ([`set-status`](#set-statusstatus-string---result_-string)). The
+  [`data` interface](#the-data-interface) is only for looking, and has what Discord
+  itself has loaded.
 - **Talking to other plugins.**
 
 Some of these are planned. Anything that touches messages or personal data will need
@@ -1834,6 +1893,19 @@ interface host {
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it
     copy-text: func(text: string) -> result<_, string>;
+
+    /// true while another program's window fills its screen in front: a game, a video, a
+    /// presentation. discord's own fullscreen doesn't count. added in cinder 0.0.14
+    fullscreen-app: func() -> bool;
+
+    /// minutes the user's clock is ahead of utc, daylight saving included, for working out
+    /// local times from now-ms. added in cinder 0.0.14
+    utc-offset: func() -> s32;
+
+    /// which of these apps (exe names like "obs64.exe", the ".exe" can be left out) are
+    /// running right now, as they were given. up to 20 at once, there's no way to list the
+    /// others. needs the permission "apps". added in cinder 0.0.14
+    apps-running: func(names: list<string>) -> result<list<string>, string>;
 }
 
 /// https requests and links, to the sites listed under "permissions" in plugin.json as
@@ -1995,6 +2067,10 @@ interface data {
     /// dm doesn't count). needs "voice-members". added in cinder 0.0.13
     my-voice-channel: func() -> result<option<place>, string>;
 
+    /// the user's own status: "online", "idle", "dnd", "invisible", or "unknown" until
+    /// discord says. needs "status". added in cinder 0.0.14
+    my-status: func() -> result<string, string>;
+
     /// needs "friends"
     friends: func() -> result<list<friend>, string>;
 }
@@ -2070,6 +2146,12 @@ interface discord {
     /// (older than top-bar and the voice events, plugins/call-timer shows how to make it
     /// with those)
     call-timer: func(show: bool) -> result<_, string>;
+
+    /// switches the user's own status the way picking it in discord's menu does: "online",
+    /// "idle", "dnd" or "invisible", until it's changed again. 6 a minute. needs the
+    /// permission "status". fails if this discord build's status menu can't be found.
+    /// added in cinder 0.0.14
+    set-status: func(status: string) -> result<_, string>;
 }
 
 world plugin {

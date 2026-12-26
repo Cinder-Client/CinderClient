@@ -387,6 +387,9 @@ fn sync_with_settings(
                     }
                     crate::discord_data::open()?;
                 }
+                if st.granted.contains(crate::catalog::STATUS) {
+                    crate::status::prepare();
+                }
                 p.start().map(|()| p)
             });
         match started {

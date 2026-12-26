@@ -43,6 +43,7 @@ const MAX_LOG_LINE: usize = 2000;
 const NOTIFICATIONS_PER_MINUTE: usize = 5;
 const NOTICES_PER_MINUTE: usize = 6;
 const SPOKEN_PER_MINUTE: usize = 30;
+const STATUSES_PER_MINUTE: usize = 6;
 const REQUESTS_PER_MINUTE: usize = 60;
 const LINKS_PER_MINUTE: usize = 3;
 const MAX_COPIED: usize = 64 * 1024;
@@ -121,6 +122,7 @@ impl Runtime {
             notified: Recent::default(),
             noticed: Recent::default(),
             spoken: Recent::default(),
+            statuses: Recent::default(),
             requested: Recent::default(),
             opened: Recent::default(),
             busy: Default::default(),
@@ -323,6 +325,7 @@ pub struct State {
     /// in-app ones, counted apart from the windows ones
     noticed: Recent,
     spoken: Recent,
+    statuses: Recent,
     requested: Recent,
     opened: Recent,
     busy: crate::web::Busy,
@@ -469,6 +472,17 @@ impl cinder::plugin::discord::Host for State {
         crate::read_all::set_on(&self.id, show)
     }
 
+    fn set_status(&mut self, status: String) -> Result<(), String> {
+        self.allowed(crate::catalog::STATUS)?;
+        let s = crate::status::Status::parse(&status)
+            .ok_or("the status has to be online, idle, dnd or invisible")?;
+        self.statuses
+            .check(STATUSES_PER_MINUTE, "change the status up to 6 times")?;
+        crate::status::set(s)?;
+        self.statuses.note();
+        Ok(())
+    }
+
     fn watch_friends(&mut self, on: bool) -> Result<(), String> {
         crate::relations::set_on(&self.id, on)
     }
@@ -609,6 +623,17 @@ impl data::Host for State {
                 kind: p.kind.into(),
             }
         }))
+    }
+
+    fn my_status(&mut self) -> Result<String, String> {
+        self.allowed(crate::catalog::STATUS)?;
+        // signed in, so offline is invisible
+        Ok(discord_data::read(|w| match w.my_status() {
+            None => "unknown",
+            Some(world::Status::Offline) => "invisible",
+            Some(s) => s.name(),
+        })?
+        .into())
     }
 
     fn servers(&mut self) -> Result<Vec<data::Server>, String> {
@@ -825,6 +850,19 @@ impl cinder::plugin::host::Host for State {
         crate::notifications::push(&title, &text, kind, Some(&self.name))?;
         self.noticed.note();
         Ok(())
+    }
+
+    fn fullscreen_app(&mut self) -> bool {
+        crate::system::fullscreen_app()
+    }
+
+    fn utc_offset(&mut self) -> i32 {
+        crate::system::utc_offset_minutes()
+    }
+
+    fn apps_running(&mut self, names: Vec<String>) -> Result<Vec<String>, String> {
+        self.allowed(crate::catalog::APPS)?;
+        crate::system::running(&names)
     }
 
     fn copy_text(&mut self, text: String) -> Result<(), String> {

@@ -328,6 +328,10 @@ pub const PLUGIN_API: &str = "0.1";
 
 /// permission to put text on the clipboard
 pub const CLIPBOARD: &str = "clipboard";
+/// permission to see and change the user's own status
+pub const STATUS: &str = "status";
+/// permission to ask whether apps are running
+pub const APPS: &str = "apps";
 
 /// what a permission's switch says
 pub fn permission_text(p: &str) -> (String, &'static str) {
@@ -341,6 +345,18 @@ pub fn permission_text(p: &str) -> (String, &'static str) {
         return (
             "Copy text".into(),
             "Put text on your clipboard. It can't read what's on it.",
+        );
+    }
+    if p == STATUS {
+        return (
+            "Change your status".into(),
+            "See whether you're Online, Idle, on Do Not Disturb or Invisible, and switch between them.",
+        );
+    }
+    if p == APPS {
+        return (
+            "Check for apps".into(),
+            "Ask whether apps it names are open on this PC. It can't see the others.",
         );
     }
     use crate::discord_data::world;

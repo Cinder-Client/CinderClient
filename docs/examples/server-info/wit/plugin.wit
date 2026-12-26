@@ -72,6 +72,19 @@ interface host {
     /// puts text on the clipboard, up to 64 KiB. needs the permission "clipboard"
     /// there's no way to read what's on it
     copy-text: func(text: string) -> result<_, string>;
+
+    /// true while another program's window fills its screen in front: a game, a video, a
+    /// presentation. discord's own fullscreen doesn't count. added in cinder 0.0.14
+    fullscreen-app: func() -> bool;
+
+    /// minutes the user's clock is ahead of utc, daylight saving included, for working out
+    /// local times from now-ms. added in cinder 0.0.14
+    utc-offset: func() -> s32;
+
+    /// which of these apps (exe names like "obs64.exe", the ".exe" can be left out) are
+    /// running right now, as they were given. up to 20 at once, there's no way to list the
+    /// others. needs the permission "apps". added in cinder 0.0.14
+    apps-running: func(names: list<string>) -> result<list<string>, string>;
 }
 
 /// https requests and links, to the sites listed under "permissions" in plugin.json as
@@ -233,6 +246,10 @@ interface data {
     /// dm doesn't count). needs "voice-members". added in cinder 0.0.13
     my-voice-channel: func() -> result<option<place>, string>;
 
+    /// the user's own status: "online", "idle", "dnd", "invisible", or "unknown" until
+    /// discord says. needs "status". added in cinder 0.0.14
+    my-status: func() -> result<string, string>;
+
     /// needs "friends"
     friends: func() -> result<list<friend>, string>;
 }
@@ -308,6 +325,12 @@ interface discord {
     /// (older than top-bar and the voice events, plugins/call-timer shows how to make it
     /// with those)
     call-timer: func(show: bool) -> result<_, string>;
+
+    /// switches the user's own status the way picking it in discord's menu does: "online",
+    /// "idle", "dnd" or "invisible", until it's changed again. 6 a minute. needs the
+    /// permission "status". fails if this discord build's status menu can't be found.
+    /// added in cinder 0.0.14
+    set-status: func(status: string) -> result<_, string>;
 }
 
 world plugin {

@@ -38,6 +38,8 @@ mod settings;
 mod share;
 mod sidebar;
 mod speech;
+mod status;
+mod system;
 mod sidebar_click;
 mod sidebar_hook;
 mod sidebar_icons;

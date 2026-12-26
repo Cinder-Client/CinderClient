@@ -448,6 +448,13 @@ pub(crate) mod tests {
         });
     }
 
+    /// one more event, as if discord sent it
+    pub(crate) fn feed(name: &str, json: &str) {
+        with(|w| {
+            w.event(name, json.as_bytes());
+        });
+    }
+
     #[test]
     fn shapes_have_no_values_or_ids() {
         let v = serde_json::json!({

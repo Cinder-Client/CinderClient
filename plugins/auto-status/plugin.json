@@ -1,0 +1,76 @@
+{
+  "name": "Auto Status",
+  "version": "1.0.0",
+  "author": "Cinder",
+  "description": "Switches you to Do Not Disturb by itself while a game or video is fullscreen, an app you pick is open, or at set hours, and back when it's over. Goes well with Custom Notifications.",
+  "api": "0.1",
+  "events": ["cinder.voice-joined", "cinder.voice-left"],
+  "permissions": ["status", "apps"],
+  "settings": [
+    {
+      "id": "status",
+      "type": "select",
+      "label": "Switch to",
+      "options": [
+        {"value": "dnd", "label": "Do Not Disturb"},
+        {"value": "idle", "label": "Idle"},
+        {"value": "invisible", "label": "Invisible"}
+      ],
+      "default": "dnd"
+    },
+    {
+      "id": "fullscreen",
+      "type": "toggle",
+      "label": "While a game or video is fullscreen",
+      "default": true
+    },
+    {
+      "id": "apps",
+      "type": "text",
+      "label": "While one of these apps is open",
+      "help": "App names like obs64.exe or zoom, separated by commas. Needs \"Check for apps\" under Permissions.",
+      "max": 400,
+      "default": ""
+    },
+    {
+      "id": "hours",
+      "type": "toggle",
+      "label": "During set hours",
+      "default": false
+    },
+    {
+      "id": "from",
+      "type": "text",
+      "label": "From",
+      "help": "24-hour time, like 23:00.",
+      "max": 5,
+      "default": "23:00"
+    },
+    {
+      "id": "until",
+      "type": "text",
+      "label": "Until",
+      "max": 5,
+      "default": "08:00"
+    },
+    {
+      "id": "in-call",
+      "type": "toggle",
+      "label": "While I'm in a voice channel",
+      "default": false
+    },
+    {
+      "id": "back",
+      "type": "toggle",
+      "label": "Switch back afterwards",
+      "help": "To the status from before, unless it got changed by hand in between.",
+      "default": true
+    },
+    {
+      "id": "notice",
+      "type": "toggle",
+      "label": "Show a notice when it switches",
+      "default": true
+    }
+  ]
+}
